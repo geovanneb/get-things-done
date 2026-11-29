@@ -53,6 +53,15 @@ check('gtd init writes the Claude Code setup', fs.existsSync(path.join(ws, 'CLAU
 check('gtd init gives Codex and Copilot the workspace procedures as skills',
   ['gtd-task', 'gtd-context-analyze', 'gtd-context-apply', 'executive-report-writer', 'risk-analysis']
     .every((name) => fs.existsSync(path.join(ws, '.agents', 'skills', name, 'SKILL.md'))));
+{
+  // A file given as the folder used to end in a raw ENOTDIR after part of the setup had started.
+  const notAFolder = path.join(tmp, 'notes.txt');
+  fs.writeFileSync(notAFolder, 'Board pack notes\n');
+  const r = spawnSync(process.execPath, [path.join(root, 'bin/gtd.js'), 'init', '-y', '-d', notAFolder], { env, encoding: 'utf8' });
+  check('gtd init refuses a file as the workspace folder with a clear message',
+    r.status === 1 && /is a file, not a folder/.test(r.stderr) && !/ENOTDIR/.test(r.stdout + r.stderr) && fs.readFileSync(notAFolder, 'utf8') === 'Board pack notes\n',
+    `status ${r.status}: ${(r.stdout + r.stderr).trim().slice(-160)}`);
+}
 
 // `gtd upgrade` used to say "run gtd stop first" and then refresh the files under a running dashboard anyway.
 {

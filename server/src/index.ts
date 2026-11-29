@@ -18,7 +18,7 @@ startServer({ port, uiPath: process.env['ESB_UI_PATH'] })
         process.exit(1);
       }, SHUTDOWN_TIMEOUT_MS).unref();
 
-      running.close().then(
+      running.close({ exiting: true }).then(
         () => {
           console.log('Server stopped.');
           process.exit(0);

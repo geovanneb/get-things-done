@@ -67,6 +67,42 @@ test('startServer runs in-process on the given workspace and closes without exit
   await again.close();
 });
 
+// On macOS each watched folder is closed one at a time, synchronously (libuv's FSEvents stream is rebuilt for each):
+// thousands of folders blocked the event loop for seconds to minutes. Closing the watcher first starved the runner's
+// and chat's own shutdown, and the forced-exit timer, until the host killed the process mid-way.
+test('close stops runs and chats before the file watcher, and leaves the watcher to an exiting process', async (t) => {
+  const { startServer } = await import('../src/server');
+  const { watcherService } = await import('../src/services/watcherService');
+  const { AgentRunnerService } = await import('../src/services/agentRunner');
+  const { ChatService } = await import('../src/services/chat/chatService');
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'gtd-close-ws-'));
+  fs.writeFileSync(path.join(workspace, 'workspace.yaml'), 'name: "Northwind Labs"\n');
+  const order: string[] = [];
+  const stopWatcher = watcherService.stop.bind(watcherService);
+  const runnerStopAll = AgentRunnerService.stopAll;
+  const chatStopAll = ChatService.stopAll;
+  watcherService.stop = () => { order.push('watcher'); stopWatcher(); };
+  AgentRunnerService.stopAll = async () => { order.push('runner'); };
+  ChatService.stopAll = async () => { order.push('chat'); };
+  t.after(() => {
+    watcherService.stop = stopWatcher;
+    AgentRunnerService.stopAll = runnerStopAll;
+    ChatService.stopAll = chatStopAll;
+    stopWatcher();
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const port = await freePort();
+  const running = await startServer({ port, workspacePath: workspace, logRequests: false });
+  await running.close();
+  assert.deepEqual(order, ['runner', 'chat', 'watcher'], 'runs and chats are stopped while the event loop is free; the watcher last');
+
+  order.length = 0;
+  const exiting = await startServer({ port, workspacePath: workspace, logRequests: false });
+  await exiting.close({ exiting: true });
+  assert.deepEqual(order, ['runner', 'chat'], 'a process about to exit does not close the watcher folder by folder');
+});
+
 test('startServer rejects a busy port instead of crashing the host', async () => {
   const { startServer } = await import('../src/server');
   const blocker = net.createServer();

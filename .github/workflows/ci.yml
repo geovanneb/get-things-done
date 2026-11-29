@@ -68,6 +68,28 @@ jobs:
             console.log('Tarball OK:', files.length, 'files');
           "
 
+  watcher:
+    # macOS and Windows use their own recursive file watch (Linux uses chokidar, covered above): the only place
+    # those platforms' change reporting, link following and fast stop are checked.
+    name: File watcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsx --test tests/watcher-errors.test.ts tests/start-server.test.ts
+        working-directory: server
+
   transcription:
     name: Transcription (real model)
     runs-on: ubuntu-latest
