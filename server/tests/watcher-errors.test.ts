@@ -158,3 +158,75 @@ test('two folders linking to each other are not crawled in a loop', { timeout },
   const seen = await addsAfterWrite(ws);
   assert.deepEqual(seen.sort(), [path.join('context', 'company', 'board-pack', 'tasks-link', 'active', 'TASK-2026-0001', 'task.md'), taskFile]);
 });
+
+/** Every event reported, as "type relative-path", until `until` holds or 5 s pass. */
+async function eventsWhile(watcher: Watcher, ws: string, act: () => Promise<void>, until: (seen: string[]) => boolean): Promise<string[]> {
+  const seen: string[] = [];
+  for (const type of ['add', 'change', 'unlink'] as const) {
+    watcher.on(type, (event: FileWatchEvent) => { if (!isProbe(event.path)) seen.push(`${type} ${path.relative(ws, event.path)}`); });
+  }
+  await act();
+  const deadline = Date.now() + 5000;
+  while (!until(seen) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return seen;
+}
+
+test('a new file is an add, an edit a change and a removal an unlink; other files are not reported', { timeout }, async (t) => {
+  const ws = await workspace(t);
+  const { WatcherService } = await import('../src/services/watcherService');
+  const watcher = new WatcherService();
+  watcher.start(ws);
+  t.after(() => watcher.stop());
+  const dir = path.join(ws, 'tasks', 'active', 'TASK-2026-0001');
+  await whenLive(watcher, dir);
+  const file = path.join(dir, 'task.md');
+
+  assert.deepEqual(await eventsWhile(watcher, ws, async () => {
+    await fs.writeFile(file, '---\ntitle: Board pack\n---\n');
+    await fs.writeFile(path.join(dir, 'deck.pptx'), 'not reported');
+  }, (s) => s.length > 0), [`add ${taskFile}`]);
+  assert.deepEqual(await eventsWhile(watcher, ws, () => fs.appendFile(file, 'More.\n'), (s) => s.length > 0), [`change ${taskFile}`]);
+  assert.deepEqual(await eventsWhile(watcher, ws, () => fs.rm(file), (s) => s.length > 0), [`unlink ${taskFile}`]);
+});
+
+test('a folder linked while the watcher runs is followed, and no longer once the link is gone', { timeout }, async (t) => {
+  const ws = await workspace(t);
+  const shared = path.join(path.dirname(ws), 'shared-drive');
+  await fs.mkdir(shared, { recursive: true });
+  const { WatcherService } = await import('../src/services/watcherService');
+  const watcher = new WatcherService();
+  watcher.start(ws);
+  t.after(() => watcher.stop());
+  await whenLive(watcher, path.join(ws, 'context', 'company'));
+  const link = path.join(ws, 'context', 'company', 'shared');
+  await fs.symlink(shared, link, linkType);
+  // The link is followed once its event arrives: write until a change through it is reported.
+  const note = path.join('context', 'company', 'shared', 'note.md');
+  let seen: string[] = [];
+  for (let i = 0; i < 20 && !seen.some((s) => s.endsWith(note)); i++) {
+    seen = await eventsWhile(watcher, ws, () => fs.writeFile(path.join(shared, 'note.md'), `# Board pack ${i}\n`), (s) => s.length > 0);
+  }
+  assert.ok(seen.some((s) => s.endsWith(note)), `a change in the linked folder is reported: ${seen.join(', ')}`);
+
+  await fs.rm(link);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const after = await eventsWhile(watcher, ws, () => fs.writeFile(path.join(shared, 'other.md'), '# Other\n'), () => false);
+  assert.deepEqual(after.filter((s) => s.includes('shared')), [], 'nothing is reported through a link that is gone');
+});
+
+// On macOS chokidar's per-folder watches closed one by one, synchronously: 900 folders blocked the server for about
+// 20 s, and a workspace of a few thousand tasks for minutes, at shutdown and on every workspace switch.
+test('stopping the watcher of a workspace with 2,000 folders does not block the process', { timeout: 120_000 }, async (t) => {
+  const ws = await workspace(t);
+  for (let i = 0; i < 2000; i++) await fs.mkdir(path.join(ws, 'tasks', 'archive', `TASK-2025-${String(i).padStart(4, '0')}`), { recursive: true });
+  const { WatcherService } = await import('../src/services/watcherService');
+  const watcher = new WatcherService();
+  watcher.start(ws);
+  const inner = (watcher as unknown as { watcher: { once(event: 'ready', fn: () => void): unknown } }).watcher;
+  await new Promise<void>((resolve) => inner.once('ready', () => resolve()));
+  const started = performance.now();
+  watcher.stop();
+  const blocked = performance.now() - started;
+  assert.ok(blocked < 1000, `stop() blocked the process for ${Math.round(blocked)} ms`);
+});

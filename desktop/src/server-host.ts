@@ -12,7 +12,7 @@ interface StartServerOptions {
 }
 interface RunningServer {
   url: string;
-  close(): Promise<void>;
+  close(options?: { exiting?: boolean }): Promise<void>;
 }
 
 interface ParentPort {
@@ -62,9 +62,10 @@ async function main(): Promise<void> {
 
   parentPort.on('message', (event) => {
     if ((event.data as { type?: string })?.type !== 'shutdown') return;
-    // A stuck watcher or open connection must not keep the app from quitting.
+    // An open connection must not keep the app from quitting. The file watcher is left for the exit to release:
+    // closing it would block this process (and this timer) one watched folder at a time.
     setTimeout(() => process.exit(0), 5000).unref();
-    running.close().finally(() => process.exit(0));
+    running.close({ exiting: true }).finally(() => process.exit(0));
   });
 
   parentPort.postMessage({ type: 'ready', url: running.url });

@@ -35,6 +35,11 @@ export const initCommand = new Command('init')
 
     const targetDir = path.resolve(options.dir || process.cwd());
 
+    if (fs.existsSync(targetDir) && !fs.statSync(targetDir).isDirectory()) {
+      console.error(chalk.red(`${targetDir} is a file, not a folder. Choose a folder for the workspace with -d.`));
+      process.exit(1);
+    }
+
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }

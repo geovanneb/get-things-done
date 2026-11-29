@@ -51,8 +51,12 @@ export interface StartServerOptions {
 export interface RunningServer {
   port: number;
   url: string;
-  /** Stops the watcher, routine checks and HTTP server. Never exits the process. */
-  close(): Promise<void>;
+  /**
+   * Stops runs, chats, routine checks, the HTTP server and then the file watcher. Never exits the process. With
+   * `exiting`, the caller exits right after: the watcher is left for the exit to release, because closing it on macOS
+   * takes each watched folder in turn and blocks the process meanwhile (seconds to minutes in a large workspace).
+   */
+  close(options?: { exiting?: boolean }): Promise<void>;
 }
 
 /**
@@ -122,7 +126,7 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
   // Set once the server listens; stops the daily update check when it closes.
   let stopUpdateChecks = (): void => {};
 
-  const close = (): Promise<void> => {
+  const close = (options: { exiting?: boolean } = {}): Promise<void> => {
     transcriptionEvents.off('change', broadcastTranscription);
     runEvents.off('finished', broadcastRunFinished);
     runEvents.off('change', broadcastRunChange);
@@ -142,7 +146,6 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
     watcherService.off('unlink', broadcastEvent);
     watcherService.off('add', onKaizenNote);
     watcherService.off('change', onKaizenNote);
-    watcherService.stop();
     routineScheduler.stop();
     stopUpdateChecks();
     // A running analysis is stopped first, with everything it started, and its record saved.
@@ -160,7 +163,11 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
       // Idle keep-alive connections would otherwise hold close() open.
       server.closeIdleConnections();
     });
-    return Promise.all([runnerStopped, chatStopped, transcriptionStopped, inboxStopped, signInStopped, serverClosed]).then(() => undefined);
+    // The watcher last: on macOS closing it blocks the process one folder at a time, so everything above must have
+    // finished first (a run's record saved, its processes ended). Nothing is reported from it any more meanwhile.
+    return Promise.all([runnerStopped, chatStopped, transcriptionStopped, inboxStopped, signInStopped, serverClosed]).then(() => {
+      if (!options.exiting) watcherService.stop();
+    });
   };
 
   return new Promise((resolve, reject) => {

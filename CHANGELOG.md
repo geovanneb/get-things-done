@@ -23,6 +23,16 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- **Large workspaces no longer freeze the dashboard on macOS and Windows.** The file watcher watched each folder on
+  its own, and on macOS closing those watches blocked everything else: with a few thousand tasks the dashboard stopped
+  answering (a 5,000-task workspace used a full CPU core and over 5 GB of memory and answered nothing for minutes),
+  switching workspaces froze it, and quitting could take minutes. macOS and Windows now watch the whole workspace with
+  one recursive watch of the system (Linux keeps its watcher), and follow folders linked into it as before. Measured
+  on that workspace: the task list in under 0.3 s, a switch away in 31 ms.
+- **Stopping the dashboard ends a running analysis and chat properly first.** The file watcher was closed before
+  them, and on macOS that held up everything else, so `gtd stop` or quitting the app could end the dashboard before a
+  run's record was saved and its processes ended. Runs, chats and transcription now stop first; a dashboard about to
+  exit leaves the watcher to the exit.
 - **Import & review shows the same count as the sidebar's Context entry.** A context update waiting for you to start
   its analysis (for example the weekly memory review) lit the sidebar's Context dot, but Context's own **Import &
   review** entry showed no count, so the dot led nowhere visible. Both now show one shared count.
