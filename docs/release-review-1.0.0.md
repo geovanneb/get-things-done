@@ -41,9 +41,9 @@ fictional content (the demo seed) and isolated HOME directories.
 
 ## Validation
 
-- Build passed. Complete `npm test` passed on Node 26.13.0, macOS arm64: **1,106 server tests** (1,095 pass, 11
-  skipped without their model or GPU fixtures), all UI suites, desktop tests and the built-package smoke checks.
-  Node 22 and 24: see the PR. Node 20.19.0 is covered by CI only.
+- Build passed. Complete `npm test` passed on Node **26.13.0**, **22.23.4** and **24.22.2**, macOS arm64, one at a
+  time: each discovers **1,106 server tests** (1,095 pass, 11 skipped without their model or GPU fixtures) and passes
+  all UI suites, desktop tests and **1,182 built-package smoke checks**. Node 20.19.0 is covered by CI only.
 - Lint: **0 errors, 36 warnings**, the same as `main`.
 - `npm run test:visual`: passed (Playwright 1.65.1, cached Chromium).
 - Audits: production and full root **zero advisories**. The desktop build tools still report **six moderate**
