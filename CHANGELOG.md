@@ -8,6 +8,29 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-29
+
+**The first stable release.** Get Things Done has grown from a task board over Markdown files into a workspace that
+carries a meeting from recording to deliverable, keeps your context up to date with your AI assistant, and runs on
+your computer only. 1.0 adds the choice of **which account each assistant uses**, with sign-in from the app, and
+keeps **large workspaces fast**: on macOS a workspace of a few thousand tasks could stop the dashboard from answering,
+and now lists them in under a third of a second. Before this release the whole app went through a regression review:
+every API route with hostile input, an upgrade from 0.7.0, shutdown and a 5,000-task workspace
+([docs/release-review-1.0.0.md](docs/release-review-1.0.0.md)).
+
+From 1.0, versions follow [semantic versioning](https://semver.org): a change that needs you to change your workspace,
+your agent instructions or a script that calls the API comes only in a new major version.
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.0.0-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.0.0.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.0.0-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.0.0`, or **Update and restart** in Settings. No schema or agent instruction
+changes. If **Analyze automatically** was on for the Meeting digest, analyses wait until you confirm the account of
+the background runner once on the Meetings page. If you call the API directly, see Changed.
+
 ### Added
 
 - **Choose each assistant's account, and sign in from the app.** Settings → **Assistant accounts** asks, for
@@ -28,14 +51,27 @@ minor versions may include breaking changes.
   answering (a 5,000-task workspace used a full CPU core and over 5 GB of memory and answered nothing for minutes),
   switching workspaces froze it, and quitting could take minutes. macOS and Windows now watch the whole workspace with
   one recursive watch of the system (Linux keeps its watcher), and follow folders linked into it as before. Measured
-  on that workspace: the task list in under 0.3 s, a switch away in 31 ms.
+  on that workspace: the task list in under 0.3 s, a switch away in 31 ms. (#510)
 - **Stopping the dashboard ends a running analysis and chat properly first.** The file watcher was closed before
   them, and on macOS that held up everything else, so `gtd stop` or quitting the app could end the dashboard before a
   run's record was saved and its processes ended. Runs, chats and transcription now stop first; a dashboard about to
-  exit leaves the watcher to the exit.
+  exit leaves the watcher to the exit. (#510)
+- **`gtd init` says when the folder given is a file.** `gtd init -d notes.txt` ended in a raw `ENOTDIR` after the
+  setup had started; it now stops before writing anything and says to choose a folder. (#510)
 - **Import & review shows the same count as the sidebar's Context entry.** A context update waiting for you to start
   its analysis (for example the weekly memory review) lit the sidebar's Context dot, but Context's own **Import &
-  review** entry showed no count, so the dot led nowhere visible. Both now show one shared count.
+  review** entry showed no count, so the dot led nowhere visible. Both now show one shared count. (#504)
+
+### Changed
+
+- **API:** `GET /api/assistant-accounts` and the routes below it are new (see [docs/api.md](docs/api.md)).
+  `GET /api/runner` also returns `config_folder`, `account_fingerprint` and `launch_key` for the account the check
+  used. Turning on **Analyze automatically** with `PUT /api/routines/meeting-digest` keeps a fingerprint of the
+  confirmed account, never the account itself; an automatic analysis for another account is not started and the
+  digest's state says `account_changed`. (#505)
+- **CI:** the file watcher tests also run on macOS and Windows. (#510)
+- Dependency updates: Electron 45.4.1 in the desktop app (#507); `express-rate-limit` 8.7.5, `simple-git` 4.1.0,
+  `sherpa-onnx-node` 2.0.2, `mdast-util-to-markdown` 2.2.4 and React Router 7.18.6 (#508).
 
 ## [0.19.0] - 2026-11-23
 
@@ -1759,7 +1795,8 @@ First public release on npm as
   commands), GitHub Copilot and OpenAI Codex.
 - Full-text search, live updates from a file watcher, optional git integration.
 
-[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/geovanneb/get-things-done/compare/v0.19.0...v1.0.0
 [0.19.0]: https://github.com/geovanneb/get-things-done/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/geovanneb/get-things-done/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/geovanneb/get-things-done/compare/v0.16.0...v0.17.0

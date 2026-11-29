@@ -6,7 +6,7 @@ Only the latest release on npm receives security fixes.
 
 | Version | Supported |
 |---|---|
-| Latest `0.x` release | Yes |
+| Latest `1.x` release | Yes |
 | Older releases | No, please upgrade |
 
 ## Reporting a vulnerability
