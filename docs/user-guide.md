@@ -1307,7 +1307,8 @@ npm run seed:demo -- http://127.0.0.1:3001
 
 **Architecture.** See the [architecture and regression guide](architecture.md)
 for module ownership, trust boundaries and testing rules. `src/cli/` is the CLI. `server/` is an Express API over the
-workspace files, with a chokidar watcher pushing changes over SSE. `ui/` is React +
+workspace files, with a file watcher pushing changes over SSE (one recursive watch on macOS and Windows,
+chokidar on Linux). `ui/` is React +
 Vite, served statically by the server in production. `templates/` holds everything
 scaffolded into a new workspace. `desktop/` is the Electron shell of the desktop app: it runs the
 same server and dashboard, nothing is duplicated.
