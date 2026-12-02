@@ -8,6 +8,35 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-02
+
+**Safer builds of the desktop app.** A maintenance release with no new features and no changes to how the app
+works. It fixes two security advisories in the tools that build the desktop app, and updates Electron.
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.0.1-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.0.1.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.0.1-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.0.1`, or **Update and restart** in Settings. No schema, agent instruction
+or API changes, so your workspace needs no upgrade.
+
+### Security
+
+- **Two advisories fixed in the desktop app's build tools.** `tar` had a high-severity bug where extraction could
+  hang after a failing entry ([GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm)), and
+  `cross-spawn` a critical command injection on Windows when starting batch files
+  ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). Both come in through
+  `electron-builder`, which packages the app: they run when the app is built, and neither ships inside the app you
+  install or the `npm` package. `tar` is pinned to 8.0.5 until `electron-builder` moves to it, and `cross-spawn` is
+  updated to 7.1.2. (#514)
+
+### Changed
+
+- Dependency updates: Electron 45.5.0 in the desktop app (#512); Vite 8.4.0, ESLint 10.16.0 and typescript-eslint
+  8.74.0 for building and checking the code (#513).
+
 ## [1.0.0] - 2026-11-29
 
 **The first stable release.** Get Things Done has grown from a task board over Markdown files into a workspace that
@@ -1795,7 +1824,8 @@ First public release on npm as
   commands), GitHub Copilot and OpenAI Codex.
 - Full-text search, live updates from a file watcher, optional git integration.
 
-[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/geovanneb/get-things-done/compare/v0.19.0...v1.0.0
 [0.19.0]: https://github.com/geovanneb/get-things-done/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/geovanneb/get-things-done/compare/v0.17.0...v0.18.0
