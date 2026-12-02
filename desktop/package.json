@@ -26,6 +26,9 @@
     "dugite": "3.3.3",
     "electron-updater": "6.8.11"
   },
+  "overrides": {
+    "tar": "^8.0.5"
+  },
   "build": {
     "appId": "io.github.geovanneb.getthingsdone",
     "productName": "Get Things Done",
