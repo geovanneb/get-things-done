@@ -26,6 +26,11 @@ router.put('/:assistant/choice', async (req: Request, res: Response) => {
   res.json(await accounts.choose(param(req), req.body?.folder ?? null));
 });
 
+// PUT /api/assistant-accounts/:assistant/name  { folder: string | null, name: string | null }  name an account (only the name)
+router.put('/:assistant/name', async (req: Request, res: Response) => {
+  res.json(await accounts.rename(param(req), req.body?.folder ?? null, req.body?.name ?? null));
+});
+
 // POST /api/assistant-accounts/:assistant/accounts  { name? }  make an empty folder for another account
 router.post('/:assistant/accounts', async (req: Request, res: Response) => {
   res.status(201).json(await accounts.createAccount(param(req), req.body?.name ?? null));

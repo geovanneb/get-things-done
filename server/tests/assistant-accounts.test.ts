@@ -5,6 +5,7 @@ import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { AgentRunnerService, ClaudeCodeAdapter, runnerEnv, type RunOutcome } from '../src/services/agentRunner';
 import { AssistantAccountsService, folderSlug, forgetProbes, lockHooks, signInUrl, stopSignIn, terminalCommand, type AccountsView } from '../src/services/assistantAccounts';
 import { chosenFolder, savedChoice } from '../src/services/assistantAccountFolder';
@@ -59,6 +60,7 @@ const waitForBrowser = () => gate('login-go', (answer) => {
   const claude = path.join(dir, 'claude');
   await fsp.writeFile(claude, `${common('CLAUDE_CONFIG_DIR', '.claude')}
 const status = () => {
+  if (fs.existsSync(path.join(dir, 'status-error'))) { process.stdout.write(fs.readFileSync(path.join(dir, 'status-error'), 'utf-8')); process.exit(1); }
   const a = read();
   process.stdout.write(JSON.stringify(a ? { loggedIn: true, authMethod: a.method || 'claude.ai', email: a.email, subscriptionType: a.plan || 'pro' } : { loggedIn: false, authMethod: 'none' }));
   process.exit(a ? 0 : 1);
@@ -69,7 +71,13 @@ if (args[0] === 'auth' && args[1] === 'status') {
   process.stdout.write('Opening browser to sign in\\u2026\\nSee https://github.com/example/project first.\\nIf the browser didn\\'t open, visit:\\n\\u001b[1mhttps://claude.ai/oauth/authorize?code=true&state=fictional\\u001b[0m\\nhttps://evil.example/also-a-link\\n');
   waitForBrowser();
 } else if (args[0] === 'auth' && args[1] === 'logout') {
-  const out = () => { fs.rmSync(account, { force: true }); process.exit(0); };
+  // As Claude Code's own logout: the sign-in goes, and so does the account it kept in the settings file.
+  const out = () => {
+    fs.rmSync(account, { force: true });
+    const settings = process.env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : path.join(process.env.HOME, '.claude.json');
+    if (fs.existsSync(settings)) { const s = JSON.parse(fs.readFileSync(settings, 'utf-8')); delete s.oauthAccount; fs.writeFileSync(settings, JSON.stringify(s)); }
+    process.exit(0);
+  };
   if (fs.existsSync(path.join(dir, 'slow-logout'))) gate('logout-go', out); else out();
 } else if (fs.existsSync(path.join(dir, 'slow-run'))) gate('run-go', () => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', num_turns: 1, total_cost_usd: 0, permission_denials: [] })));
 else process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', num_turns: 1, total_cost_usd: 0, permission_denials: [] }));
@@ -737,6 +745,215 @@ test('recheck 4: a Codex chat starts only if no sign-in changed while its config
   assert.equal((await calls()).filter((c) => c.tool === '.codex' && c.args[0] === 'app-server').length, 1, 'the chat process itself never started');
   await service.signOut('codex', null, true);
   assert.equal((await calls()).filter((c) => c.args[0] === 'logout').length, 1, 'released on the error path');
+});
+
+test('setups signed in to the same account stay separate choices: the second sends its own folder, hands-off asks again, and its consent and launch keys differ', posix, async (t) => {
+  const { claude, ws, service } = await setup(t);
+  // ~/.claude-team: a second setup of the default's account (same email, organization and plan), trusted there too.
+  const team = path.join(home, '.claude-team');
+  await fsp.mkdir(team);
+  await trust(team, ws);
+  await signedInAs(team, 'personal@example.com');
+  const view = of(await service.list(), 'claude-code');
+  const [first, second] = [view.accounts.find((a) => a.folder === null)!, view.accounts.find((a) => a.folder === team)!];
+  assert.deepEqual(first.account, second.account, 'one account: the page shows them as one row');
+  assert.equal(first.chosen && !second.chosen, true);
+
+  const adapter = new ClaudeCodeAdapter(() => claude);
+  const digest = new MeetingDigestService(new AgentRunnerService(adapter));
+  await digest.update({ after_each_meeting: true, auto_analyze: true, account: 'personal@example.com' });
+  const confirmed = (await digest.readSettings()).confirmed_account;
+  const before = await adapter.status(ws);
+  assert.equal(before.account_fingerprint, confirmed);
+
+  // Choosing the second setup sends exactly its folder, through the existing choice.
+  await service.choose('claude-code', team);
+  assert.equal(savedChoice('claude-code').folder, team);
+  const after = await adapter.status(ws);
+  assert.equal(after.config_folder, team);
+  assert.equal(after.account?.email, before.account?.email, 'the same email…');
+  assert.notEqual(after.account_fingerprint, before.account_fingerprint, '…but another setup: another consent');
+  assert.notEqual(after.launch_key, before.launch_key);
+  assert.throws(() => adapter.start(ws, '/gtd-context-analyze CU-2026-0001', () => {}, undefined, undefined, before.launch_key), /changed while this run was being checked/);
+
+  // Hands-off analysis confirmed for the first setup does not start under the second.
+  const m = await digest.createMeeting({ title: 'Fictional sync', meeting_date: '2026-11-20' });
+  await digest.addFile(m.id, 'notes.md', Buffer.from('Fictional notes.'));
+  await digest.queue(m.id);
+  await fsp.rm(log, { force: true });
+  const made = await digest.runNow(new Date('2026-11-20T18:00:00'));
+  assert.equal(made.analysis, 'account_changed', 'hands-off asks again');
+  assert.equal((await calls()).filter((c) => c.args[0] === '-p').length, 0, 'nothing ran under the second setup');
+
+  // Back to the default (null): the inherited environment again.
+  await service.choose('claude-code', null);
+  assert.equal(savedChoice('claude-code').folder, undefined);
+  assert.equal((await adapter.status(ws)).config_folder, null);
+});
+
+test('renaming a setup saves only its name: no launch key, check or hands-off consent changes', posix, async (t) => {
+  const { claude, ws, service } = await setup(t);
+  await trust(work, ws);
+  const adapter = new ClaudeCodeAdapter(() => claude);
+  const digest = new MeetingDigestService(new AgentRunnerService(adapter));
+  await digest.update({ after_each_meeting: true, auto_analyze: true, account: 'personal@example.com' });
+  const confirmed = (await digest.readSettings()).confirmed_account;
+  const before = await adapter.status(ws);
+
+  const renamed = of(await service.rename('claude-code', null, '  Main  '), 'claude-code');
+  assert.equal(renamed.accounts.find((a) => a.folder === null)?.name, 'Main', 'the default can be named too');
+  await service.rename('claude-code', work, 'Second');
+  assert.deepEqual(savedChoice('claude-code').names, { '': 'Main', [work]: 'Second' }, 'stored by folder, the default as ""');
+  assert.equal(savedChoice('claude-code').folder, undefined, 'the choice is untouched');
+
+  const after = await adapter.status(ws);
+  assert.equal(after.launch_key, before.launch_key, 'no launch key changes');
+  assert.equal(after.account_fingerprint, before.account_fingerprint);
+  assert.equal((await digest.readSettings()).confirmed_account, confirmed, 'consent kept');
+  await fsp.rm(log, { force: true });
+  await new Promise<RunOutcome>((resolve) => adapter.start(ws, '/gtd-context-analyze CU-2026-0001', resolve, undefined, undefined, before.launch_key));
+  assert.equal((await calls()).filter((c) => c.args[0] === '-p').length, 1, 'a launch approved before the rename still starts');
+
+  // Empty takes the nickname away; invalid names, unknown folders and Copilot are refused; nothing else changes.
+  await service.rename('claude-code', work, '');
+  assert.deepEqual(savedChoice('claude-code').names, { '': 'Main' });
+  await assert.rejects(service.rename('claude-code', work, 'x'.repeat(41)), /up to 40 characters/);
+  await assert.rejects(service.rename('claude-code', work, 'a\nb'), /up to 40 characters/);
+  await assert.rejects(service.rename('claude-code', path.join(home, '.claude-nowhere'), 'X'), /not in the list/);
+  await assert.rejects(service.rename('claude-code', 'relative/.claude-work', 'X'), /not in the list/);
+  await assert.rejects(service.rename('copilot', null, 'X'), /default account only/);
+  // Removing an added setup takes its name with it.
+  const outside = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-accounts-outside-')));
+  t.after(() => fsp.rm(outside, { recursive: true, force: true }));
+  await service.addFolder('claude-code', outside);
+  await service.rename('claude-code', outside, 'Elsewhere');
+  await service.removeFolder('claude-code', outside);
+  assert.equal(savedChoice('claude-code').names[outside], undefined);
+});
+
+test('a signed-out Claude setup shows who last used it, read from its settings file only, never a linked one or a credential file', posix, async (t) => {
+  const { service } = await setup(t);
+  // ~/.claude-pro: signed out, as Claude Code leaves it (oauthAccount kept in .claude.json, credentials gone or not).
+  const pro = path.join(home, '.claude-pro');
+  await fsp.mkdir(pro);
+  await fsp.writeFile(path.join(pro, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'former@example.com', organizationName: 'Example Org', accountUuid: 'fictional-uuid' }, projects: {} }));
+  await fsp.writeFile(path.join(pro, '.credentials.json'), '{"fictional":"MARKER-NEVER-READ"}');
+  // A signed-in setup keeps oauthAccount too: its status decides, the settings file is not read for it.
+  await fsp.writeFile(path.join(work, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'stale@example.com' } }));
+
+  const opened: string[] = [];
+  const record = (name: string) => (file: unknown) => { opened.push(`${name}:${String(file)}`); };
+  // The modules themselves (an `import *` is a read-only view of them): what the service calls goes through these.
+  const realFs = createRequire(__filename)('node:fs') as typeof fs;
+  const fspOpen = realFs.promises.open;
+  const fspRead = realFs.promises.readFile;
+  const syncRead = realFs.readFileSync;
+  const syncOpen = realFs.openSync;
+  t.mock.method(realFs.promises, 'open', (...args: Parameters<typeof fspOpen>) => { record('open')(args[0]); return fspOpen(...args); });
+  t.mock.method(realFs.promises, 'readFile', (...args: Parameters<typeof fspRead>) => { record('readFile')(args[0]); return fspRead(...args); });
+  t.mock.method(realFs, 'readFileSync', (...args: Parameters<typeof syncRead>) => { record('readFileSync')(args[0]); return syncRead(...args); });
+  t.mock.method(realFs, 'openSync', (...args: Parameters<typeof syncOpen>) => { record('openSync')(args[0]); return syncOpen(...args); });
+  const claude = of(await service.list(), 'claude-code');
+  t.mock.restoreAll();
+
+  const proRow = claude.accounts.find((a) => a.folder === pro)!;
+  assert.deepEqual([proRow.signed_in, proRow.account, proRow.last_account], [false, null, { email: 'former@example.com', organization: 'Example Org' }]);
+  assert.equal(claude.accounts.find((a) => a.folder === work)?.last_account, null, 'signed in: no hint');
+  assert.ok(opened.includes(`open:${path.join(pro, '.claude.json')}`), 'read from the setup\'s settings file');
+  assert.deepEqual(opened.filter((o) => /\.credentials\.json|keychain/i.test(o)), [], 'no credential file is opened');
+  assert.doesNotMatch(JSON.stringify(claude), /MARKER-NEVER-READ|fictional-uuid/, 'only the email and organization leave the file');
+
+  // The default signed out, its settings file a link to another account's: no hint.
+  const elsewhere = path.join(home, 'elsewhere.json');
+  await fsp.writeFile(elsewhere, JSON.stringify({ oauthAccount: { emailAddress: 'borrowed@example.com' } }));
+  await fsp.rm(path.join(home, '.claude.json'));
+  await fsp.symlink(elsewhere, path.join(home, '.claude.json'));
+  await fsp.rm(path.join(claudeDefault, 'fake-account.json'));
+  forgetProbes();
+  const linked = of(await service.list(), 'claude-code').accounts.find((a) => a.folder === null)!;
+  assert.deepEqual([linked.signed_in, linked.last_account], [false, null], 'a linked settings file shows no hint');
+  // A plain one does.
+  await fsp.rm(path.join(home, '.claude.json'));
+  await fsp.writeFile(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }));
+  assert.deepEqual(of(await service.list(), 'claude-code').accounts.find((a) => a.folder === null)?.last_account, { email: 'me@example.com', organization: null });
+  // Nothing usable in it: no hint, and never an error.
+  for (const contents of ['not json', '{"oauthAccount":{"emailAddress":42}}', '{"oauthAccount":"x"}', JSON.stringify({ oauthAccount: { emailAddress: 'a\u0007b@example.com' } })]) {
+    await fsp.writeFile(path.join(home, '.claude.json'), contents);
+    assert.equal(of(await service.list(), 'claude-code').accounts.find((a) => a.folder === null)?.last_account, null, contents);
+  }
+
+  // Codex keeps no such field once signed out (`codex logout` removes auth.json): no hint.
+  await fsp.rm(path.join(codexWork, 'fake-account.json'));
+  forgetProbes();
+  const codexRow = of(await service.list(), 'codex').accounts.find((a) => a.folder === codexWork)!;
+  assert.deepEqual([codexRow.signed_in, codexRow.last_account], [false, null]);
+});
+
+test('who last used a setup is read only after an explicit "not signed in", and only when Claude Code kept it', posix, async (t) => {
+  const { service } = await setup(t);
+  const defaultRow = async () => { forgetProbes(); return of(await service.list(), 'claude-code').accounts.find((a) => a.folder === null)!; };
+  await fsp.writeFile(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'prior@example.com' } }));
+  // An answer that is not a clear yes or no is "could not check": no history is read.
+  for (const answer of ['{"error":"status unavailable"}', '{"loggedIn":"no"}', '{}']) {
+    await fsp.writeFile(path.join(claudeDefault, 'status-error'), answer);
+    const row = await defaultRow();
+    assert.deepEqual([row.signed_in, row.last_account], [null, null], answer);
+  }
+  await fsp.rm(path.join(claudeDefault, 'status-error'));
+  await fsp.rm(path.join(claudeDefault, 'fake-account.json'));
+  assert.deepEqual((await defaultRow()).last_account, { email: 'prior@example.com', organization: null }, 'an explicit "no": the kept account');
+
+  // A clean sign-out clears what Claude Code kept: then plainly "Not signed in".
+  await fsp.writeFile(path.join(work, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }));
+  await service.signOut('claude-code', work, true);
+  forgetProbes();
+  const signedOut = of(await service.list(), 'claude-code').accounts.find((a) => a.folder === work)!;
+  assert.deepEqual([signedOut.signed_in, signedOut.last_account], [false, null]);
+  await fsp.writeFile(path.join(home, '.claude.json'), '{}');
+  assert.equal((await defaultRow()).last_account, null, 'nothing kept: no hint');
+});
+
+test('the settings file is read only through real folders, and a special file never holds the list', posix, async (t) => {
+  const { claude } = await setup(t);
+  // The inherited config folder of the default goes through a link in the middle of its path.
+  const realParent = path.join(home, 'real-parent');
+  await fsp.mkdir(path.join(realParent, 'config'), { recursive: true });
+  await fsp.writeFile(path.join(realParent, 'config', '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'other@example.com' } }));
+  await fsp.symlink(realParent, path.join(home, 'linked-parent'));
+  const service = (configDir?: string) => new AssistantAccountsService((c) => (c === 'claude' ? claude : null), () => ({ PATH: process.env['PATH'], HOME: home, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) }), 5000);
+  const defaultOf = async (s: AssistantAccountsService) => { forgetProbes(); return of(await s.list(), 'claude-code').accounts.find((a) => a.folder === null)!; };
+  const through = await defaultOf(service(path.join(home, 'linked-parent', 'config')));
+  assert.deepEqual([through.signed_in, through.last_account], [false, null], 'a link on the way: no hint');
+  assert.deepEqual((await defaultOf(service(path.join(realParent, 'config')))).last_account, { email: 'other@example.com', organization: null }, 'the same folder by its real path: the hint');
+
+  // A pipe with no writer where the settings file should be: the list answers at once, with no hint.
+  await fsp.rm(path.join(home, '.claude.json'));
+  assert.equal(spawnSync('mkfifo', [path.join(home, '.claude.json')]).status, 0);
+  await fsp.rm(path.join(claudeDefault, 'fake-account.json'));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const row = await Promise.race([defaultOf(service()), new Promise<null>((r) => { timer = setTimeout(() => r(null), 5000); })]);
+  clearTimeout(timer);
+  assert.ok(row, 'the list did not wait on the pipe');
+  assert.deepEqual([row.signed_in, row.last_account], [false, null]);
+  // Too large to be the small settings file: not read.
+  await fsp.rm(path.join(home, '.claude.json'));
+  await fsp.writeFile(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'big@example.com' }, pad: 'x'.repeat(5 * 1024 * 1024) }));
+  assert.equal((await defaultOf(service())).last_account, null);
+});
+
+test('renaming and choosing keep fields of the saved record they do not know', posix, async (t) => {
+  const { service } = await setup(t);
+  const file = path.join(home, '.gtd', 'config.json');
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, JSON.stringify({ assistant_accounts: { 'claude-code': { extension_setting: 'keep', names: { [work]: 'Second', other: 42 } } } }));
+  await service.rename('claude-code', null, 'Personal');
+  const saved = () => (readUserConfig()['assistant_accounts'] as Record<string, Record<string, unknown>>)['claude-code'];
+  assert.equal(saved()['extension_setting'], 'keep');
+  assert.deepEqual(saved()['names'], { [work]: 'Second', other: 42, '': 'Personal' }, 'only that one name changed');
+  await service.choose('claude-code', work);
+  await service.choose('claude-code', null);
+  assert.equal(saved()['extension_setting'], 'keep');
+  assert.equal(saved()['folder'], undefined, 'back to the default: the folder is removed');
 });
 
 test('sign-in links, terminal commands and folder names', () => {

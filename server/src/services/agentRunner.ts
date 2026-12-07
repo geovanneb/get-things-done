@@ -222,7 +222,7 @@ export function runnerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Process
 }
 
 /** Claude Code's settings file for this environment: `$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json`. */
-function claudeConfigFile(env: NodeJS.ProcessEnv): string {
+export function claudeConfigFile(env: NodeJS.ProcessEnv): string {
   const dir = env['CLAUDE_CONFIG_DIR'];
   return dir ? path.join(dir, '.claude.json') : path.join(env['HOME'] ?? os.homedir(), '.claude.json');
 }
