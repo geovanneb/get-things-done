@@ -1,5 +1,5 @@
 import { tr } from '@/i18n/current';
-import type { RememberedVoice, SpeakerName, SpeakerSuggestion, Stakeholder } from '@/types';
+import type { OriginalSpeakers, RememberedVoice, SpeakerName, SpeakerSuggestion, Stakeholder } from '@/types';
 
 /**
  * What the page says about remembered voices (Recognize known voices, docs/voiceprints.md). Pure, so the rules are
@@ -140,4 +140,33 @@ export function speakersSummary(rows: Pick<SpeakerRow, 'named' | 'suggestion'>[]
     named === rows.length ? tr('voiceprints.allNamed') : tr('voiceprints.named', { named }),
     ...(suggested ? [tr('voiceprints.suggestionsToReview', { count: suggested })] : []),
   ].join(' · ');
+}
+
+// ---- names on a reviewed meeting's original transcript ----------------------------------------------------------
+
+/**
+ * The original transcripts whose names belong to the source the page shows: those recorded for that very source (its
+ * kept recording, or its transcript), and only while the current version shows that very transcript. A Transcribe
+ * again version of the source has its own speakers instead. Usually one; two recordings whose audio was not kept can
+ * share one transcript, and the user then picks the recording.
+ */
+export function originalsFor(originals: readonly OriginalSpeakers[] | undefined, shown: { file: string } | undefined): OriginalSpeakers[] {
+  return shown ? (originals ?? []).filter((o) => o.file === shown.file && o.shown) : [];
+}
+
+/** The one to name: the recording picked among them, else the first. */
+export function originalFor(originals: readonly OriginalSpeakers[] | undefined, shown: { file: string } | undefined, picked: string | null = null): OriginalSpeakers | null {
+  const mine = originalsFor(originals, shown);
+  return mine.find((o) => o.recording === picked) ?? mine[0] ?? null;
+}
+
+/** The labels whose voice can be remembered from an original: with stretches of their own, and the recording kept. */
+export function originalRememberable(o: Pick<OriginalSpeakers, 'labels' | 'audio_kept' | 'timings'>): string[] {
+  return o.audio_kept && o.timings ? o.labels.filter((l) => l.can_remember).map((l) => l.label) : [];
+}
+
+/** What the panel says about remembering voices: nothing, or why it cannot be done here (and what can). */
+export function originalVoiceNote(o: Pick<OriginalSpeakers, 'audio_kept' | 'timings'>): 'none' | 'transcribe_again' | 'not_kept' {
+  if (o.audio_kept && o.timings) return 'none';
+  return o.audio_kept ? 'transcribe_again' : 'not_kept';
 }

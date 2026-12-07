@@ -2,7 +2,9 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { MeetingDigestService, namesFor, voicesFor, type QueuedMeeting, type RecordingState } from '../meetingDigestService';
-import { readFolder, type FolderVersion } from '../meetingFolder';
+import { readFolder, type FolderVersion, type OriginalSpeakers } from '../meetingFolder';
+import { readVersionFile, withFolderLock } from '../meetingVersions';
+import { transcriptSpeakers } from '../speakerData';
 import { canonicalMeetingId, heldMeetings, QUEUED_MEETING_ID } from '../meetingLibrary';
 import { ContextUpdateService } from '../contextUpdateService';
 import { ProfileService } from '../profileService';
@@ -36,8 +38,11 @@ function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
 }
 
-/** Where speakers were confirmed: a recording in the queue, or a Transcribe again version of a kept meeting. */
-export type VoiceSourceRef = { kind: 'queue'; meeting: string; file: string; transcript_sha256: string } | { kind: 'folder'; meeting: string; version: string; transcript_sha256: string };
+/**
+ * Where speakers were confirmed: a recording in the queue, or a kept meeting's folder: a Transcribe again version, or,
+ * with `recording` (its name as queued), one recording's original transcript in the reviewed version.
+ */
+export type VoiceSourceRef = { kind: 'queue'; meeting: string; file: string; transcript_sha256: string } | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string };
 
 /** A source from a request, checked before anything is read with it. */
 export function parseVoiceSource(input: unknown): VoiceSourceRef {
@@ -54,9 +59,16 @@ export function parseVoiceSource(input: unknown): VoiceSourceRef {
     if (!meeting) throw httpError(400, 'Invalid meeting');
     const version = typeof o['version'] === 'string' ? /^v(\d{1,4})$/.exec(o['version']) : null;
     if (!version) throw httpError(400, 'Invalid version');
-    return { kind: 'folder', meeting, version: `v${Number(version[1])}`, transcript_sha256: sha };
+    const recording = o['recording'] === undefined ? undefined : topLevelName(o['recording'] as string);
+    if (recording?.startsWith('.')) throw httpError(400, 'Invalid recording');
+    return { kind: 'folder', meeting, version: `v${Number(version[1])}`, ...(recording !== undefined ? { recording } : {}), transcript_sha256: sha };
   }
   throw httpError(400, 'Invalid source: queue or folder');
+}
+
+/** The original of one recording in the reviewed version, by its name as queued. */
+function originalOf(version: FolderVersion | undefined, recording: string): OriginalSpeakers | undefined {
+  return version?.made_from === 'review' ? version.originals?.find((o) => o.source.name === recording) : undefined;
 }
 
 /** A speaker of a source as confirmed now: its stretches, its name, the audio. */
@@ -66,6 +78,8 @@ interface Resolved {
   audio: { path: string; sha256: string; name: string };
   /** Re-reads the source: true while `label` is still named `ref` on the same transcript and audio. */
   confirms: (label: string, ref: string) => Promise<boolean>;
+  /** The same speech recorded another way: a reviewed original's recording as it was queued (see cleanupScope). */
+  alias?: Omit<SampleSource, 'label'>;
 }
 
 /** A remembered voice as Settings and the stakeholder pages show it: never its samples. */
@@ -237,7 +251,7 @@ export class VoiceprintService {
     try {
       const folder = await readFolder(this.workspace(), meetingId);
       if (folder.state !== 'ok') return [];
-      const refs = new Set<string>(folder.manifest.versions.flatMap((v) => (v.speakers?.names ?? []).map((n) => n.ref).filter((r): r is string => Boolean(r))));
+      const refs = new Set<string>(folder.manifest.versions.flatMap((v) => [...v.speakers?.names ?? [], ...(v.originals ?? []).flatMap((o) => o.names ?? [])].map((n) => n.ref).filter((r): r is string => Boolean(r))));
       const update = (await new ContextUpdateService().list()).find((u) => u.id === folder.manifest.update_id);
       const record = update ? heldMeetings(update).find((m) => m.id === meetingId)?.record : null;
       for (const p of record?.attendees ?? []) if (p.ref) refs.add(p.ref);
@@ -278,20 +292,82 @@ export class VoiceprintService {
       const folder = await readFolder(ws, source.meeting);
       if (folder.state !== 'ok') return null;
       const version: FolderVersion | undefined = folder.manifest.versions.find((v) => v.id === source.version);
-      const audio = version?.from ? folder.manifest.audio.find((a) => a.name === version.from!.name && a.sha256 === version.from!.sha256) : undefined;
+      const kept = (f: { name: string; sha256: string } | null | undefined) => (f ? folder.manifest.audio.find((a) => a.name === f.name && a.sha256 === f.sha256) : undefined);
+      if (source.recording !== undefined) {
+        // One recording's original transcript in the reviewed version: chosen by the recording, never by a label or hash.
+        const original = originalOf(version, source.recording);
+        const audio = kept(original?.from);
+        if (!version || !original || original.transcript_sha256 !== source.transcript_sha256 || !audio || audio.sha256 !== original.source.sha256) return null;
+        // The transcript itself, as the version lists it: a text edited or removed on disk is not the one named.
+        const text = await readVersionFile(ws, source.meeting, version.id, original.transcript).catch(() => null);
+        if (text === null) return null;
+        const labels = transcriptSpeakers(text);
+        return {
+          folder, names: (original.names ?? []).filter((n) => labels.has(n.label)), voices: original.voices.filter((v) => labels.has(v.label)), audio,
+          alias: { kind: 'queue' as const, meeting: source.meeting, file: original.source.name, audio_sha256: original.source.sha256, transcript_sha256: original.transcript_sha256 },
+        };
+      }
+      const audio = kept(version?.from);
       if (!version?.speakers || version.speakers.transcript_sha256 !== source.transcript_sha256 || !audio) return null;
-      return { folder, version, speakers: version.speakers, audio };
+      return { folder, names: version.speakers.names ?? [], voices: version.speakers.voices, audio, alias: undefined };
     };
     const found = await read();
     if (!found) throw httpError(409, 'The transcript or its recording changed meanwhile, or the recording is not kept; look again');
     const audio = await fileInside(found.folder.audioDir, found.audio.name);
     return {
-      names: found.speakers.names ?? [], voices: found.speakers.voices, audio: { path: audio, sha256: found.audio.sha256, name: found.audio.name },
+      names: found.names, voices: found.voices, audio: { path: audio, sha256: found.audio.sha256, name: found.audio.name },
+      ...(found.alias ? { alias: found.alias } : {}),
       confirms: async (label, ref) => {
         const now = await read().catch(() => null);
-        return Boolean(now && (now.speakers.names ?? []).some((n) => n.label === label && n.ref === ref));
+        return Boolean(now && now.audio.sha256 === found.audio.sha256 && now.names.some((n) => n.label === label && n.ref === ref));
       },
     };
+  }
+
+  /**
+   * What a cleanup after naming may act on, as the source stands now: its names, and which samples are exactly this
+   * source's speech (the same recording, by name and audio hash, and the same transcript). For a reviewed original, a
+   * sample taken from the same recording while it waited in the queue counts too. Null (nothing is taken back) when it
+   * cannot be established: the source cannot be read, or its transcript is no longer the one the callback was for.
+   */
+  private async cleanupScope(source: VoiceSourceRef): Promise<{ names: readonly SpeakerName[]; same: (s: SampleSource) => boolean } | null> {
+    const sha = source.transcript_sha256;
+    if (source.kind === 'queue') {
+      const meeting = await this.queue.loadMeeting(source.meeting).catch(() => null);
+      const entry = meeting?.files.find((f) => f.name === source.file);
+      if (!entry?.recording || entry.recording.transcript_sha256 !== sha) return null;
+      return {
+        names: namesFor(entry.recording),
+        same: (s) => s.kind === 'queue' && s.meeting === source.meeting && s.file === source.file && s.audio_sha256 === entry.sha256 && s.transcript_sha256 === sha,
+      };
+    }
+    const folder = await readFolder(this.workspace(), source.meeting).catch(() => null);
+    if (folder?.state !== 'ok') return null;
+    const version = folder.manifest.versions.find((v) => v.id === source.version);
+    const inVersion = (s: SampleSource) => s.kind === 'folder' && s.meeting === source.meeting && s.version === source.version && s.transcript_sha256 === sha;
+    if (source.recording === undefined) {
+      if (!version?.speakers || version.speakers.transcript_sha256 !== sha) return null;
+      const from = version.from;
+      return { names: version.speakers.names ?? [], same: (s) => inVersion(s) && (!from || (s.file === from.name && s.audio_sha256 === from.sha256)) };
+    }
+    const original = originalOf(version, source.recording);
+    if (!original || original.transcript_sha256 !== sha) return null;
+    // A folder sample only of this recording's own kept audio, by name and bytes: a recording without kept audio has
+    // none, and another recording with the same transcript keeps its samples. Its queue sample by name and bytes too.
+    const from = original.from;
+    return {
+      names: original.names ?? [],
+      same: (s) => (inVersion(s) && from !== null && s.file === from.name && s.audio_sha256 === from.sha256)
+        || (s.kind === 'queue' && s.meeting === source.meeting && s.file === original.source.name && s.audio_sha256 === original.source.sha256 && s.transcript_sha256 === sha),
+    };
+  }
+
+  /**
+   * Runs `fn` while nothing can name speakers of the source: under the queue's lock, or the meeting folder's. Taking
+   * samples back is decided there, from the names as they are then, so a naming that lands meanwhile waits for it.
+   */
+  private underSourceLock<T>(source: VoiceSourceRef, fn: () => Promise<T>): Promise<T> {
+    return source.kind === 'queue' ? this.queue.withQueue(fn) : withFolderLock(this.workspace(), source.meeting, fn);
   }
 
   /** Where a sample comes from: the recording's file (for a version, the kept recording it was transcribed from). */
@@ -354,6 +430,7 @@ export class VoiceprintService {
     const print = await this.store.addSample(ws, {
       ref, name: person, model: VOICE_MODEL, consent, expect,
       sample: { embedding: mean.map((x) => Math.round(x * 1e5) / 1e5), seconds: secondsOf(used), source: VoiceprintService.sampleSource(source, resolved.audio, label), at: new Date().toISOString() },
+      ...(resolved.alias ? { aliases: [{ ...resolved.alias, label }] } : {}),
       stillConfirmed: () => resolved.confirms(label, ref),
     });
     voiceprintEvents.emit('change');
@@ -382,15 +459,24 @@ export class VoiceprintService {
    */
   async afterNaming(source: VoiceSourceRef, labels: readonly string[], names: readonly SpeakerName[]): Promise<void> {
     const ws = this.workspace();
-    const now = new Map(names.map((n) => [n.label, n.ref] as const));
     const changed = new Set(labels);
+    let current: readonly SpeakerName[] = names;
     try {
-      const dropped = await this.store.dropSamples(ws, (s, printRef) => s.kind === source.kind && s.meeting === source.meeting && changed.has(s.label)
-        && (source.kind === 'queue' ? s.file === source.file : s.version === source.version) && now.get(s.label) !== printRef);
+      const dropped = await this.underSourceLock(source, async () => {
+        // The names as they are now, read under the lock that every naming takes: a stale callback never undoes a later
+        // naming. When they cannot be established, nothing is taken back.
+        const scope = await this.cleanupScope(source).catch(() => null);
+        if (!scope) return 0;
+        current = scope.names;
+        const refs = new Map(scope.names.map((n) => [n.label, n.ref] as const));
+        // Only samples of this very recording and transcript: another recording's "Speaker 1" is someone else.
+        return this.store.dropSamples(ws, (s, printRef) => changed.has(s.label) && scope.same(s) && refs.get(s.label) !== printRef);
+      });
       if (dropped) voiceprintEvents.emit('change');
     } catch (err) {
       console.error(`[voiceprints] Dropping samples: ${(err as Error).message}`);
     }
+    const now = new Map(current.map((n) => [n.label, n.ref] as const));
     if (!await this.enabled().catch(() => false)) return;
     for (const label of labels) {
       const ref = now.get(label);

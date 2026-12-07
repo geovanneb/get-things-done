@@ -6,10 +6,10 @@ import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES } from '../utils/transcript';
-import { meetingFiles } from './meetingFolder';
-import { chooseVersion, openSuggestions, requestTranscription } from './meetingVersions';
+import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
+import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
-import type { SpeakerName, SpeakerSuggestion } from './speakerData';
+import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, TranscriptionModelService } from './transcriptionModels';
 import { WorkspaceService } from './workspace';
 import { MAX_QUERY, MIN_QUERY, queryWords, searchMeeting, type SearchHit } from './meetingSearch';
@@ -104,6 +104,32 @@ export interface MeetingDetail {
   versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers: VersionSpeakersView | null }[];
   /** Transcribe again: waiting, running or failed; null when none. */
   transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  /** The speakers of each recording's original transcript in the reviewed version, to name (see OriginalSpeakersView). */
+  originals: OriginalSpeakersView[];
+}
+
+/**
+ * The speakers of one recording's original transcript in the reviewed version (`v1`): named here for reading that
+ * transcript and for remembering voices, apart from the confirmed record. Never a voice itself.
+ */
+export interface OriginalSpeakersView {
+  /** The recording as queued: what a naming request names (`recording`). Not a file to show. */
+  recording: string;
+  /** The page's source it belongs to: its kept audio, or, without one, its transcript. */
+  file: string;
+  /** Its kept audio, when there is one. */
+  audio: string | null;
+  transcript: string;
+  transcript_sha256: string;
+  /** Every label of the transcript, with how much clean speech each has (only a speaker with some can be remembered). */
+  labels: { label: string; seconds: number; can_remember: boolean }[];
+  names: SpeakerName[];
+  /** Its recording is still kept here. */
+  audio_kept: boolean;
+  /** Where each speaker speaks alone was kept: without it, Remember voice needs Transcribe again. */
+  timings: boolean;
+  /** The current version shows this very transcript, so the names belong to the text on the page. */
+  shown: boolean;
 }
 
 /**
@@ -157,6 +183,49 @@ function versionSpeakers(v: FolderVersion, audio: { name: string; sha256: string
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
+}
+
+/** The recordings of a digest's meeting as its update recorded them, as starting points for naming (see OriginalSeed). */
+function seedsOf(u: ContextUpdate, m: HeldMeeting): OriginalSeed[] {
+  const recordings = m.origin === 'digest' ? u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? [] : [];
+  return recordings.filter((r) => /^[0-9a-f]{64}$/.test(r.source_sha256) && /^[0-9a-f]{64}$/.test(r.transcript_sha256)).map((r) => ({
+    source: { name: r.source, sha256: r.source_sha256 }, audio: r.file, transcript: r.transcript, transcript_sha256: r.transcript_sha256, names: r.speaker_names ?? [],
+  }));
+}
+
+const labelOrder = (a: string, b: string) => Number(a.slice(8)) - Number(b.slice(8));
+
+/** The originals of a meeting's reviewed version, as its page names them: stored ones, else from its update's record. */
+async function originalsView(ws: string, folder: Extract<FolderState, { state: 'ok' }>, u: ContextUpdate, m: HeldMeeting): Promise<OriginalSpeakersView[]> {
+  const v1 = folder.manifest.versions.find((v) => v.made_from === 'review');
+  if (!v1) return [];
+  const current = folder.manifest.versions.find((v) => v.id === folder.manifest.current)!;
+  const stored = v1.originals ?? [];
+  const seeds = seedsOf(u, m);
+  const seeded = seeds.filter((s) => !stored.some((o) => o.source.name === s.source.name)).map((s): OriginalSpeakers => ({
+    source: s.source, from: s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null,
+    transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}),
+  }));
+  const out: OriginalSpeakersView[] = [];
+  for (const o of [...stored, ...seeded]) {
+    if (!v1.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256)) continue;
+    const text = await readVersionFile(ws, folder.manifest.id, v1.id, o.transcript).catch(() => null);
+    if (text === null) continue;
+    const labels = [...transcriptSpeakers(text)].sort(labelOrder);
+    if (!labels.length) continue;
+    const audioKept = Boolean(o.from && folder.manifest.audio.some((a) => a.name === o.from!.name && a.sha256 === o.from!.sha256));
+    out.push({
+      // The page lists a recording by the audio name its digest gave it, kept here or not; without one, by its transcript.
+      recording: o.source.name, file: seeds.find((x) => x.source.name === o.source.name)?.audio ?? o.from?.name ?? o.transcript, audio: o.from?.name ?? null, transcript: o.transcript, transcript_sha256: o.transcript_sha256,
+      labels: labels.map((label) => {
+        const voice = o.voices.find((v) => v.label === label);
+        return { label, seconds: voice?.seconds ?? 0, can_remember: Boolean(voice?.intervals.length) };
+      }),
+      names: (o.names ?? []).filter((n) => labels.includes(n.label)), audio_kept: audioKept, timings: o.voices.some((v) => v.intervals.length > 0),
+      shown: current.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256),
+    });
+  }
+  return out;
 }
 
 /**
@@ -337,7 +406,21 @@ export class MeetingHistoryService {
       transcription: folder?.manifest.transcribe
         ? { file: folder.manifest.transcribe.file, model: folder.manifest.transcribe.model, status: folder.manifest.transcribe.status, error: folder.manifest.transcribe.error ?? null, started_at: folder.manifest.transcribe.started_at ?? null }
         : null,
+      // Only while its text is here: a meeting in the trash names nothing.
+      originals: folder && !deleted ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting) : [],
     };
+  }
+
+  /**
+   * Names speakers of one recording's original transcript in the reviewed version (`recording`, as queued), apart from
+   * the confirmed record. A v1 kept before its originals were starts from the names its update recorded, once.
+   */
+  async nameOriginalSpeakers(id: string, version: string, body: Record<string, unknown>, names: unknown): Promise<Awaited<ReturnType<typeof nameOriginalSpeakers>>> {
+    const { update, meeting } = await this.held(id);
+    if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
+    const seeds = seedsOf(update, meeting);
+    return nameOriginalSpeakers(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, names,
+      (recording) => seeds.find((s) => s.source.name === recording) ?? null);
   }
 
   /**

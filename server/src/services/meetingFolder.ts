@@ -7,7 +7,10 @@ import { atomicWrite } from '../utils/atomicWrite';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
 import { moveToTrash } from './trash';
-import { parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
+import { parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, transcriptSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
+import { readHandoff, type Handoff, type HandoffMeeting } from './speakerHandoff';
+import { decodeText } from '../utils/transcript';
+import { readWavFormat, WavError } from './transcription/wav';
 
 /**
  * A meeting's own folder: where its text lives once its update is done, instead of the update's materials/.
@@ -57,6 +60,50 @@ export interface FolderVersion {
   receipt?: string;
   /** A transcription only, made with speakers told apart: who speaks in its transcript (see VersionSpeakers). */
   speakers?: VersionSpeakers;
+  /** The reviewed version only: the speakers of each recording's original transcript (see OriginalSpeakers). */
+  originals?: OriginalSpeakers[];
+}
+
+/**
+ * The speakers of one recording's original transcript in the reviewed version (`v1`), one entry per recording: the
+ * names given in the queue or on the reviewed meeting, and where each speaker speaks alone (times only), carried from
+ * the queue through the digest (speakerHandoff.ts). Apart from the confirmed record, which keeps its own names: these
+ * are for reading the transcript and remembering voices. Two recordings may both have a "Speaker 1", and may even have
+ * the same transcript, so an entry is chosen by its recording as queued (`source.name`), never by a label or a hash.
+ * Changed only under the meeting's lock (meetingVersions.ts).
+ */
+export interface OriginalSpeakers {
+  /** The recording as it was queued: its name there (unique in the meeting) and its hash. */
+  source: { name: string; sha256: string };
+  /** Its audio in this folder's audio/, when it was kept; null otherwise. */
+  from: { name: string; sha256: string } | null;
+  transcript: string;
+  transcript_sha256: string;
+  /** Empty when no stretches were kept (the audio left with the queue, or the meeting was reviewed before they were). */
+  voices: SpeakerVoices['voices'];
+  names?: SpeakerName[];
+}
+
+const MAX_ORIGINALS = 20;
+
+/** The originals as stored: each for a transcript the version lists with that hash, each recording once; anything else is left out. */
+function parseOriginals(raw: unknown, files: { name: string; sha256: string }[], audio: { name: string; sha256: string }[]): OriginalSpeakers[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.slice(0, MAX_ORIGINALS).flatMap((entry): OriginalSpeakers[] => {
+    const o = (entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}) as Record<string, unknown>;
+    const source = fileList([o['source']])?.[0];
+    const from = o['from'] === null ? null : fileList([o['from']])?.[0];
+    if (!source || from === undefined || seen.has(source.name) || typeof o['transcript'] !== 'string' || typeof o['transcript_sha256'] !== 'string') return [];
+    if (!files.some((f) => f.name === o['transcript'] && f.sha256 === o['transcript_sha256'])) return [];
+    // Audio this folder does not keep (any more), or that is not the recording's own bytes, gives no stretches: the names stay.
+    const kept = from !== null && from.sha256 === source.sha256 && audio.some((a) => a.name === from.name && a.sha256 === from.sha256);
+    const voices = parseSpeakerVoices({ transcript_sha256: o['transcript_sha256'], voices: o['voices'] ?? [] });
+    if (!voices) return [];
+    seen.add(source.name);
+    const names = parseSpeakerNames(o['names']);
+    return [{ source, from, transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: kept ? voices.voices : [], ...(names.length ? { names } : {}) }];
+  });
 }
 
 /**
@@ -159,10 +206,16 @@ function parseManifest(raw: string, id: string): FolderManifest | string {
       if (typeof v['correction'] !== 'string' || !/^CU-\d{4}-\d{4}$/.test(v['correction']) || typeof v['base'] !== 'string' || !VERSION_ID.test(v['base'])) return 'a version in meeting.json is damaged';
       if (v['receipt'] !== undefined && (typeof v['receipt'] !== 'string' || !/^[0-9a-f]{64}$/.test(v['receipt']))) return 'a version in meeting.json is damaged';
       versions.push({ id: v['id'], at: v['at'], made_from: 'correction', files, correction: v['correction'], base: v['base'], ...(typeof v['receipt'] === 'string' ? { receipt: v['receipt'] } : {}) });
-    } else versions.push({ id: v['id'], at: v['at'], made_from: 'review', files });
+    } else versions.push({ id: v['id'], at: v['at'], made_from: 'review', files, ...(v['originals'] !== undefined ? { originals: v['originals'] as OriginalSpeakers[] } : {}) });
   }
   const audio = m['audio'] === undefined ? [] : fileList(m['audio']);
   if (!audio) return 'a recording in meeting.json is damaged';
+  // Read once the recordings are known: an original's stretches count only with its audio kept here.
+  for (const v of versions) {
+    if (v.made_from !== 'review' || v.originals === undefined) continue;
+    const originals = parseOriginals(v.originals, v.files, audio);
+    if (originals.length) v.originals = originals; else delete v.originals;
+  }
   if (new Set(versions.map((v) => v.id)).size !== versions.length) return 'meeting.json lists a version twice';
   if (typeof m['current'] !== 'string' || !versions.some((v) => v.id === m['current'])) return 'meeting.json names no current version it lists';
   const transcribe = parseRequest(m['transcribe'], audio);
@@ -307,6 +360,10 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
   if (!root) return new Set();
   const owners = new Map<string, string[]>();
   const done = new Set<string>();
+  // A handoff that cannot be read now waits for the next cleanup: no folder is written without its stretches, and
+  // nothing leaves materials/ meanwhile.
+  let handoff: Handoff | null;
+  try { handoff = await readHandoff(ws, u.id); } catch { return new Set(); }
   for (const m of meetings) {
     const files = m.files.filter((f) => keep.has(f));
     if (!files.length || !m.linkable) continue;
@@ -319,7 +376,8 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
       continue;
     }
     if (existing) continue;
-    const written = await writeFolder(ws, u, m, files, materials, now, (name) => recordedHash(u, name)).catch(() => null);
+    const speakers = handoff?.meetings.find((h) => h.meeting === m.id) ?? null;
+    const written = await writeFolder(ws, u, m, files, materials, now, (name) => recordedHash(u, name), speakers).catch(() => null);
     if (written) for (const name of written) done.add(`${m.id}\0${name}`);
   }
   const removable = new Set<string>();
@@ -328,7 +386,7 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
 }
 
 /** Writes one meeting's folder whole, or nothing. Returns the files it holds, or null when the folder was not made. */
-async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: string[], materials: string, now: Date, recorded: (name: string) => string | null): Promise<string[] | null> {
+async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: string[], materials: string, now: Date, recorded: (name: string) => string | null, speakers: HandoffMeeting | null): Promise<string[] | null> {
   const root = meetingsRoot(ws);
   await fsp.mkdir(root, { recursive: true });
   await removeStaleDrafts(root, m.id, now);
@@ -348,9 +406,10 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
       (text ? listed : audio).push({ name, sha256 });
     }
     if (!listed.length && !audio.length) return null;
+    const originals = await originalsOf(u, m, speakers, listed, audio, path.join(draft, FIRST_VERSION), path.join(draft, 'audio'));
     const manifest: FolderManifest = {
       schema: 1, id: m.id, update_id: u.id, current: FIRST_VERSION,
-      versions: [{ id: FIRST_VERSION, at: now.toISOString(), made_from: 'review', files: listed }], audio,
+      versions: [{ id: FIRST_VERSION, at: now.toISOString(), made_from: 'review', files: listed, ...(originals.length ? { originals } : {}) }], audio,
     };
     await atomicWrite(path.join(draft, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
     // Fails when a folder of that name appeared meanwhile: that one is left as it is, and nothing is removed.
@@ -361,6 +420,39 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
   } finally {
     await fsp.rm(draft, { recursive: true, force: true });
   }
+}
+
+/**
+ * The speakers of each recording's transcript in a new v1, from what the files copied into it really are. Each comes
+ * from the digest's record of the recording (`u.digest_meetings`: which transcript and audio, with hashes, and the names
+ * the user gave), with its stretches from the handoff when that names the very same recording, transcript and audio. A
+ * transcript not copied with its recorded hash gets no entry; stretches need the audio copied with its hash. Only
+ * labels the copied transcript really has are kept.
+ */
+async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMeeting | null, listed: FolderVersion['files'], audio: FolderManifest['audio'], textDir: string, audioDir: string): Promise<OriginalSpeakers[]> {
+  const recordings = m.origin === 'digest' ? u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? [] : [];
+  const out: OriginalSpeakers[] = [];
+  for (const r of recordings.slice(0, MAX_ORIGINALS)) {
+    if (out.some((o) => o.source.name === r.source) || !/^[0-9a-f]{64}$/.test(r.source_sha256)) continue;
+    if (!listed.some((f) => f.name === r.transcript && f.sha256 === r.transcript_sha256)) continue;
+    const handed = speakers?.recordings.find((h) => h.source.name === r.source && h.source.sha256 === r.source_sha256
+      && h.transcript.name === r.transcript && h.transcript.sha256 === r.transcript_sha256 && (h.audio?.name ?? null) === r.file);
+    const from = r.file ? audio.find((a) => a.name === r.file && a.sha256 === r.source_sha256) ?? null : null;
+    // A copy that cannot be read now fails the folder (written again on the next cleanup), never a v1 without speakers.
+    const text = decodeText(await fsp.readFile(path.join(textDir, r.transcript))) ?? '';
+    const labels = transcriptSpeakers(text);
+    const names = parseSpeakerNames(handed?.names ?? r.speaker_names ?? []).filter((n) => labels.has(n.label));
+    // Stretches only when the handed audio, the queued recording and the copied audio are the very same bytes, the
+    // recording's length is known, every stretch lies within it, and each label is one the copied transcript has.
+    const sameAudio = Boolean(from && handed?.audio && handed.audio.sha256 === r.source_sha256 && from.sha256 === handed.audio.sha256);
+    // The length: from the copied WAV's own header when it is one (independent of the handoff), else as handed over.
+    const wav = from && sameAudio && path.extname(from.name).toLowerCase() === '.wav' ? await readWavFormat(path.join(audioDir, from.name)).catch((err: unknown) => (err instanceof WavError ? null : Promise.reject(err))) : undefined;
+    const length = wav === null ? undefined : wav ? Math.min(wav.duration, handed?.seconds ?? wav.duration) : handed?.seconds;
+    const fits = (v: SpeakerVoices['voices'][number]) => labels.has(v.label) && v.intervals.every(([, end]) => length !== undefined && end <= length + 0.5);
+    const voices = sameAudio && handed && handed.voices.every(fits) ? handed.voices : [];
+    out.push({ source: { name: r.source, sha256: r.source_sha256 }, from, transcript: r.transcript, transcript_sha256: r.transcript_sha256, voices, ...(names.length ? { names } : {}) });
+  }
+  return out;
 }
 
 /**
