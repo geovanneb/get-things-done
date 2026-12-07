@@ -7,7 +7,7 @@ import Input from '@/components/common/Input';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
-import { accountActions, accountLine, accountSubline, defaultMethod, offeredMethods, showChoice, signInResult } from '@/utils/assistantAccounts';
+import { accountActions, accountLine, defaultMethod, groupAccounts, groupSubline, nameProblem, offeredMethods, setupKey, setupNames, showChoice, signInResult, type AccountGroup } from '@/utils/assistantAccounts';
 import type { AssistantAccount, AssistantAccounts, AssistantAccountsView, AssistantSignIn, AssistantSignInMethod } from '@/types';
 
 const small: React.CSSProperties = { margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', maxWidth: 640 };
@@ -112,15 +112,36 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
   const [adding, setAdding] = React.useState<string | null>(null);
   const [details, setDetails] = React.useState(false);
   const [path, setPath] = React.useState('');
+  // The setup being renamed, and the account whose setups are open (one at a time).
+  const [renaming, setRenaming] = React.useState<{ folder: string | null; value: string } | null>(null);
+  const [expanded, setExpanded] = React.useState<string | null>(null);
   const going = signIn?.status === 'running' || otherSignInGoing;
   const result = showResult && signIn ? signInResult(signIn) : null;
   const many = showChoice(view);
   const label = view.label;
 
-  const prepare = (a: AssistantAccount) => { setAdding(null); setPending({ folder: a.folder, method: defaultMethod(view, a) }); };
+  const names = setupNames(view);
+  const nameOf = (a: Pick<AssistantAccount, 'folder'> | null) => (a ? names.get(setupKey(a)) ?? '' : '');
+  const groups = groupAccounts(view);
+
+  const prepare = (a: AssistantAccount) => { setAdding(null); setRenaming(null); setPending({ folder: a.folder, method: defaultMethod(view, a) }); };
   const signOut = async (a: AssistantAccount) => {
-    if (!(await confirm({ title: t('assistantAccounts.confirmSignOutTitle', { assistant: label }), message: t('assistantAccounts.confirmSignOutBody'), confirmLabel: t('assistantAccounts.signOut'), tone: 'danger' }))) return;
+    if (!(await confirm({ title: t('assistantAccounts.confirmSignOutTitle', { setup: nameOf(a) }), message: t('assistantAccounts.confirmSignOutBody', { assistant: label }), confirmLabel: t('assistantAccounts.signOut'), tone: 'danger' }))) return;
     await act(`out:${view.id}`, () => apiPost<AssistantAccounts>(`/api/assistant-accounts/${view.id}/sign-out`, { folder: a.folder, confirm: true }));
+  };
+  const remove = async (a: AssistantAccount) => {
+    if (!(await confirm({ title: t('assistantAccounts.confirmRemoveTitle', { setup: nameOf(a) }), message: t('assistantAccounts.confirmRemoveBody'), confirmLabel: t('assistantAccounts.removeFromList') }))) return;
+    await act(`rm:${view.id}`, async () => { await apiDelete(`/api/assistant-accounts/${view.id}/folders?path=${encodeURIComponent(a.folder ?? '')}`); return apiGet<AssistantAccounts>('/api/assistant-accounts'); });
+  };
+  const use = (a: AssistantAccount) => act(`use:${view.id}:${setupKey(a)}`, () => apiPut<AssistantAccounts>(`/api/assistant-accounts/${view.id}/choice`, { folder: a.folder }));
+  const saveName = () => {
+    if (!renaming || nameProblem(renaming.value)) return;
+    const r = renaming;
+    void act(`name:${view.id}`, async () => {
+      const next = await apiPut<AssistantAccounts>(`/api/assistant-accounts/${view.id}/name`, { folder: r.folder, name: r.value.trim() || null });
+      setRenaming(null);
+      return next;
+    });
   };
   const addAccount = () => act(`new:${view.id}`, async () => {
     const made = await apiPost<{ folder: string; view: AssistantAccounts }>(`/api/assistant-accounts/${view.id}/accounts`, { name: adding?.trim() || null });
@@ -129,25 +150,73 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
     return made.view;
   });
 
-  const accountRow = (a: AssistantAccount) => {
+  /** What can be done with one setup: in a row of its own, or inside its account's list of setups. */
+  const setupButtons = (a: AssistantAccount, inGroup: boolean) => {
     const can = accountActions(view, a, going);
-    const sub = accountSubline(a);
     return (
-      <li key={a.folder ?? ''} style={{ ...row, padding: 'var(--space-2) var(--space-3)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: a.chosen && many ? 'var(--color-surface-hover)' : undefined }}>
+      <span style={row}>
+        {(many || inGroup) && can.use && <Button size="sm" variant="primary" loading={busy === `use:${view.id}:${setupKey(a)}`} disabled={busy !== null} onClick={() => void use(a)}>{inGroup ? t('assistantAccounts.useSetup') : t('assistantAccounts.useThis')}</Button>}
+        {can.signIn && <Button size="sm" disabled={busy !== null} onClick={() => prepare(a)}>{a.signed_in ? t('assistantAccounts.signInAgain') : t('assistantAccounts.signIn')}</Button>}
+        {can.signOut && <Button size="sm" variant="ghost" loading={busy === `out:${view.id}`} disabled={busy !== null} onClick={() => void signOut(a)}>{t('assistantAccounts.signOut')}</Button>}
+        {view.choosable && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => { setPending(null); setRenaming({ folder: a.folder, value: a.name ?? '' }); }}>{t('assistantAccounts.rename')}</Button>}
+        {many && can.remove && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void remove(a)}>{t('assistantAccounts.removeFromList')}</Button>}
+      </span>
+    );
+  };
+
+  const renameForm = (a: AssistantAccount) => {
+    if (!renaming || renaming.folder !== a.folder) return null;
+    const problem = nameProblem(renaming.value);
+    return (
+      <div style={{ ...row, alignItems: 'flex-end', flexBasis: '100%' }}>
+        <Input label={t('assistantAccounts.renameLabel', { setup: nameOf(a) })} value={renaming.value} onChange={(value) => setRenaming({ ...renaming, value })} maxLength={40} autoFocus
+          onKeyDown={(e) => { if (e.key === 'Enter') saveName(); if (e.key === 'Escape') setRenaming(null); }}
+          style={{ flex: '1 1 220px', maxWidth: 320 }} hint={problem ? undefined : t('assistantAccounts.renameHint')} error={problem ?? undefined} />
+        <span style={{ ...row, paddingBottom: 'var(--space-5)' }}>
+          <Button size="sm" variant="primary" loading={busy === `name:${view.id}`} disabled={busy !== null || problem !== null} onClick={saveName}>{t('assistantAccounts.save')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => setRenaming(null)}>{t('cancel')}</Button>
+        </span>
+      </div>
+    );
+  };
+
+  const groupRow = (g: AccountGroup) => {
+    const first = g.setups[0];
+    const shown = g.chosen ?? first;
+    const several = g.setups.length > 1;
+    const open = several && expanded === g.key;
+    const sub = groupSubline(g, names, many);
+    return (
+      <li key={g.key} style={{ ...row, padding: 'var(--space-2) var(--space-3)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: g.chosen && many ? 'var(--color-surface-hover)' : undefined }}>
         <span style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={row}>
-            <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', wordBreak: 'break-word' }}>{accountLine(a)}</span>
-            {a.chosen && many && <Badge variant="accent">{t('assistantAccounts.inUse')}</Badge>}
+            <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', wordBreak: 'break-word' }}>{accountLine(shown)}</span>
+            {g.chosen && many && <Badge variant="accent">{t('assistantAccounts.using', { setup: nameOf(g.chosen) })}</Badge>}
           </span>
           {sub && <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{sub}</span>}
-          {a.signed_in && a.plan_ok === false && <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-warning)' }}>{t('assistantAccounts.notPlan')}</span>}
+          {shown.signed_in && shown.plan_ok === false && <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-warning)' }}>{t('assistantAccounts.notPlan')}</span>}
         </span>
-        <span style={row}>
-          {many && can.use && <Button size="sm" variant="primary" loading={busy === `use:${view.id}:${a.folder}`} disabled={busy !== null} onClick={() => void act(`use:${view.id}:${a.folder}`, () => apiPut<AssistantAccounts>(`/api/assistant-accounts/${view.id}/choice`, { folder: a.folder }))}>{t('assistantAccounts.useThis')}</Button>}
-          {can.signIn && <Button size="sm" disabled={busy !== null} onClick={() => prepare(a)}>{a.signed_in ? t('assistantAccounts.signInAgain') : t('assistantAccounts.signIn')}</Button>}
-          {can.signOut && <Button size="sm" variant="ghost" loading={busy === `out:${view.id}`} disabled={busy !== null} onClick={() => void signOut(a)}>{t('assistantAccounts.signOut')}</Button>}
-          {many && can.remove && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void act(`rm:${view.id}`, async () => { await apiDelete(`/api/assistant-accounts/${view.id}/folders?path=${encodeURIComponent(a.folder ?? '')}`); return apiGet<AssistantAccounts>('/api/assistant-accounts'); })}>{t('assistantAccounts.removeFromList')}</Button>}
-        </span>
+        {several
+          ? <span style={row}><Button size="sm" aria-expanded={open} disabled={busy !== null && !open} onClick={() => setExpanded(open ? null : g.key)}>{open ? t('assistantAccounts.hideSetups') : t('assistantAccounts.chooseSetup', { count: g.setups.length })}</Button></span>
+          : setupButtons(first, false)}
+        {!several && renameForm(first)}
+        {open && (
+          <div style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', paddingTop: 'var(--space-1)' }}>
+            <p style={small}>{t('assistantAccounts.setupsExplain')}</p>
+            <ul role="list" aria-label={t('assistantAccounts.chooseSetup', { count: g.setups.length })} style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
+              {g.setups.map((a) => (
+                <li key={setupKey(a)} style={{ ...row, padding: 'var(--space-1) var(--space-2)', borderRadius: 'var(--radius-sm)', background: a.chosen ? 'var(--color-surface)' : undefined }}>
+                  <span style={{ ...row, flex: '1 1 160px', minWidth: 0 }}>
+                    <span style={{ fontSize: 'var(--text-sm)', fontWeight: a.chosen ? 600 : 400, wordBreak: 'break-word' }}>{nameOf(a)}</span>
+                    {a.chosen && <Badge variant="accent">{t('assistantAccounts.inUse')}</Badge>}
+                  </span>
+                  {setupButtons(a, true)}
+                  {renameForm(a)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </li>
     );
   };
@@ -161,14 +230,14 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
     <section aria-label={t('assistantAccounts.question', { assistant: label })} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
       <h3 style={{ margin: 0, fontSize: 'var(--text-base)', fontWeight: 600 }}>{t('assistantAccounts.question', { assistant: label })}</h3>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-        {view.accounts.map(accountRow)}
+        {groups.map(groupRow)}
       </ul>
       {view.id === 'copilot' && <p style={small}>{t('assistantAccounts.copilotOnly')}</p>}
 
       {pending && !going && (
         <Notice tone="info">
           <span style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            <span>{t('assistantAccounts.before', { assistant: label })}</span>
+            <span>{t('assistantAccounts.before', { assistant: label, setup: nameOf(pendingAccount) })}</span>
             {methods.length > 1 && (
               <span role="radiogroup" aria-label={t('assistantAccounts.signIn')} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {methods.map((m) => (
@@ -191,7 +260,7 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
       {signIn?.status === 'running' && (
         <Notice tone="info" action={<Button size="sm" loading={busy === 'cancel'} onClick={() => void cancel()}>{t('cancel')}</Button>}>
           <span style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            <span>{t('assistantAccounts.waiting', { assistant: label })}</span>
+            <span>{t('assistantAccounts.waiting', { assistant: label, setup: nameOf(signInAccount) })}</span>
             {signIn.url && <a href={signIn.url} target="_blank" rel="noopener noreferrer">{t('assistantAccounts.browserDidNotOpen')}</a>}
           </span>
         </Notice>
@@ -219,7 +288,7 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
         <summary style={{ cursor: 'pointer', color: 'var(--color-text-secondary)' }}>{t('assistantAccounts.details')}</summary>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
           <ul style={{ ...note, paddingLeft: 'var(--space-4)' }}>
-            {view.accounts.map((a) => <li key={a.folder ?? ''}>{t('assistantAccounts.folderOf', { account: a.folder === null ? t('assistantAccounts.defaultAccount') : (a.name ?? accountLine(a)), folder: a.path_label })}</li>)}
+            {view.accounts.map((a) => <li key={a.folder ?? ''}>{t('assistantAccounts.folderOf', { account: nameOf(a), folder: a.path_label })}</li>)}
           </ul>
           <span style={note}>{t('assistantAccounts.terminalHint')}</span>
           <code style={mono}>{(signInAccount ?? view.accounts.find((a) => a.chosen) ?? view.accounts[0])?.terminal_command}</code>

@@ -4,9 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { findCommand } from './aiToolDetection';
-import { accountOf, childEnv, killTree, launch, probeAuthStatus, stopTree } from './agentRunner';
+import { accountOf, childEnv, claudeConfigFile, killTree, launch, probeAuthStatus, stopTree } from './agentRunner';
 import { processAlive } from './runState';
-import { ASSISTANTS, FOLDERS, accountKey, authChanged, checkFolder, folderInUse, forFolder, insideHome, realHome, savedChoice, withChoice, type AssistantId } from './assistantAccountFolder';
+import { ASSISTANTS, FOLDERS, accountKey, authChanged, checkFolder, folderInUse, forFolder, insideHome, realHome, savedChoice, withChoice, withName, type AssistantId } from './assistantAccountFolder';
 import { codexAccount, codexEnv } from './chat/codex';
 import { CopilotChatAdapter, copilotEnv } from './chat/copilot';
 import { updateUserConfig, userConfigPath } from './userConfig';
@@ -42,6 +42,8 @@ interface Provider {
   probe(bin: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Probe | null>;
   /** Whether that sign-in is the plan the dashboard uses (not an API key or another provider). */
   planOk(probe: Probe): boolean;
+  /** Who last used a signed-out folder, from a non-secret settings field the tool keeps; null when it keeps none. */
+  lastAccount(env: NodeJS.ProcessEnv): Promise<LastAccount | null>;
   /** The sign-in methods offered, the first is the default; empty when the app cannot sign in. */
   methods: SignInMethod[];
   loginArgs(method: SignInMethod): string[];
@@ -58,12 +60,14 @@ const PROVIDERS: Record<AssistantId, Provider> = {
     baseEnv: (base) => childEnv(base),
     probe: async (bin, env, timeoutMs) => {
       const auth = await probeAuthStatus(bin, env, timeoutMs);
-      if (!auth) return null;
-      const signedIn = auth['loggedIn'] === true;
+      // Only the tool's own yes or no counts: anything else (an error, a missing or odd field) is "could not check".
+      if (!auth || typeof auth['loggedIn'] !== 'boolean') return null;
+      const signedIn = auth['loggedIn'];
       const account = signedIn ? accountOf(auth) : null;
       return { signed_in: signedIn, method: signedIn && typeof auth['authMethod'] === 'string' ? auth['authMethod'].slice(0, 40) : null, email: account?.email ?? null, organization: account?.organization ?? null, plan: account?.plan ?? null };
     },
     planOk: (p) => p.method === 'claude.ai',
+    lastAccount: (env) => lastClaudeAccount(env),
     methods: ['claudeai', 'sso', 'console'],
     loginArgs: (method) => ['auth', 'login', `--${method}`],
     logoutArgs: ['auth', 'logout'],
@@ -79,6 +83,8 @@ const PROVIDERS: Record<AssistantId, Provider> = {
       return a ? { signed_in: a.signed_in, method: a.method, email: a.email, organization: null, plan: a.plan } : null;
     },
     planOk: (p) => p.method === 'chatgpt',
+    // `codex logout` deletes auth.json, the only file that names the account; nothing else names who used the folder.
+    lastAccount: async () => null,
     methods: ['browser'],
     loginArgs: () => ['login'],
     logoutArgs: ['logout'],
@@ -90,6 +96,7 @@ const PROVIDERS: Record<AssistantId, Provider> = {
     baseEnv: (base) => copilotEnv(base),
     probe: async () => null,
     planOk: () => true,
+    lastAccount: async () => null,
     methods: [],
     loginArgs: () => [],
     logoutArgs: null,
@@ -97,6 +104,64 @@ const PROVIDERS: Record<AssistantId, Provider> = {
     signInPages: [],
   },
 };
+
+export interface LastAccount { email: string | null; organization: string | null }
+
+/** The account fields sit near the top of a small JSON file: a larger file is not read. */
+const SETTINGS_MAX_BYTES = 4 * 1024 * 1024;
+// eslint-disable-next-line no-control-regex
+const shortText = (v: unknown, max: number) => (typeof v === 'string' && v.trim() && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim() : null);
+const samePath = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * Whether `dir` and every folder above it are real folders, not links: its real path is the path as given, and no
+ * part of the way is a link. A link anywhere on the way could lead to another setup's settings.
+ */
+async function noLinkOnTheWay(dir: string): Promise<boolean> {
+  const resolved = path.resolve(dir);
+  const real = await fsp.realpath(resolved).catch(() => null);
+  if (!real || !samePath(real, resolved)) return false;
+  for (let at = resolved; ; at = path.dirname(at)) {
+    const stat = await fsp.lstat(at).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    if (path.dirname(at) === at) return true;
+  }
+}
+
+/** Read-only and never blocking (a pipe with no writer must not hang the list), and never through a link (POSIX). */
+const OPEN_FLAGS = process.platform === 'win32'
+  ? fs.constants.O_RDONLY
+  : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
+
+/**
+ * Who last used a signed-out Claude Code folder, when Claude Code left that in the folder's settings file
+ * (`.claude.json`, the file the trust check reads): `oauthAccount` stays there in some cases, such as a sign-in that
+ * expired, while a clean `claude auth logout` may clear it. Only its `emailAddress` and `organizationName` are read,
+ * never the credentials file or the keychain. The settings file must be a regular file, opened without following a
+ * link, in a folder with no link anywhere on its way: a link could name another setup's account.
+ */
+export async function lastClaudeAccount(env: NodeJS.ProcessEnv): Promise<LastAccount | null> {
+  const file = claudeConfigFile(env);
+  if (!(await noLinkOnTheWay(path.dirname(file)))) return null;
+  let handle: fsp.FileHandle | null = null;
+  try {
+    const linked = await fsp.lstat(file);
+    if (!linked.isFile()) return null;
+    handle = await fsp.open(file, OPEN_FLAGS);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > SETTINGS_MAX_BYTES || stat.ino !== linked.ino || stat.dev !== linked.dev) return null;
+    const settings = JSON.parse(await handle.readFile('utf-8')) as unknown;
+    const oauth = settings && typeof settings === 'object' ? (settings as Record<string, unknown>)['oauthAccount'] : null;
+    if (!oauth || typeof oauth !== 'object') return null;
+    const email = shortText((oauth as Record<string, unknown>)['emailAddress'], 320);
+    const organization = shortText((oauth as Record<string, unknown>)['organizationName'], 200);
+    return email || organization ? { email, organization } : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
 
 export interface AssistantAccount {
   /** The folder's path; null for the default (the dashboard's own environment). */
@@ -114,6 +179,8 @@ export interface AssistantAccount {
   /** False for an API key or another provider, which the dashboard does not use. */
   plan_ok: boolean | null;
   account: { email: string | null; organization: string | null; plan: string | null } | null;
+  /** Not signed in: who last used it, when the tool keeps that outside its credentials (Claude Code); else null. */
+  last_account: LastAccount | null;
   /** The sign-in method this account last used from the app. */
   last_method: SignInMethod | null;
   /** The same sign-in in a terminal, for Details. */
@@ -452,19 +519,23 @@ export class AssistantAccountsService {
       let probe: Probe | null = null;
       let signedIn: boolean | null = null;
       let plan: string | null = null;
+      let lastAccount: LastAccount | null = null;
       if (p.id === 'copilot') {
         if (bin) ({ signed_in: signedIn, plan } = await this.copilotStatus());
       } else if (bin && !problem) {
         probe = await this.probe(p, bin, folder);
         signedIn = probe ? probe.signed_in : null;
+        // Only when the tool itself says no one is signed in: never instead of its own status.
+        if (signedIn === false) lastAccount = await p.lastAccount(this.envFor(p, folder));
       }
       const last = choice.methods[methodKey(folder)];
       return {
-        folder, path_label: this.pathLabel(p.id, folder), name: folder ? choice.names[folder] ?? null : null, kind, problem,
+        folder, path_label: this.pathLabel(p.id, folder), name: choice.names[methodKey(folder)] ?? null, kind, problem,
         chosen: folder === null ? chosen === null : folder === chosen,
         signed_in: signedIn,
         plan_ok: probe && probe.signed_in ? p.planOk(probe) : null,
         account: probe && probe.signed_in ? { email: probe.email, organization: probe.organization, plan: probe.plan } : plan ? { email: null, organization: null, plan } : null,
+        last_account: lastAccount,
         last_method: last && p.methods.includes(last as SignInMethod) ? last as SignInMethod : null,
         terminal_command: terminalCommand(p.id, folder, (last as SignInMethod) ?? null),
       };
@@ -491,6 +562,33 @@ export class AssistantAccountsService {
       return next;
     }));
     authChanged(p.id);
+    return this.list();
+  }
+
+  /**
+   * Gives a listed account (null: the default) a name of the user's own, or takes it away (empty or null): the app
+   * then names it by its folder. Only the name is saved; which folder is used, its sign-in, every check or approval
+   * already made and the hands-off confirmation are left exactly as they are.
+   */
+  async rename(id: unknown, folder: unknown, name: unknown): Promise<AccountsView> {
+    const p = provider(id);
+    if (!FOLDERS[p.id].choosable) throw httpError(400, 'This assistant uses its default account only.');
+    // eslint-disable-next-line no-control-regex
+    if (name !== undefined && name !== null && (typeof name !== 'string' || name.trim().length > NAME_MAX || /[\u0000-\u001f\u007f]/.test(name))) {
+      throw httpError(400, `Give the account a name of up to ${NAME_MAX} characters, or none.`);
+    }
+    const label = typeof name === 'string' && name.trim() ? name.trim() : null;
+    let dir: string | null = null;
+    if (folder !== null && folder !== undefined && folder !== '') {
+      const { list } = await this.candidates(p.id);
+      // A listed folder may be renamed even while it has a problem: the name helps tell which one to fix.
+      const match = typeof folder === 'string' && path.isAbsolute(folder) ? list.find((c) => c.folder === path.resolve(folder)) : undefined;
+      if (!match?.folder) throw httpError(400, 'That account is not in the list.');
+      dir = match.folder;
+    }
+    const key = methodKey(dir);
+    // Only this one name changes, in the record as saved: everything else in it is kept exactly.
+    await updateUserConfig((current) => withName(current, p.id, key, label));
     return this.list();
   }
 

@@ -8,6 +8,16 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Assistant accounts no longer shows the same account several times.** Settings → Assistant accounts shows
+  several setups (config folders) signed in to the same account as one row, "you@example.com · Team plan", with
+  **Using Team** and **Choose setup** to pick the exact one. Every setup has a name ("Default", or from its folder:
+  `~/.claude-team` is "Team") that **Rename** can change, and sign-in, sign-out and removal prompts name it. When
+  Claude Code still keeps the account of a signed-out setup (for example after a sign-in expired), the row also
+  says who last used it. Which setup runs use, and the hands-off confirmation, work
+  exactly as before.
+
 ## [1.0.1] - 2026-12-02
 
 **Safer builds of the desktop app.** A maintenance release with no new features and no changes to how the app

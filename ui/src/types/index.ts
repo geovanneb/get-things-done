@@ -623,7 +623,7 @@ export interface AssistantAccount {
   /** The config folder; null for the default. Shown under Details only. */
   folder: string | null;
   path_label: string;
-  /** What the user called this account, if anything. */
+  /** What the user called this setup, if anything (the default included). */
   name: string | null;
   kind: 'default' | 'found' | 'added';
   chosen: boolean;
@@ -632,6 +632,8 @@ export interface AssistantAccount {
   /** False for an API key or another provider, which the dashboard does not use. */
   plan_ok: boolean | null;
   account: { email: string | null; organization: string | null; plan: string | null } | null;
+  /** Not signed in: who last used this setup, when the assistant keeps that outside its credentials; else null. */
+  last_account: { email: string | null; organization: string | null } | null;
   last_method: AssistantSignInMethod | null;
   terminal_command: string;
 }

@@ -537,6 +537,17 @@ confirmed when you turned it on. If you switch accounts (or sign in with another
 automatic analysis pauses and the Meetings page asks you to **Check and confirm** the new
 account; analyses you start yourself are not affected.
 
+**One account, several setups.** Each config folder is a *setup* with a name of its own:
+"Default" for the dashboard's own, else from the folder (`~/.claude-team` is "Team"). If
+several setups are signed in to the same account, the account shows once, as
+"you@example.com · Team plan", with **Using Team** when one of them is in use. **Choose setup
+(3)** lists them; each setup keeps its own settings and trusted folders, so pick the one the
+dashboard should use. **Rename** gives a setup a name you recognise, such as "Personal"; it
+changes nothing else. A setup that is signed out says so. When Claude Code still remembers
+who last used it (for example after a sign-in expired, but not after a normal sign-out), it
+also says "Not signed in · last used by you@example.com", so you know which one to sign in
+to; otherwise a name you give the setup is what tells it apart. **Sign in**, **Sign out** and **Remove from list** name the setup they act on.
+
 Each account keeps its own trust: after you switch Claude Code to another account, the
 dashboard may ask you to trust the workspace folder once more for that account.
 **Details** shows where each account is kept on this computer, the command to sign in from
