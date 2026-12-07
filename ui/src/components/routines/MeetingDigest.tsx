@@ -1,4 +1,4 @@
-import { scheduleText } from '@/i18n/serverText';
+import { scheduleText, serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -9,6 +9,8 @@ import Modal from '@/components/common/Modal';
 import Button from '@/components/common/Button';
 import Badge from '@/components/common/Badge';
 import Toggle from '@/components/common/Toggle';
+import ProblemFix from '@/components/common/ProblemFix';
+import { assistantOf } from '@/utils/problemFix';
 import { dateInputStyle, sectionLabelStyle, fieldLabelStyle } from '@/components/task-form/styles';
 import { apiGet, apiPost, apiPut } from '@/utils/api';
 import { formatRelativeTime } from '@/utils/format';
@@ -129,6 +131,8 @@ export function MeetingDigestEditor({ isOpen, job, onClose, onSaved }: { isOpen:
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [runner, setRunner] = React.useState<RunnerStatus | null>(null);
+  // Bumped by a problem's Check again (#522): the runner is checked again.
+  const [runnerCheck, setRunnerCheck] = React.useState(0);
   // The settings as they were when the editor opened: only what changed since is saved (#484).
   const opened = React.useRef<MeetingDigestSettings | null>(null);
   const openedIn = React.useRef<string | undefined>(undefined);
@@ -145,7 +149,7 @@ export function MeetingDigestEditor({ isOpen, job, onClose, onSaved }: { isOpen:
     let live = true;
     apiGet<RunnerStatus>('/api/runner').then((s) => { if (live) setRunner(s); }, () => { if (live) setRunner(null); });
     return () => { live = false; };
-  }, [isOpen]);
+  }, [isOpen, runnerCheck]);
 
   React.useEffect(() => {
     if (!isOpen) { setDraft(null); return; }
@@ -249,7 +253,11 @@ export function MeetingDigestEditor({ isOpen, job, onClose, onSaved }: { isOpen:
             {rich(t, 'meetingDigest.asSoonAsADigest', { label: runner?.label ?? 'Claude Code', strong: <strong> {t('analysisRun.runAnalysis')}</strong> })}
           </p>
           {draft.auto_analyze && runner && runner.problems.length > 0 && (
-            <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{runner.problems[0]!.message}</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              <p role="alert" style={{ ...hintStyle, margin: 0, color: 'var(--color-critical)' }}>{serverText(runner.problems[0]!.message)}</p>
+              <ProblemFix assistant={assistantOf(runner.id)} label={runner.label} source="runner" code={runner.problems[0]!.code} installPage={runner.install_url}
+                onCheck={() => setRunnerCheck((n) => n + 1)} workspace={runner.workspace ?? job?.workspace} />
+            </div>
           )}
         </section>
 

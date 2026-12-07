@@ -495,8 +495,9 @@ and MCP servers are left out of the run. Before it starts, the dashboard checks 
 Claude Code is signed in with a Claude plan (not an API account), that the workspace sets
 no API key, and that Claude Code trusts the workspace folder itself (inside a git
 repository, the repository's root). Trusting another folder further up is not enough:
-Claude Code would then ignore the workspace's permission rules. The first time, open a
-terminal in the workspace folder, run `claude` once and accept "trust this folder". One
+Claude Code would then ignore the workspace's permission rules. The first time, click
+**Open Claude Code in this folder** (see "When an assistant cannot run" below) and accept
+"trust this folder" there. One
 analysis runs at a time, the update is locked while it runs, and **Stop analysis** ends
 it with everything it started. Run analysis on another update while one is going and it
 waits in line ("Waiting: starts when the current run ends", with **Cancel this run**): it
@@ -552,6 +553,32 @@ Each account keeps its own trust: after you switch Claude Code to another accoun
 dashboard may ask you to trust the workspace folder once more for that account.
 **Details** shows where each account is kept on this computer, the command to sign in from
 a terminal if no browser can open, and lets you add an existing config folder by its path.
+
+**When an assistant cannot run.** Wherever the dashboard says an assistant cannot run (the
+analysis and apply buttons, the hands-off switch and the Meeting digest settings on the
+Meetings page, the chat, and the top of Settings → **Assistant accounts**), the message comes
+with a button that fixes it, or opens the fix ready to go:
+
+| Problem | Button |
+|---|---|
+| Not installed | **Get Claude Code** (or Codex, Copilot) opens the maker's install page, then **Check again** |
+| Not signed in, signed in without a plan, or the sign-in expired | **Sign in**: the same sign-in as in Settings, for the account the dashboard uses. For GitHub Copilot, which signs in from a terminal, **Open account settings** |
+| The chosen account cannot be found | **Open account settings** |
+| The workspace folder is not trusted yet | **Open Claude Code in this folder**, then **Check again** |
+| The status could not be checked | **Check again** |
+
+**Open Claude Code in this folder** first says what happens: a terminal window opens in your
+workspace folder with Claude Code, started with the same account as the dashboard. Answer Yes
+to "trust this folder", then close the window and come back. The dashboard never answers
+that question for you. When you come back to the dashboard window after opening a fix, it
+checks the status again by itself. Under **Details** you find the exact command, with
+**Copy**, if you prefer to run it yourself; if no terminal can be opened (some Linux
+systems), the command is shown with **Copy** instead. On macOS the window opens in Terminal,
+on Windows in PowerShell, on Linux in the first terminal that starts. If the dashboard signs in
+to the assistant through a setting in its own environment (rather than an account in
+Settings), a terminal window would use a different sign-in, so nothing opens: choose an account
+in Settings → **Assistant accounts** first. If you switched to another workspace since the
+problem was shown, the window does not open for the new one: check again first.
 
 While it runs, the same box shows how long it has been going and the step it is on, for
 example "Step 7 · Reading `context/risks/…/note.md`". **Show details** lists one line per step

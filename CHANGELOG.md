@@ -10,6 +10,18 @@ minor versions may include breaking changes.
 
 ### Added
 
+- **A button that fixes each assistant problem** (#522). Wherever the dashboard says an assistant cannot run (the
+  analysis and apply buttons, the hands-off switch, the Meeting digest settings, the chat and Settings → Assistant
+  accounts), it now offers the fix: **Get Claude Code** (the install page) when it is not installed, **Sign in** (the
+  in-app sign-in, for the account the dashboard uses) when it is not signed in or not with a plan, **Open account
+  settings** when the chosen account is gone, and **Check again**. When Claude Code has not trusted the workspace
+  folder yet, **Open Claude Code in this folder** says in one sentence what happens, then opens the system's terminal
+  in the workspace folder with Claude Code started under the same account as the dashboard, so you only answer its
+  own "trust this folder" question; the dashboard never answers it for you. The exact command is under **Details**,
+  with **Copy**, and is shown instead when no terminal can be opened. After a fix is opened, the status is checked
+  again when you come back to the window. Nothing opens when the dashboard's own sign-in comes from a setting in its
+  environment (a terminal could not use it), or when another workspace was opened since the problem was shown.
+
 - **Name speakers and remember voices after a meeting's review is done** (#517). A reviewed meeting's transcript now
   has **Names on this transcript**: name its speakers, or choose **Remember voice**, without transcribing it again.
   The names given in the queue and where each speaker speaks alone (times only) now travel with the meeting through

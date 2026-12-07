@@ -28,7 +28,7 @@ import {
  * report this, or still has one on, is not used.
  */
 
-const BILLING_OVERRIDES = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID', 'AZURE_OPENAI_API_KEY'];
+export const BILLING_OVERRIDES = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID', 'AZURE_OPENAI_API_KEY'];
 const STATUS_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 20_000;
 const CLIENT = { name: 'get-things-done', title: 'Get Things Done', version: '1' };
@@ -233,7 +233,7 @@ export class CodexChatAdapter implements ChatAdapter {
     if (!bin) return { ...base, installed: false, ready: false, problems: [{ code: 'not_installed', message: 'OpenAI Codex is not installed on this computer. Install it, sign in once with your ChatGPT account, then try again.' }] };
     let env: NodeJS.ProcessEnv;
     try { env = this.env(); } catch {
-      return { ...base, installed: true, ready: false, problems: [{ code: 'check_failed', message: CHOSEN_FOLDER_PROBLEM }] };
+      return { ...base, installed: true, ready: false, problems: [{ code: 'account_folder', message: CHOSEN_FOLDER_PROBLEM }] };
     }
     const launchKey = accountKey('codex', env);
     let conn: { child: ChildProcess; rpc: RpcConnection };
