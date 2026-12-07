@@ -170,3 +170,67 @@ export function originalVoiceNote(o: Pick<OriginalSpeakers, 'audio_kept' | 'timi
   if (o.audio_kept && o.timings) return 'none';
   return o.audio_kept ? 'transcribe_again' : 'not_kept';
 }
+
+// ---- who is left: a hint from the meeting's own people, never from a voice ----------------------------------------
+
+/**
+ * "The only expected person not named yet": when exactly one speaker is still unnamed, nothing suggests a remembered
+ * voice for them (`suggested`: every label with a voice suggestion, shown or still loading), every named speaker is a
+ * different one of the people the meeting expected, and exactly one of those people is left. A named speaker counts by
+ * stakeholder first; a name typed by hand only when it is one expected person's name and nobody else's. You ("me") may
+ * be named without being on the list. Anything else (two left, a split speaker, a guest not on the list, a name that
+ * could be two people) shows nothing. A hint only: Use name names them the ordinary way.
+ */
+export function remainingInvitee(input: {
+  rows: Pick<SpeakerRow, 'label' | 'named' | 'suggestion'>[];
+  participants: { name: string; ref?: string }[];
+  suggested?: readonly string[];
+}): { label: string; person: { name: string; ref?: string } } | null {
+  const unnamed = input.rows.filter((r) => !r.named);
+  if (unnamed.length !== 1) return null;
+  const open = unnamed[0]!;
+  if (open.suggestion || input.suggested?.includes(open.label)) return null;
+  const nameKey = (name: string) => name.trim().toLowerCase();
+  // The expected people, each once: by stakeholder, or by name for someone who is not one.
+  const roster: { name: string; ref?: string }[] = [];
+  const seen = new Set<string>();
+  for (const p of input.participants) {
+    if (!p.name.trim()) continue;
+    const key = p.ref ? `ref:${p.ref}` : `name:${nameKey(p.name)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roster.push(p);
+  }
+  if (!roster.length) return null;
+  const given = new Set<number>();
+  let meOffList = false;
+  for (const r of input.rows) {
+    if (!r.named) continue;
+    const { ref, name } = r.named;
+    let match: number[];
+    if (ref) {
+      match = roster.flatMap((p, i) => (p.ref === ref ? [i] : []));
+      // You, named once without being on the list; named twice is a split speaker like any other.
+      if (!match.length && ref === 'me') {
+        if (meOffList) return null;
+        meOffList = true;
+        continue;
+      }
+    } else {
+      match = roster.flatMap((p, i) => (nameKey(p.name) === nameKey(name) ? [i] : []));
+    }
+    // Not on the list, could be two people, or already given to another speaker (a split): no hint.
+    if (match.length !== 1 || given.has(match[0]!)) return null;
+    given.add(match[0]!);
+  }
+  const left = roster.filter((_, i) => !given.has(i));
+  if (left.length !== 1) return null;
+  const person = left[0]!;
+  return { label: open.label, person: { name: person.name, ...(person.ref ? { ref: person.ref } : {}) } };
+}
+
+/** The people a reviewed meeting expected: the attendees of its confirmed record (a stale stakeholder link by name only). */
+export function recordParticipants(record: { confirmation?: string | null; attendees: { name: string; ref: string | null; ref_found?: boolean }[] } | null | undefined): { name: string; ref?: string }[] {
+  if (!record || record.confirmation !== 'confirmed') return [];
+  return record.attendees.filter((a) => a.name.trim()).map((a) => ({ name: a.name, ...(a.ref && a.ref_found !== false ? { ref: a.ref } : {}) }));
+}

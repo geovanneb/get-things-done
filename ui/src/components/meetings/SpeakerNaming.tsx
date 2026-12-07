@@ -13,8 +13,7 @@ import { speakerChoices } from '@/utils/speakerChoices';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
   consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
-  type SpeakerEvidence, type SpeakerRow,
-} from '@/utils/voiceprints';
+  type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
 type Person = Omit<SpeakerName, 'label'>;
@@ -71,6 +70,13 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
   const choices = speakerChoices(participants, people ?? []);
   const expected = new Set(participants.map((p) => p.ref ?? `name:${p.name.toLowerCase()}`));
   const pending = rows.filter((r) => !r.named && r.suggestion);
+  // Who is left of the people this meeting expected: a hint for the one speaker still unnamed, hidden once dismissed.
+  // Only once the stakeholders are known (a voice suggestion shows only then), and never for a label a voice suggests.
+  const [dismissedHint, setDismissedHint] = React.useState<string | null>(null);
+  const left = editable && people ? remainingInvitee({ rows, participants, suggested: suggestions.map((s) => s.label) }) : null;
+  // Scoped to this transcript: another recording or version with the same label and person keeps its hint.
+  const hintKey = (h: NonNullable<typeof left>) => JSON.stringify([source, h.label, h.person.ref ?? h.person.name]);
+  const invitee = left && dismissedHint !== hintKey(left) ? left : null;
   // Folded once everyone is named and nothing waits: the transcript is what is left to read.
   const expanded = open ?? (rows.some((r) => !r.named) || pending.length > 0);
 
@@ -109,6 +115,9 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
         <ul className="gtd-list" aria-label={t('speakerNaming.speakersOfThisTranscript')} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}>
           {rows.map((row) => (
             <SpeakerRowView key={row.label} row={row} evidence={evidence.get(row.label)} editable={editable} busy={busy}
+              invitee={invitee?.label === row.label ? invitee.person : null}
+              onUseInvitee={() => invitee && void run(() => onName(row.label, invitee.person))}
+              onDismissInvitee={() => invitee && setDismissedHint(hintKey(invitee))}
               options={personOptions({ label: row.label, choices, expected, names })}
               listening={clip.playing === row.label} canListen={Boolean(audioUrl)}
               onListen={(at) => clip.toggle(row.label, at)}
@@ -130,8 +139,10 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
 }
 
 /** One speaker: who they are and what helps tell (left), then what can be done (right). Wraps on a phone. */
-function SpeakerRowView({ row, evidence, editable, busy, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember }: {
+function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember }: {
   row: SpeakerRow; evidence: SpeakerEvidence | undefined; editable: boolean; busy: boolean;
+  /** The only expected person not named yet, offered for this speaker (from the meeting's people, not a voice). */
+  invitee: Person | null; onUseInvitee: () => void; onDismissInvitee: () => void;
   options: { value: string; label: string; group?: string }[];
   listening: boolean; canListen: boolean; onListen: (at: number) => void;
   onPick: (person: Person | null) => void; onPickValue: (value: string) => Person | null;
@@ -139,6 +150,7 @@ function SpeakerRowView({ row, evidence, editable, busy, options, listening, can
 }) {
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
+  const hintId = React.useId();
   const [typed, setTyped] = React.useState('');
   const at = evidence ? secondsOfTime(evidence.first.time) : null;
   const pick = (value: string) => {
@@ -176,6 +188,14 @@ function SpeakerRowView({ row, evidence, editable, busy, options, listening, can
             <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{row.suggestion.name}</strong> })}</span>
             <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: row.suggestion.name })} onClick={onUse}>{t('speakerNaming.use')}</Button>
             <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: row.suggestion.name })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
+          </div>
+        )}
+        {editable && invitee && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', border: '1px dashed var(--color-border)', fontSize: 'var(--text-sm)' }}>
+            <span id={hintId} style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.onlyExpectedPersonLeft', { strong: <strong>{invitee.ref === 'me' ? t('updateDetail.you2') : invitee.name}</strong> })}</span>
+            {/* Named by what they show, described by the hint: voice control finds them by their visible words. */}
+            <Button size="sm" variant="secondary" disabled={busy} aria-describedby={hintId} onClick={onUseInvitee}>{t('speakerNaming.useName')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} aria-describedby={hintId} onClick={onDismissInvitee}>{t('speakerNaming.notThem')}</Button>
           </div>
         )}
         {editable && (typing ? (
