@@ -22,6 +22,8 @@ import { folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, tra
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
+import { parseSpeakerNames } from './speakerData';
+import { retireHandoff } from './speakerHandoff';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
 import { writeCorrectedVersion } from './meetingVersions';
@@ -1145,7 +1147,11 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
     const recordings = Array.isArray(m['recordings']) ? (m['recordings'] as unknown[]).flatMap((r) => {
       const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
       return typeof o['source'] === 'string' && typeof o['transcript'] === 'string'
-        ? [{ source: o['source'], source_sha256: str(o['source_sha256']), transcript: o['transcript'], transcript_sha256: str(o['transcript_sha256']), complete: o['complete'] === true, file: typeof o['file'] === 'string' ? o['file'] : null }]
+        ? [{
+          source: o['source'], source_sha256: str(o['source_sha256']), transcript: o['transcript'], transcript_sha256: str(o['transcript_sha256']), complete: o['complete'] === true, file: typeof o['file'] === 'string' ? o['file'] : null,
+          // The names the user gave in the queue: what naming on the reviewed meeting starts from (meetingFolder.ts).
+          ...(parseSpeakerNames(o['speaker_names']).length ? { speaker_names: parseSpeakerNames(o['speaker_names']) } : {}),
+        }]
         : [];
     }) : [];
     return [{ id: m['id'] as string, title: str(m['title']), meeting_date: str(m['meeting_date'], true), files, ...(recordings.length ? { recordings } : {}) }];
@@ -2916,6 +2922,22 @@ export class ContextUpdateService {
       }
     }
     await fsp.rm(path.join(dir, 'proposals'), { recursive: true, force: true });
+    if (update.status === 'done') await this.retireSpeakerHandoff(update).catch(() => {});
+  }
+
+  /**
+   * The speakers its digest handed over (speakerHandoff.ts) are only needed until each meeting has its folder: retired
+   * for a meeting whose folder is written (or belongs elsewhere), that is deleted, or that will get none.
+   */
+  private async retireSpeakerHandoff(update: ContextUpdate): Promise<void> {
+    const ws = workspaceService.getWorkspacePath();
+    const gone = new Set(update.deleted_meetings.map((d) => d.meeting));
+    await retireHandoff(ws, update.id, async (id) => {
+      const meeting = heldMeetings(update).find((m) => m.id === id);
+      if (!update.meeting_folders || !meeting || gone.has(meeting.key)) return true;
+      // Only a folder written for this update settles it: a damaged or obstructed one may still be written once repaired.
+      return (await folderOf(ws, update, meeting))?.state === 'ok';
+    });
   }
 
   /**

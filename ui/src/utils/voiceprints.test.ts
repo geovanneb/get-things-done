@@ -79,3 +79,45 @@ assert.equal(personValue({ name: 'Kim Park', ref: 'STK-0002' }), 'ref:STK-0002')
 assert.equal(speakersSummary([{ named: undefined, suggestion: { label: 'Speaker 1', ref: 'me', score: 0.9, name: 'you' } }, { named: { label: 'Speaker 2', name: 'Kim' }, suggestion: null }, { named: undefined, suggestion: null }]), '3 speakers · 1 named · 1 suggestion to review');
 assert.equal(speakersSummary([{ named: { label: 'Speaker 1', name: 'Kim' }, suggestion: null }]), '1 speaker · all named');
 console.log('speakers panel: ok');
+
+// ---- names on a reviewed meeting's original transcript (#517) ----
+import { originalFor, originalRememberable, originalsFor, originalVoiceNote } from './voiceprints';
+import type { OriginalSpeakers, SpeakerName } from '@/types';
+
+const original = (over: Partial<OriginalSpeakers> = {}): OriginalSpeakers => ({
+  recording: 'a.wav', file: 'MQ-2026-0001-a.wav', audio: 'MQ-2026-0001-a.wav', transcript: 'MQ-2026-0001-a.transcript.md', transcript_sha256: 'a'.repeat(64),
+  labels: [{ label: 'Speaker 1', seconds: 4, can_remember: true }, { label: 'Speaker 2', seconds: 0, can_remember: false }],
+  names: [], audio_kept: true, timings: true, shown: true, ...over,
+});
+const two = [original(), original({ recording: 'b.wav', file: 'MQ-2026-0001-b.wav', audio: 'MQ-2026-0001-b.wav', transcript_sha256: 'b'.repeat(64) })];
+// The panel belongs to the source on the page: by its own file, never another recording's "Speaker 1".
+assert.equal(originalFor(two, { file: 'MQ-2026-0001-b.wav' })?.recording, 'b.wav');
+assert.equal(originalFor(two, { file: 'MQ-2026-0001-a.wav' })?.recording, 'a.wav');
+assert.equal(originalFor(two, { file: 'MQ-2026-0001-notes.md' }), null, 'notes have no speakers to name');
+assert.equal(originalFor(two, undefined), null);
+assert.equal(originalFor(undefined, { file: 'MQ-2026-0001-a.wav' }), null, 'an older dashboard sends none');
+// Another version in use shows other text: its names are not this transcript's.
+assert.equal(originalFor([original({ shown: false })], { file: 'MQ-2026-0001-a.wav' }), null);
+// A recording whose audio was not kept is shown by its transcript.
+assert.equal(originalFor([original({ file: 'MQ-2026-0001-a.transcript.md', audio: null, audio_kept: false })], { file: 'MQ-2026-0001-a.transcript.md' })?.recording, 'a.wav');
+// Two recordings without kept audio can share one transcript: both are offered, and the picked one is named.
+const twins = [original({ file: 'T.md', audio: null }), original({ recording: 'b.wav', file: 'T.md', audio: null })];
+assert.deepEqual(originalsFor(twins, { file: 'T.md' }).map((o) => o.recording), ['a.wav', 'b.wav']);
+assert.equal(originalFor(twins, { file: 'T.md' })?.recording, 'a.wav', 'the first until one is picked');
+assert.equal(originalFor(twins, { file: 'T.md' }, 'b.wav')?.recording, 'b.wav');
+assert.equal(originalFor(twins, { file: 'T.md' }, 'gone.wav')?.recording, 'a.wav', 'a pick from another source falls back');
+
+// Remember voice: only labels with stretches of their own, the recording kept and the timings kept.
+assert.deepEqual(originalRememberable(original()), ['Speaker 1']);
+assert.deepEqual(originalRememberable(original({ audio_kept: false })), [], 'audio not kept');
+assert.deepEqual(originalRememberable(original({ timings: false })), [], 'reviewed before the timings were kept');
+assert.equal(originalVoiceNote(original()), 'none');
+assert.equal(originalVoiceNote(original({ timings: false })), 'transcribe_again', 'Transcribe again can make them while the recording is kept');
+assert.equal(originalVoiceNote(original({ audio_kept: false, timings: false })), 'not_kept');
+// The rows: a typed name can label the text, only a stakeholder can be remembered, recognition off offers nothing.
+const rowsOf = (names: SpeakerName[], enabled = true) => speakerRows({ labels: ['Speaker 1', 'Speaker 2'], names, suggestions: [], rememberable: originalRememberable(original()), people, prints: [], enabled });
+assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Pat Typed' }])[0]!.canRemember, false);
+assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }])[0]!.canRemember, true);
+assert.equal(rowsOf([{ label: 'Speaker 2', name: 'Kim Park', ref: 'STK-0002' }])[1]!.canRemember, false, 'no speech of their own');
+assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }], false)[0]!.canRemember, false, 'recognition off');
+console.log('original transcript names: ok');

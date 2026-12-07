@@ -8,6 +8,18 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Name speakers and remember voices after a meeting's review is done** (#517). A reviewed meeting's transcript now
+  has **Names on this transcript**: name its speakers, or choose **Remember voice**, without transcribing it again.
+  The names given in the queue and where each speaker speaks alone (times only) now travel with the meeting through
+  its digest into its own folder, one entry per recording, so two recordings that both have a "Speaker 1" stay apart.
+  These names are for reading the transcript and remembering voices: the confirmed record, its hash, the transcript
+  files and search stay as they were; correcting the record still goes through **Suggest corrections**. Meetings reviewed before this
+  release can be named too, starting from the names given in the queue; remembering a voice there still needs
+  **Transcribe again** (no timings were kept). Taking a name back now removes only the voice sample of that very
+  recording, also one taken while the meeting was queued.
+
 ### Fixed
 
 - **Assistant accounts no longer shows the same account several times.** Settings → Assistant accounts shows

@@ -54,6 +54,11 @@ export function parseSpeakerVoices(value: unknown): SpeakerVoices | undefined {
   return { transcript_sha256: o['transcript_sha256'], voices };
 }
 
+/** The speaker labels a transcript really has: those on its `#3 [start → end] Speaker 2` lines, never words someone said. */
+export function transcriptSpeakers(markdown: string): Set<string> {
+  return new Set([...markdown.matchAll(/^(?:#\d+ )?\[\d\d:\d\d:\d\d → \d\d:\d\d:\d\d\] (Speaker \d{1,3})$/gm)].map((m) => m[1]!));
+}
+
 export function parseSpeakerSuggestions(value: unknown): SpeakerSuggestions | undefined {
   const o = obj(value);
   if (typeof o['transcript_sha256'] !== 'string' || !SHA256.test(o['transcript_sha256']) || typeof o['model_sha256'] !== 'string' || !SHA256.test(o['model_sha256']) || !Array.isArray(o['items'])) return undefined;

@@ -903,7 +903,7 @@ export interface SpeakerSuggestion { label: string; ref: string; score: number }
 /** Where speakers were confirmed: a recording in the queue, or a Transcribe again version of a kept meeting. */
 export type VoiceSource =
   | { kind: 'queue'; meeting: string; file: string; transcript_sha256: string }
-  | { kind: 'folder'; meeting: string; version: string; transcript_sha256: string };
+  | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string };
 
 /** The speakers of a Transcribe again version, as its page names them. */
 export interface VersionSpeakers {
@@ -915,6 +915,27 @@ export interface VersionSpeakers {
   suggestions: SpeakerSuggestion[];
   model_sha256: string | null;
   audio_kept: boolean;
+}
+
+/**
+ * The speakers of one recording's original transcript in a reviewed meeting: named for reading that transcript and to
+ * remember voices, apart from the confirmed record.
+ */
+export interface OriginalSpeakers {
+  /** The recording as queued: what a naming request names. Never shown. */
+  recording: string;
+  /** The meeting source it belongs to: its kept recording, or its transcript. */
+  file: string;
+  audio: string | null;
+  transcript: string;
+  transcript_sha256: string;
+  labels: { label: string; seconds: number; can_remember: boolean }[];
+  names: SpeakerName[];
+  audio_kept: boolean;
+  /** Where each speaker speaks alone was kept: Remember voice needs it. */
+  timings: boolean;
+  /** The text the page shows now is this very transcript. */
+  shown: boolean;
 }
 
 /** A voice remembered on this computer, as Settings and the stakeholder pages show it (never its samples). */
@@ -1198,6 +1219,8 @@ export interface MeetingDetail {
   versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers?: VersionSpeakers | null }[];
   /** Transcribe again: waiting, running or failed; null when none. */
   transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  /** The speakers of each recording's original transcript in the reviewed version. Absent from older dashboards. */
+  originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */
   transcription_progress?: TranscriptionProgress | null;
 }
