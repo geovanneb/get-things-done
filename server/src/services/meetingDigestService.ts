@@ -17,10 +17,11 @@ import { reserveIds, reservedSequence } from './idReservations';
 import { processAlive } from './runState';
 import { AgentRunnerService, accountFingerprint, type RunnerStatus } from './agentRunner';
 import { readWavFormat, WavError } from './transcription/wav';
+import { parseHandoffMeetings, writeHandoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
 import { knownLanguage, parseLanguageChanges, type LanguageChange } from './transcription/languages';
-import { MAX_SPEAKER_NAMES, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, type SpeakerName, type SpeakerNames, type SpeakerSuggestion, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
+import { MAX_SPEAKER_NAMES, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers, type SpeakerName, type SpeakerNames, type SpeakerSuggestion, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
 
-export { MAX_SPEAKER_NAMES, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL };
+export { MAX_SPEAKER_NAMES, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers };
 export type { SpeakerName, SpeakerNames, SpeakerSuggestion, SpeakerSuggestions, SpeakerVoices };
 
 const workspaceService = new WorkspaceService();
@@ -296,10 +297,6 @@ export interface RecordingState {
 
 
 
-/** The speaker labels a transcript really has: those on its `#3 [start → end] Speaker 2` lines, never words someone said. */
-export function transcriptSpeakers(markdown: string): Set<string> {
-  return new Set([...markdown.matchAll(/^(?:#\d+ )?\[\d\d:\d\d:\d\d → \d\d:\d\d:\d\d\] (Speaker \d{1,3})$/gm)].map((m) => m[1]!));
-}
 
 /** The speakers' stretches, when they are for this transcript. */
 export function voicesFor(r: RecordingState | undefined): SpeakerVoices['voices'] {
@@ -336,6 +333,16 @@ export function withoutDraft(state: RecordingState): RecordingState {
 }
 
 const RECORDING_STATUSES: RecordingStatus[] = ['pending', 'running', 'done', 'partial', 'failed', 'stopped'];
+
+/** The recordings of a queue manifest as these bytes hold them (speakers and all), for the digest to pin. */
+function recordingsOf(manifest: Buffer): { name: string; sha256: string; recording?: RecordingState }[] {
+  const data = obj(parseMarkdown(manifest.toString('utf-8')).data);
+  return (Array.isArray(data['files']) ? data['files'] as unknown[] : []).flatMap((f) => {
+    const o = obj(f);
+    const recording = parseRecording(o['recording']);
+    return typeof o['name'] === 'string' && typeof o['sha256'] === 'string' ? [{ name: o['name'], sha256: o['sha256'], ...(recording ? { recording } : {}) }] : [];
+  });
+}
 
 /** A recording's state from the manifest; anything unreadable counts as pending, so it is transcribed again. */
 function parseRecording(value: unknown): RecordingState | undefined {
@@ -467,7 +474,15 @@ export interface DigestView {
  */
 interface BatchMeeting { id: string; files: { file: string; sha256: string }[]; recordings?: DigestRecording[]; manifest_sha256?: string }
 /** The digest being made: which meetings, exactly which files (saved name and hash) it must hold, and how far it got. */
-interface Batch { meetings: string[]; expected: BatchMeeting[]; update_id: string | null; published: boolean; started_at: string; owner?: BatchOwner }
+interface Batch {
+  meetings: string[]; expected: BatchMeeting[]; update_id: string | null; published: boolean; started_at: string; owner?: BatchOwner;
+  /**
+   * Who the recordings' speakers are and where each speaks alone, as the queue manifests said when the meetings were
+   * chosen (only for the transcripts taken): what the digest hands to the meeting folders. Pinned here, outside the
+   * update, so a later edit or an unreadable queue never changes or loses what goes with the digest.
+   */
+  speakers?: HandoffMeeting[];
+}
 /** The dashboard building the digest, and its build's token: only it may change the batch while it lives. */
 interface BatchOwner { pid: number; token: string }
 
@@ -957,10 +972,14 @@ export class MeetingDigestService {
     const updateId = typeof o['update_id'] === 'string' && /^CU-\d{4}-\d{4}$/.test(o['update_id']) ? o['update_id'] : null;
     if (!Array.isArray(o['expected']) || expected.length !== o['expected'].length || expected.length === 0
       || (o['update_id'] !== null && !updateId) || (o['published'] === true && !updateId)) throw damaged();
+    // Pinned speakers that cannot be read stop the job too: the digest must not lose them by releasing the queue.
+    const speakers = o['speakers'] === undefined ? undefined : parseHandoffMeetings(o['speakers']);
+    if (speakers === null || (speakers && speakers.length !== (o['speakers'] as unknown[]).length)) throw damaged();
     const owner = obj(o['owner']);
     const pid = owner['pid'];
     return {
       meetings: expected.map((e) => e.id), expected, update_id: updateId, published: o['published'] === true, started_at: str(o['started_at']),
+      ...(speakers?.length ? { speakers } : {}),
       ...(typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && typeof owner['token'] === 'string' && owner['token'] ? { owner: { pid, token: owner['token'] } } : {}),
     };
   }
@@ -1634,6 +1653,9 @@ export class MeetingDigestService {
       if (await this.holds(update, want)) released.push(want.id);
       else kept.push(want.id);
     }
+    // Before anything leaves the queue: the speakers the batch pinned when it chose the meetings must be in the digest's
+    // handoff (speakerHandoff.ts), checked again here. A meeting is never released without them: an error stops here.
+    if (batch.speakers?.length) await writeHandoff(workspaceService.getWorkspacePath(), batch.update_id!, batch.speakers);
     for (const id of released) {
       if (done.has(id)) continue;
       const files = batch.expected.find((e) => e.id === id)!.files;
@@ -1779,6 +1801,7 @@ export class MeetingDigestService {
         // waits for the next digest (and so do the ones after it), except that a digest always takes at least one.
         const chosen: { meeting: QueuedMeeting; files: { from: string; file: QueuedFile }[]; characters: number }[] = [];
         const manifests = new Map<string, string>();
+        const snapshots = new Map<string, { name: string; sha256: string; recording?: RecordingState }[]>();
         const broken: string[] = [];
         let characters = 0;
         for (const meeting of queued) {
@@ -1798,9 +1821,12 @@ export class MeetingDigestService {
           }
           if (!ok || transcriptMissing(meeting)) { broken.push(meeting.id); continue; }
           if (chosen.length > 0 && characters + size > settings.max_characters) break;
-          const manifest = dir ? await fileInside(dir, MANIFEST).then((f) => hashFile(f), () => null).catch(() => null) : null;
+          // One read of the manifest gives both its hash (what release checks the queue folder against) and the speakers
+          // pinned for the digest, so the two always describe the same manifest.
+          const manifest = dir ? await fileInside(dir, MANIFEST).then((f) => fsp.readFile(f), () => null).catch(() => null) : null;
           if (!manifest) { broken.push(meeting.id); continue; }
-          manifests.set(meeting.id, manifest.sha256);
+          manifests.set(meeting.id, createHash('sha256').update(manifest).digest('hex'));
+          snapshots.set(meeting.id, recordingsOf(manifest));
           chosen.push({ meeting, files, characters: size });
           characters += size;
         }
@@ -1842,7 +1868,23 @@ export class MeetingDigestService {
           return { id: meeting.id, title: meeting.title, meeting_date: meeting.meeting_date, files: entries, ...(recordings.length ? { recordings } : {}) };
         });
 
+        // The speakers of each recording, from the very manifest read now: only names and stretches confirmed for the
+        // transcript taken, and stretches only for audio that goes into the digest.
+        const speakers: HandoffMeeting[] = digestMeetings.flatMap((m) => {
+          const snapshot = snapshots.get(m.id) ?? [];
+          const recordings = (m.recordings ?? []).flatMap((r): HandoffRecording[] => {
+            const state = snapshot.find((f) => f.name === r.source && f.sha256 === r.source_sha256)?.recording;
+            if (!state || state.transcript_sha256 !== r.transcript_sha256) return [];
+            return [{
+              source: { name: r.source, sha256: r.source_sha256 }, audio: r.file ? { name: r.file, sha256: r.source_sha256 } : null,
+              transcript: { name: r.transcript, sha256: r.transcript_sha256 }, names: namesFor(state), voices: r.file ? voicesFor(state) : [],
+              ...(typeof state.seconds === 'number' && state.seconds > 0 ? { seconds: state.seconds } : {}),
+            }];
+          }).filter((r) => r.names.length || r.voices.length);
+          return recordings.length ? [{ meeting: m.id, recordings }] : [];
+        });
         const batch: Batch = {
+          ...(speakers.length ? { speakers } : {}),
           meetings: digestMeetings.map((m) => m.id),
           expected: digestMeetings.map((m) => ({ id: m.id, files: m.files.map((f) => ({ file: f.file, sha256: f.sha256 })), ...(m.recordings ? { recordings: m.recordings } : {}), manifest_sha256: manifests.get(m.id)! })),
           update_id: null,
@@ -1867,6 +1909,8 @@ export class MeetingDigestService {
           }, { origin: DIGEST_ORIGIN, kind: DIGEST_KIND }, (id) => this.asOwner(token, async () => {
             batch.update_id = id;
             await this.writeJson('meeting-digest-batch.json', batch);
+            // Handed over before update.md is written: the digest cannot be reviewed, nor its meetings released, without it.
+            if (batch.speakers?.length) await writeHandoff(workspaceService.getWorkspacePath(), id, batch.speakers);
           }));
         } catch (err) {
           // When it cannot be told whether the digest was published, the batch file stays and the next run decides.

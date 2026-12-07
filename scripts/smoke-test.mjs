@@ -1559,6 +1559,86 @@ try {
       && remember.status === 409 && badSource.status === 400 && badRef.status === 400 && badMoved.status === 400 && voicesAfter.length === 0
       && oneVoice.voice === null && Array.isArray(oneVoice.samples) && badSample.status === 400,
       `setting=${voices.setting} remember=${remember.status} source=${badSource.status} ref=${badRef.status} moved=${badMoved.status} dirs=${voicesAfter.length}`);
+    // Names on a reviewed meeting's original transcript (#517): a recording named in the queue goes through a digest
+    // and its review; its speakers can still be named there, by recording, and the confirmed record stays as it was.
+    {
+      const { parseMarkdown, stringifyMarkdown } = require(path.join(root, 'dist/server/utils/markdown.js'));
+      const { createHash } = await import('node:crypto');
+      const editFront = (file, fn) => { const parsed = parseMarkdown(fs.readFileSync(file, 'utf-8')); fn(parsed.data); fs.writeFileSync(file, stringifyMarkdown(parsed.content, parsed.data)); };
+      // One digest at a time: the standup's digest is closed first.
+      const openDigest = (await (await fetch(`${base}/api/routines/meeting-digest`)).json()).open_digest;
+      if (openDigest) {
+        editFront(path.join(ws, 'context-updates', openDigest, 'update.md'), (d) => { d.status = 'in_review'; });
+        await json('POST', `/api/context-updates/${openDigest}/close`);
+      }
+      await json('PUT', '/api/transcription/settings', { keep_recordings: true });
+      await json('PUT', '/api/routines/system-cleanup', { meetings: { keep_text: true } });
+      const talk = await (await json('POST', '/api/meeting-queue', { title: 'Fictional design review', meeting_date: '2026-10-31' })).json();
+      const talkWav = Buffer.concat([Buffer.from(wavHead), Buffer.alloc(32000, 1)]);
+      const talkText = '[00:00:00 → 00:00:05] Speaker 1\n  Fictional review words.\n\n[00:00:05 → 00:00:09] Speaker 2\n  More fictional words.\n';
+      for (const [name, data] of [['talk.wav', talkWav], ['talk.transcript.md', Buffer.from(talkText)]]) {
+        const form = new FormData();
+        form.append('file', new Blob([data]), name);
+        await fetch(`${base}/api/meeting-queue/${talk.id}/files`, { method: 'POST', body: form });
+      }
+      // As a finished transcription leaves it: the transcript, a name given in the queue, and where each speaks alone.
+      const talkSha = createHash('sha256').update(talkText).digest('hex');
+      editFront(path.join(ws, 'context-updates', 'meeting-queue', talk.id, 'meeting.md'), (d) => {
+        d.files.find((f) => f.name === 'talk.wav').recording = {
+          status: 'done', transcript: 'talk.transcript.md', transcript_sha256: talkSha, seconds: 9,
+          speaker_names: { transcript_sha256: talkSha, names: [{ label: 'Speaker 2', name: 'Guest' }] },
+          speaker_voices: { transcript_sha256: talkSha, voices: [{ label: 'Speaker 1', intervals: [[0.2, 0.9]], seconds: 0.7 }] },
+        };
+      });
+      await json('POST', `/api/meeting-queue/${talk.id}/queue`);
+      const talkDigest = (await (await json('POST', '/api/routines/meeting-digest/run')).json()).context_update;
+      const talkUpdate = path.join(ws, 'context-updates', talkDigest ?? 'none', 'update.md');
+      const handedOver = fs.existsSync(path.join(ws, 'context-updates', talkDigest ?? 'none', '.meeting-speakers.json'));
+      editFront(talkUpdate, (d) => {
+        d.status = 'in_review';
+        d.meeting_records = [{ id: 'M-01', title: 'Fictional design review', meeting_date: '2026-10-31', meeting: talk.id, source: `${talk.id}-talk.transcript.md`, decisions: ['Fictional decision'] }];
+      });
+      const talkRevision = (await (await fetch(`${base}/api/context-updates/${talkDigest}`)).json()).meeting_records?.[0]?.revision;
+      await json('PUT', `/api/context-updates/${talkDigest}/meeting-records`, { records: { 'M-01': { confirmation: 'confirmed', revision: talkRevision } } });
+      const talkDone = await (await json('POST', `/api/context-updates/${talkDigest}/approve`)).json();
+      await json('PUT', '/api/routines/system-cleanup', { meetings: { keep_text: null } });
+      await json('PUT', '/api/transcription/settings', { keep_recordings: false });
+      // What naming must never change: the record and its hash, the raw update.md, every file the update and the meeting's
+      // v1 keep (bytes), the transcript's text, and search (the full results, and none for the name given only here).
+      const filesOf = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((n) => fs.statSync(path.join(dir, n)).isFile()).sort()
+        .map((n) => `${n}:${createHash('sha256').update(fs.readFileSync(path.join(dir, n))).digest('hex')}`) : []);
+      const recordState = async () => {
+        const detail = await (await fetch(`${base}/api/meetings/${talk.id}`)).json();
+        const hash = parseMarkdown(fs.readFileSync(talkUpdate, 'utf-8')).data.meeting_records?.[0]?.confirmed_hash;
+        const text = await (await fetch(`${base}/api/meetings/${talk.id}/text/${talk.id}-talk.wav`)).text();
+        const found = await (await fetch(`${base}/api/meetings/search?q=${encodeURIComponent('fictional review words')}`)).json();
+        const byName = await (await fetch(`${base}/api/meetings/search?q=${encodeURIComponent('Rowan Vale')}`)).json();
+        return {
+          detail, byName: byName.results ?? null,
+          same: JSON.stringify([detail.record?.revision, detail.record?.confirmation, hash, text, found, fs.readFileSync(talkUpdate, 'utf-8'),
+            filesOf(path.join(ws, 'context-updates', talkDigest ?? 'none')), filesOf(path.join(ws, 'meetings', talk.id, 'v1'))]),
+        };
+      };
+      const before = await recordState();
+      const shown = before.detail.originals?.[0];
+      const named = await json('PUT', `/api/meetings/${talk.id}/versions/v1/speakers`, { recording: shown?.recording, transcript_sha256: shown?.transcript_sha256, names: { 'Speaker 1': { name: 'Rowan Vale' } } });
+      const namedBody = await named.json();
+      const stale = await json('PUT', `/api/meetings/${talk.id}/versions/v1/speakers`, { recording: shown?.recording, transcript_sha256: 'f'.repeat(64), names: { 'Speaker 1': null } });
+      const noRecording = await json('PUT', `/api/meetings/${talk.id}/versions/v1/speakers`, { transcript_sha256: shown?.transcript_sha256, names: { 'Speaker 1': null } });
+      const badRecording = await json('PUT', `/api/meetings/${talk.id}/versions/v1/speakers`, { recording: '../meeting.json', transcript_sha256: shown?.transcript_sha256, names: {} });
+      const badNames = await json('PUT', `/api/meetings/${talk.id}/versions/v1/speakers`, { recording: shown?.recording, transcript_sha256: shown?.transcript_sha256 });
+      const offRemember = await json('POST', '/api/voiceprints', { source: { kind: 'folder', meeting: talk.id, version: 'v1', recording: shown?.recording, transcript_sha256: shown?.transcript_sha256 }, label: 'Speaker 1', consent: true, consent_ref: 'STK-0001' });
+      const after = await recordState();
+      const names = (d) => JSON.stringify(d.originals?.[0]?.names);
+      check('a reviewed meeting\'s original transcript keeps its queue names and timings, and is named by recording without changing the record',
+        talkDone.status === 'done' && handedOver && shown?.recording === 'talk.wav' && shown.file === `${talk.id}-talk.wav` && shown.shown === true && shown.audio_kept === true && shown.timings === true
+        && JSON.stringify(shown.names) === '[{"label":"Speaker 2","name":"Guest"}]'
+        && named.status === 200 && names(namedBody) === '[{"label":"Speaker 1","name":"Rowan Vale"},{"label":"Speaker 2","name":"Guest"}]' && names(after.detail) === names(namedBody)
+        && stale.status === 409 && noRecording.status === 409 && badRecording.status === 400 && badNames.status === 400 && offRemember.status === 409
+        && before.same === after.same && Array.isArray(after.byName) && after.byName.length === 0 && before.byName?.length === 0 && after.detail.record?.confirmation === 'confirmed'
+        && !fs.existsSync(path.join(ws, 'context-updates', talkDigest ?? 'none', '.meeting-speakers.json')),
+        `done=${talkDone.status} handed=${handedOver} shown=${JSON.stringify(shown)?.slice(0, 200)} named=${named.status} ${names(namedBody)} stale=${stale.status} none=${noRecording.status} bad=${badRecording.status} names=${badNames.status} byName=${JSON.stringify(after.byName)} remember=${offRemember.status} same=${before.same === after.same}`);
+    }
     // A damaged moved voice is refused, never silently discarded by Use them here.
     const { createHash } = await import('node:crypto');
     const goneWorkspace = path.join(tmp, 'fictional-moved-workspace');

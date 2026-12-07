@@ -35,7 +35,8 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { readableTranscript, speakerLabelsOf, transcriptOnItsWay } from '@/utils/transcriptReading';
-import type { MeetingDetail, MeetingDigest, MeetingRecord, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
+import { originalFor, originalRememberable, originalsFor, originalVoiceNote } from '@/utils/voiceprints';
+import type { MeetingDetail, MeetingDigest, MeetingRecord, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
 export interface MeetingsOutlet {
@@ -314,6 +315,8 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const [params] = useSearchParams();
   const found = params.get('find') ?? '';
   const [picked, setPicked] = useState(() => params.get('file') ?? '');
+  // Which recording's names to edit, when two share the transcript on the page.
+  const [pickedRecording, setPickedRecording] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [again, setAgain] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -412,6 +415,10 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   // A Transcribe again version numbers its speakers anew: they are named for that version, apart from the record.
   const current = data.versions.find((v) => v.current);
   const versionSpeakers = shown && current?.speakers && current.speakers.recording === shown.file ? current.speakers : null;
+  // Otherwise the recording's original transcript, as reviewed: names for reading it, apart from the confirmed record.
+  const original = versionSpeakers ? null : originalFor(data.originals, shown, pickedRecording);
+  const originalChoices = versionSpeakers ? [] : originalsFor(data.originals, shown);
+  const shownNames = versionSpeakers?.names ?? original?.names ?? [];
   const main = (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
@@ -425,8 +432,21 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
               transcriptUrl={`/api/meetings/${encodeURIComponent(h.id)}/text/${encodeURIComponent(shown.file)}`}
               {...(shown.playable ? { audioUrl: audioUrl(h.id, shown.file) } : {})} />
           )}
+          {/* Stays mounted while the recording changes, so it keeps the keyboard focus. */}
+          {originalChoices.length > 1 && original && (
+            <Select label={t('queuedMeetingActions.recording')} size="sm" value={original.recording} onChange={setPickedRecording}
+              options={originalChoices.map((c) => ({ value: c.recording, label: c.recording }))} />
+          )}
+          {original && (
+            // Keyed by its source: nothing typed, heard or quoted for one recording carries over to another.
+            <OriginalSpeakersPanel key={`${h.id}:v1:${original.recording}:${original.transcript_sha256}`} meetingId={h.id} original={original}
+              editable={!h.deleted} onChanged={changed}
+              transcriptUrl={`/api/meetings/${encodeURIComponent(h.id)}/text/${encodeURIComponent(shown.file)}`}
+              {...(shown.playable ? { audioUrl: audioUrl(h.id, shown.file) } : {})}
+              {...(record ? { record: { confirmed: record.confirmation === 'confirmed', open: () => setTab('record') } } : {})} />
+          )}
           <MeetingText key={`${shown.file}:${current?.id ?? ''}`} url={`/api/meetings/${encodeURIComponent(h.id)}/text/${encodeURIComponent(shown.file)}`} initialFind={found}
-            names={Object.fromEntries((versionSpeakers?.names ?? []).map((n) => [n.label, n.name]))}
+            names={Object.fromEntries(shownNames.map((n) => [n.label, n.name]))}
             {...(shown.playable ? { audio: { url: audioUrl(h.id, shown.file), label: t('meetingDetail.recording', { name: shown.name }) } } : {})} />
           {shown.kind === 'recording' && !shown.playable && (
             <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
@@ -623,6 +643,38 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
         labels={speakers.labels.map((l) => l.label)} names={speakers.names} suggestions={speakers.suggestions}
         rememberable={speakers.audio_kept ? speakers.labels.filter((l) => l.can_remember).map((l) => l.label) : []}
         modelSha={speakers.model_sha256} editable={editable} onName={name} onChanged={onChanged} />
+    </div>
+  );
+}
+
+/**
+ * The speakers of a recording's original transcript in a reviewed meeting: named here for reading this transcript (and
+ * to remember voices), never in the confirmed record, which keeps the names it was confirmed with.
+ */
+function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, transcriptUrl, audioUrl: clipUrl, record }: {
+  meetingId: string; original: OriginalSpeakers; editable: boolean; onChanged: () => void;
+  transcriptUrl: string; audioUrl?: string;
+  /** The meeting's record, to open: "confirmed" only when it is. */
+  record?: { confirmed: boolean; open: () => void };
+}) {
+  const { t } = useLanguage();
+  const name = async (label: string, person: Omit<SpeakerName, 'label'> | null) => {
+    await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/speakers`, { recording: original.recording, transcript_sha256: original.transcript_sha256, names: { [label]: person } });
+  };
+  const note = originalVoiceNote(original);
+  return (
+    <div>
+      <SpeakerNaming source={{ kind: 'folder', meeting: meetingId, version: 'v1', recording: original.recording, transcript_sha256: original.transcript_sha256 }}
+        title={t('meetingDetail.namesOnThisTranscript')}
+        transcriptUrl={transcriptUrl} {...(clipUrl ? { audioUrl: clipUrl } : {})}
+        hint={<>
+          {t('meetingDetail.theseNamesAreForReading')}
+          {record && <>{' '}<Button size="sm" variant="ghost" onClick={record.open}>{record.confirmed ? t('meetingDetail.seeTheConfirmedRecord') : t('meetingDetail.readTheRecord')}</Button></>}
+        </>}
+        {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
+        labels={original.labels.map((l) => l.label)} names={original.names}
+        rememberable={originalRememberable(original)}
+        editable={editable} onName={name} onChanged={onChanged} />
     </div>
   );
 }

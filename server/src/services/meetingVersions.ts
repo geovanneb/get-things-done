@@ -1,8 +1,8 @@
 import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { createHash, randomUUID } from 'crypto';
-import { meetingsRoot, place, readFolder, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
-import { MAX_SPEAKER_NAMES, parseSpeakerNames, SPEAKER_LABEL, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { meetingsRoot, place, readFolder, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
+import { MAX_SPEAKER_NAMES, parseSpeakerNames, SPEAKER_LABEL, transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { isMeetingId } from './meetingLibrary';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
@@ -51,6 +51,11 @@ async function withFolder<T>(ws: string, id: string, fn: (folder: Folder) => Pro
   });
   chains.set(key, run);
   try { return await run; } finally { if (chains.get(key) === run) chains.delete(key); }
+}
+
+/** Runs `fn` under the meeting folder's lock, with nothing else of the folder changing meanwhile (voice sample cleanup). */
+export function withFolderLock<T>(ws: string, id: string, fn: () => Promise<T>): Promise<T> {
+  return withFolder(ws, id, () => fn());
 }
 
 /** A request's identity: its id, or for one asked before requests had ids, when it was asked and for what. */
@@ -480,6 +485,99 @@ export async function nameVersionSpeakers(ws: string, id: string, target: Versio
     const { names: _old, ...rest } = speakers;
     const manifest = await saveSpeakers(folder, version, after.length ? { ...rest, names: after } : rest);
     return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, before, after };
+  });
+}
+
+/**
+ * What a click on the speakers of a reviewed recording's original transcript was made on. `update`: the update the
+ * meeting belongs to, as the page's detail found it; a folder another update owns is refused.
+ */
+export interface OriginalSpeakersTarget { version: unknown; recording: unknown; transcript_sha256: unknown; update?: string }
+
+/**
+ * A naming request's names, checked before anything is read or written: an object of labels, each a name (and an
+ * optional stakeholder ref, never silently dropped) or null. Anything else is refused.
+ */
+function checkedNames(raw: unknown): Record<string, { name: string; ref?: string } | null> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw httpError(400, 'Invalid names: an object of speaker labels');
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_SPEAKER_NAMES) throw httpError(400, `At most ${MAX_SPEAKER_NAMES} speakers can be named in one transcript`);
+  const out: Record<string, { name: string; ref?: string } | null> = {};
+  for (const [label, value] of entries) {
+    if (!SPEAKER_LABEL.test(label)) throw httpError(400, `This transcript has no ${label}`);
+    if (value === null) { out[label] = null; continue; }
+    const o = (value && typeof value === 'object' && !Array.isArray(value) ? value : null) as Record<string, unknown> | null;
+    if (!o || typeof o['name'] !== 'string' || !o['name'].trim() || o['name'].length > 500) throw httpError(400, `Invalid name for ${label}`);
+    if (o['ref'] !== undefined && (typeof o['ref'] !== 'string' || !/^(STK-\d{4}|me)$/.test(o['ref']))) throw httpError(400, `Invalid person for ${label}: a stakeholder id like STK-0001, or me`);
+    out[label] = { name: o['name'], ...(typeof o['ref'] === 'string' ? { ref: o['ref'] } : {}) };
+  }
+  return out;
+}
+
+/**
+ * What the meeting's update recorded of one recording (its digest's `recordings`): for a v1 written before its
+ * originals were kept, the entry naming starts from, with the names the user gave in the queue. Used once: after the
+ * first change the entry is stored, so a name taken back stays taken back.
+ */
+export interface OriginalSeed { source: { name: string; sha256: string }; audio: string | null; transcript: string; transcript_sha256: string; names: SpeakerName[] }
+
+/** A recording as the request names it: a plain file name, never a path. */
+function recordingName(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 255 || path.basename(value) !== value || value.startsWith('.')) throw httpError(400, 'Invalid recording: the name of one of the meeting\'s recordings');
+  return value;
+}
+
+/**
+ * Names the speakers of one recording's original transcript in the reviewed version: `{ "Speaker 2": { name, ref } }`,
+ * null to take a name back. Apart from the confirmed record and its hash, which stay as they are; no file of the
+ * version changes. The recording is chosen by its name as queued (two can both have a "Speaker 1"); only labels its
+ * transcript really has, and only for the transcript the page showed (its hash, checked against the bytes on disk).
+ */
+export async function nameOriginalSpeakers(ws: string, id: string, target: OriginalSpeakersTarget, rawNames: unknown,
+  seed: (recording: string) => OriginalSeed | null): Promise<{ manifest: FolderManifest; version: FolderVersion; original: OriginalSpeakers; before: SpeakerName[]; after: SpeakerName[] }> {
+  if (typeof target.version !== 'string') throw httpError(400, 'Invalid version: use one the meeting lists, like v1');
+  const recording = recordingName(target.recording);
+  if (typeof target.transcript_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(target.transcript_sha256)) throw httpError(400, 'Invalid transcript_sha256');
+  const names = checkedNames(rawNames);
+  return withFolder(ws, id, async (folder) => {
+    if (target.update !== undefined && folder.manifest.update_id !== target.update) throw httpError(409, 'This meeting\'s folder belongs to another review; open the meeting again');
+    const version = folder.manifest.versions.find((v) => v.id === target.version);
+    if (!version) throw httpError(404, `This meeting has no version ${target.version}`);
+    if (version.made_from !== 'review') throw httpError(409, 'Only the reviewed version\'s transcripts are named by recording');
+    let original = version.originals?.find((o) => o.source.name === recording);
+    if (!original) {
+      const s = seed(recording);
+      if (!s) throw httpError(404, 'This meeting has no such recording');
+      // Only a transcript this folder's reviewed version lists, by name and hash: a stale record is never written.
+      if (!version.files.some((f) => f.name === s.transcript && f.sha256 === s.transcript_sha256)) throw httpError(409, 'This recording\'s transcript is not the one kept for the meeting; look again');
+      const from = s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null;
+      original = { source: s.source, from, transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}) };
+    }
+    if (target.transcript_sha256 !== original.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
+    // Its bytes as the version lists them: a transcript changed on disk is never named as if it were that text.
+    const text = await versionReader(folder, version)(original.transcript);
+    if (text === null) throw httpError(409, 'This transcript is not part of the reviewed version any more; look again');
+    // Only labels the verified text has: a stored stretch never makes a label nameable.
+    const labels = transcriptSpeakers(text);
+    const before = (original.names ?? []).filter((n) => labels.has(n.label));
+    const named = new Map(before.map((n) => [n.label, n] as const));
+    for (const [label, value] of Object.entries(names)) {
+      if (!SPEAKER_LABEL.test(label) || !labels.has(label)) throw httpError(400, `This transcript has no ${label}`);
+      if (value === null) { named.delete(label); continue; }
+      const [person] = parseSpeakerNames([{ ...(value && typeof value === 'object' ? value : {}), label }]);
+      if (!person) throw httpError(400, `Invalid name for ${label}`);
+      named.set(label, person);
+    }
+    if (named.size > MAX_SPEAKER_NAMES) throw httpError(400, `At most ${MAX_SPEAKER_NAMES} speakers can be named in one transcript`);
+    // In the transcript's order, so a reload shows them as they were saved whatever order they were given in.
+    const after = [...named.values()].sort((a, b) => Number(a.label.slice(8)) - Number(b.label.slice(8)));
+    const { names: _old, ...rest } = original;
+    const next: OriginalSpeakers = after.length ? { ...rest, names: after } : rest;
+    const others = version.originals ?? [];
+    const originals = others.some((o) => o.source.name === recording) ? others.map((o) => (o.source.name === recording ? next : o)) : [...others, next];
+    const manifest = { ...folder.manifest, versions: folder.manifest.versions.map((v) => (v.id === version.id ? { ...v, originals } : v)) };
+    await writeManifest(folder, manifest);
+    return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, original: next, before, after };
   });
 }
 

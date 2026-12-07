@@ -12,7 +12,7 @@ import { parseVoiceSource, VoiceprintService, VOICE_MODEL } from '../src/service
 import { parseSpeakerSuggestions, parseSpeakerVoices } from '../src/services/speakerData';
 import { MeetingDigestService } from '../src/services/meetingDigestService';
 import { MeetingTranscriptionService } from '../src/services/meetingTranscription';
-import { dismissVersionSuggestion, nameVersionSpeakers, publishTranscription, claimTranscription, requestTranscription } from '../src/services/meetingVersions';
+import { dismissVersionSuggestion, nameOriginalSpeakers, nameVersionSpeakers, publishTranscription, claimTranscription, requestTranscription } from '../src/services/meetingVersions';
 import { readFolder } from '../src/services/meetingFolder';
 import type { TranscriptionEngine } from '../src/services/transcription/engine';
 import type { TranscriptionModelService } from '../src/services/transcriptionModels';
@@ -589,6 +589,287 @@ test('a Transcribe again version keeps its own speakers, named through the meeti
   const reread = await readFolder(ws, id);
   assert.equal(reread.state, 'ok');
   assert.equal((reread as { manifest: { versions: { speakers?: unknown }[] } }).manifest.versions[1]!.speakers, undefined);
+});
+
+/** A reviewed meeting whose v1 has two recordings, both with a Speaker 1 that speaks alone (#517). */
+async function reviewedOriginals(t: { after: (fn: () => Promise<void>) => void }) {
+  const ws = await tmp(t, 'gtd-ws-');
+  const id = 'MQ-2026-0051';
+  const dir = path.join(ws, 'meetings', id);
+  await fsp.mkdir(path.join(dir, 'v1'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
+  const { createHash } = await import('node:crypto');
+  const hash = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+  const audio = { a: silentWav(1), b: silentWav(2) };
+  const text = { a: '[00:00:00 → 00:00:05] Speaker 1\n  Fictional words.\n', b: '[00:00:00 → 00:00:05] Speaker 1\n  Other fictional words.\n' };
+  await fsp.writeFile(path.join(dir, 'audio', `${id}-a.wav`), audio.a);
+  await fsp.writeFile(path.join(dir, 'audio', `${id}-b.wav`), audio.b);
+  await fsp.writeFile(path.join(dir, 'v1', `${id}-a.transcript.md`), text.a);
+  await fsp.writeFile(path.join(dir, 'v1', `${id}-b.transcript.md`), text.b);
+  const original = (k: 'a' | 'b') => ({
+    source: { name: `${k}.wav`, sha256: hash(audio[k]) }, from: { name: `${id}-${k}.wav`, sha256: hash(audio[k]) },
+    transcript: `${id}-${k}.transcript.md`, transcript_sha256: hash(text[k]), voices: [{ label: 'Speaker 1', intervals: [[0.2, 0.9]], seconds: 0.7 }],
+  });
+  await fsp.writeFile(path.join(dir, 'meeting.json'), JSON.stringify({
+    schema: 1, id, update_id: 'CU-2026-0001', current: 'v1',
+    versions: [{ id: 'v1', at: '2026-11-01T10:00:00.000Z', made_from: 'review', files: (['a', 'b'] as const).map((k) => ({ name: `${id}-${k}.transcript.md`, sha256: hash(text[k]) })), originals: [original('a'), original('b')] }],
+    audio: (['a', 'b'] as const).map((k) => ({ name: `${id}-${k}.wav`, sha256: hash(audio[k]) })),
+  }));
+  const src = (k: 'a' | 'b') => ({ kind: 'folder' as const, meeting: id, version: 'v1', recording: `${k}.wav`, transcript_sha256: hash(text[k]) });
+  const name = (k: 'a' | 'b', names: Record<string, unknown>) => nameOriginalSpeakers(ws, id, { version: 'v1', recording: `${k}.wav`, transcript_sha256: hash(text[k]) }, names, () => null);
+  return { ws, id, dir, hash, audio, text, src, name };
+}
+
+test('a reviewed meeting\'s original: a voice is remembered from the exact recording, and taken back from that one only', async (t) => {
+  const { ws, id, dir, hash, audio, text, src, name } = await reviewedOriginals(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+
+  // Refused before anything is read: no name, a typed name, no consent, a stale transcript, a recording not listed.
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /stakeholder first/);
+  await name('a', { 'Speaker 1': { name: 'Sam Rot' } });
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /stakeholder first/);
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await name('b', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1' }), /consent/);
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0003' }), /name changed/);
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 2', consent: true, consent_ref: 'STK-0002' }), /stakeholder first/);
+  await assert.rejects(service.remember({ source: { ...src('a'), transcript_sha256: hash(text.b) }, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /changed meanwhile/, 'the other recording\'s transcript is not this one\'s');
+  await assert.rejects(service.remember({ source: { ...src('a'), recording: 'c.wav' }, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /changed meanwhile/);
+  assert.throws(() => parseVoiceSource({ ...src('a'), recording: '../a.wav' }));
+  assert.throws(() => parseVoiceSource({ ...src('a'), recording: '.hidden' }), /Invalid recording/);
+  // Off in Settings: nothing.
+  const off = fakes(ws, { enabled: false });
+  await assert.rejects(new VoiceprintService(store, off.engine, off.models, new MeetingDigestService(), f.stakeholders, () => ws).remember({ source: src('a'), label: 'Speaker 1' }), /Turn on/);
+  assert.equal(f.calls.length, 0, 'nothing was read before every check passed');
+  assert.deepEqual(await store.list(ws), []);
+
+  // From recording a, with consent: the sample says exactly where it came from.
+  await service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  assert.deepEqual(f.calls[0]!.intervals, [{ start: 0.2, end: 0.9 }]);
+  assert.ok(f.calls[0]!.wav.endsWith(`${id}-a.wav`), 'read from that recording\'s kept audio');
+  const sample = (await store.read(ws, 'STK-0002'))!.samples[0]!.source;
+  assert.deepEqual({ ...sample }, { kind: 'folder', meeting: id, file: `${id}-a.wav`, version: 'v1', audio_sha256: hash(audio.a), transcript_sha256: hash(text.a), label: 'Speaker 1' });
+  // From recording b too (a later confirmation): a second sample, not a replacement.
+  await service.afterNaming(src('b'), ['Speaker 1'], [{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }]);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => s.source.file), [`${id}-a.wav`, `${id}-b.wav`]);
+
+  // A stale callback that says a's Speaker 1 is unnamed changes nothing: the name stands on disk.
+  await service.afterNaming(src('a'), ['Speaker 1'], []);
+  assert.equal((await store.read(ws, 'STK-0002'))!.samples.length, 2);
+  // Taken back from a's Speaker 1: only a's sample goes; b's "Speaker 1" is another recording and keeps its sample.
+  await name('a', { 'Speaker 1': null });
+  await service.afterNaming(src('a'), ['Speaker 1'], []);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => s.source.file), [`${id}-b.wav`]);
+
+  // Changed audio, a recording no longer kept, and a linked audio folder are refused without a store change.
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  const revision = (await store.read(ws, 'STK-0002'))!.revision;
+  await fsp.appendFile(path.join(dir, 'audio', `${id}-a.wav`), Buffer.alloc(2));
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1' }), /recording changed/);
+  const raw = JSON.parse(await fsp.readFile(path.join(dir, 'meeting.json'), 'utf-8'));
+  raw.versions[0].originals[0].from = null;
+  await fsp.writeFile(path.join(dir, 'meeting.json'), JSON.stringify(raw));
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1' }), /not kept/);
+  await fsp.rename(path.join(dir, 'audio'), path.join(dir, 'audio-real'));
+  await fsp.symlink(path.join(dir, 'audio-real'), path.join(dir, 'audio'));
+  await assert.rejects(service.remember({ source: src('b'), label: 'Speaker 1' }), /not kept|changed meanwhile/);
+  assert.equal((await store.read(ws, 'STK-0002'))!.revision, revision, 'no store change');
+});
+
+test('the same speech taken while queued and on the reviewed meeting is one sample, and goes with a correction either way', async (t) => {
+  const { ws, id, hash, audio, text, src, name } = await reviewedOriginals(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  const queued = (k: 'a' | 'b'): SampleSource => ({ kind: 'queue', meeting: id, file: `${k}.wav`, audio_sha256: hash(audio[k]), transcript_sha256: hash(text[k]), label: 'Speaker 1' });
+  const add = async (source: SampleSource) => store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true, sample: { embedding: voice(1), seconds: 0.7, source, at: new Date().toISOString() } });
+  // Remembered while a and b waited in the queue.
+  await add(queued('a'));
+  await add(queued('b'));
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  // Confirmed again on the reviewed meeting: a's queued sample is replaced, never counted twice.
+  await service.afterNaming(src('a'), ['Speaker 1'], [{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }]);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => `${s.source.kind}:${s.source.file}`), ['queue:b.wav', `folder:${id}-a.wav`]);
+  // A correction on the reviewed meeting takes back the queued sample of the same speech, and only that one.
+  await add(queued('a'));
+  await service.afterNaming(src('b'), ['Speaker 1'], []);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => `${s.source.kind}:${s.source.file}`).sort(), ['folder:' + `${id}-a.wav`, 'queue:a.wav'].sort(), 'b\'s queued sample went with b\'s correction');
+  await name('a', { 'Speaker 1': null });
+  await service.afterNaming(src('a'), ['Speaker 1'], []);
+  assert.equal(await store.read(ws, 'STK-0002'), null, 'both records of a\'s speech went, and the voice with them');
+});
+
+test('Remember reads the original transcript itself: an edit on disk before or during the extraction saves nothing', async (t) => {
+  const { ws, dir, id, src, name } = await reviewedOriginals(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await name('b', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await service.remember({ source: src('b'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  const before = JSON.stringify(await store.read(ws, 'STK-0002'));
+  const transcriptA = path.join(dir, 'v1', `${id}-a.transcript.md`);
+  const original = await fsp.readFile(transcriptA, 'utf-8');
+  // Edited before Remember: refused before anything is read.
+  await fsp.writeFile(transcriptA, original.replace('Fictional', 'Edited'));
+  const calls = f.calls.length;
+  await assert.rejects(service.remember({ source: src('a'), label: 'Speaker 1' }), /changed meanwhile/);
+  assert.equal(f.calls.length, calls);
+  await fsp.writeFile(transcriptA, original);
+  // Edited while the voice is being read: the final check under the store's lock refuses it.
+  let started!: () => void;
+  const running = new Promise<void>((r) => { started = r; });
+  let resume!: () => void;
+  const gate = new Promise<void>((r) => { resume = r; });
+  const paused = new VoiceprintService(store, { embed: async (_w: string, intervals: unknown[]) => { started(); await gate; return intervals.map(() => voice(1)); } } as unknown as TranscriptionEngine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  const remembering = paused.remember({ source: src('a'), label: 'Speaker 1' });
+  await running;
+  await fsp.rm(transcriptA);
+  resume();
+  await assert.rejects(remembering, /name changed meanwhile/);
+  assert.equal(JSON.stringify(await store.read(ws, 'STK-0002')), before, 'the print and its revision are as they were');
+});
+
+test('clearing a recording without kept audio never takes the voice its twin recording gave', async (t) => {
+  const ws = await tmp(t, 'gtd-ws-');
+  const id = 'MQ-2026-0052';
+  const dir = path.join(ws, 'meetings', id);
+  await fsp.mkdir(path.join(dir, 'v1'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
+  const { createHash } = await import('node:crypto');
+  const hash = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+  const kept = silentWav(2);
+  const text = '[00:00:00 → 00:00:05] Speaker 1\n  Fictional words.\n';
+  await fsp.writeFile(path.join(dir, 'audio', `${id}-b.wav`), kept);
+  await fsp.writeFile(path.join(dir, 'v1', `${id}-talk.transcript.md`), text);
+  const common = { transcript: `${id}-talk.transcript.md`, transcript_sha256: hash(text), names: [{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }] };
+  await fsp.writeFile(path.join(dir, 'meeting.json'), JSON.stringify({
+    schema: 1, id, update_id: 'CU-2026-0001', current: 'v1',
+    versions: [{ id: 'v1', at: '2026-11-01T10:00:00.000Z', made_from: 'review', files: [{ name: `${id}-talk.transcript.md`, sha256: hash(text) }], originals: [
+      { ...common, source: { name: 'a.wav', sha256: hash(silentWav(1)) }, from: null, voices: [] },
+      { ...common, source: { name: 'b.wav', sha256: hash(kept) }, from: { name: `${id}-b.wav`, sha256: hash(kept) }, voices: [{ label: 'Speaker 1', intervals: [[0.2, 0.9]], seconds: 0.7 }] },
+    ] }],
+    audio: [{ name: `${id}-b.wav`, sha256: hash(kept) }],
+  }));
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  const src = (k: string) => ({ kind: 'folder' as const, meeting: id, version: 'v1', recording: `${k}.wav`, transcript_sha256: hash(text) });
+  await service.remember({ source: src('b'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  // A queue sample under a's name but with other bytes is not a's speech either.
+  await store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent: null, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true,
+    sample: { embedding: voice(1), seconds: 0.7, source: { kind: 'queue', meeting: id, file: 'a.wav', audio_sha256: hash(kept), transcript_sha256: hash(text), label: 'Speaker 1' }, at: new Date().toISOString() } });
+  await nameOriginalSpeakers(ws, id, { version: 'v1', recording: 'a.wav', transcript_sha256: hash(text) }, { 'Speaker 1': null }, () => null);
+  await service.afterNaming(src('a'), ['Speaker 1'], []);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => `${s.source.kind}:${s.source.file}`), [`folder:${id}-b.wav`, 'queue:a.wav'], 'b\'s voice and its consent stay');
+});
+
+test('a naming that lands while samples are being taken back waits for that cleanup', async (t) => {
+  const { ws, src, name } = await reviewedOriginals(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  await name('a', { 'Speaker 1': null });
+  const drop = store.dropSamples.bind(store);
+  const order: string[] = [];
+  let naming: Promise<unknown> = Promise.resolve();
+  store.dropSamples = async (w, match) => {
+    // A newer naming arrives between reading the names and taking the sample back: it must wait.
+    naming = name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } }).then(() => order.push('named'));
+    await new Promise((r) => setTimeout(r, 50));
+    const n = await drop(w, match);
+    order.push('dropped');
+    return n;
+  };
+  await service.afterNaming(src('a'), ['Speaker 1'], []);
+  await naming;
+  assert.deepEqual(order, ['dropped', 'named'], 'the cleanup and the naming never interleave');
+});
+
+test('taking a name back leaves samples of an older transcript or other bytes of the same recording (kept until removed by hand)', async (t) => {
+  const { ws, queue, id, sha } = await transcribedMeeting(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  const audioSha = (await queue.loadMeeting(id)).files.find((x) => x.name === 'call.wav')!.sha256;
+  const add = async (source: SampleSource) => store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true, sample: { embedding: voice(1), seconds: 2, source, at: new Date().toISOString() } });
+  const old = 'c'.repeat(64);
+  await add({ kind: 'queue', meeting: id, file: 'call.wav', audio_sha256: audioSha, transcript_sha256: old, label: 'Speaker 1' });
+  await add({ kind: 'queue', meeting: id, file: 'call.wav', audio_sha256: 'd'.repeat(64), transcript_sha256: sha, label: 'Speaker 1' });
+  await add({ kind: 'queue', meeting: id, file: 'call.wav', audio_sha256: audioSha, transcript_sha256: sha, label: 'Speaker 1' });
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': null } });
+  // A callback for a transcript that is not the recording's any more takes nothing back.
+  await service.afterNaming({ kind: 'queue', meeting: id, file: 'call.wav', transcript_sha256: old }, ['Speaker 1'], []);
+  assert.equal((await store.read(ws, 'STK-0002'))!.samples.length, 3);
+  await service.afterNaming({ kind: 'queue', meeting: id, file: 'call.wav', transcript_sha256: sha }, ['Speaker 1'], []);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => `${s.source.transcript_sha256.slice(0, 1)}:${s.source.audio_sha256.slice(0, 1)}`), [`c:${audioSha.slice(0, 1)}`, `${sha.slice(0, 1)}:d`],
+    'only the sample of the current transcript and these very bytes went');
+});
+
+test('a Transcribe again version keeps the sample of its older transcript when a name on the current one is taken back', async (t) => {
+  const { ws, id, dir, hash, audio } = await reviewedOriginals(t);
+  const content = '[00:00:00 → 00:00:05] Speaker 1\n  Fictional again.\n';
+  await fsp.mkdir(path.join(dir, 'v2'));
+  await fsp.writeFile(path.join(dir, 'v2', `${id}-a.transcript.md`), content);
+  const raw = JSON.parse(await fsp.readFile(path.join(dir, 'meeting.json'), 'utf-8'));
+  raw.versions.push({
+    id: 'v2', at: '2026-11-02T10:00:00.000Z', made_from: 'transcription', model: 'whisper-large-v3-turbo', language: 'auto', from: { name: `${id}-a.wav`, sha256: hash(audio.a) },
+    files: [{ name: `${id}-a.transcript.md`, sha256: hash(content) }],
+    speakers: { transcript: `${id}-a.transcript.md`, transcript_sha256: hash(content), voices: [{ label: 'Speaker 1', intervals: [[0.2, 0.9]], seconds: 0.7 }] },
+  });
+  await fsp.writeFile(path.join(dir, 'meeting.json'), JSON.stringify(raw));
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  const add = async (transcript: string) => store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true,
+    sample: { embedding: voice(1), seconds: 2, source: { kind: 'folder', meeting: id, file: `${id}-a.wav`, version: 'v2', audio_sha256: hash(audio.a), transcript_sha256: transcript, label: 'Speaker 1' }, at: new Date().toISOString() } });
+  await add('c'.repeat(64));
+  await add(hash(content));
+  // v2's Speaker 1 is not named (any more): only the current transcript's sample goes.
+  await service.afterNaming({ kind: 'folder', meeting: id, version: 'v2', transcript_sha256: hash(content) }, ['Speaker 1'], []);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => s.source.transcript_sha256), ['c'.repeat(64)]);
+});
+
+test('a stale callback for a reviewed original whose transcript is not the one named takes nothing back', async (t) => {
+  const { ws, id, hash, audio, text, src, name } = await reviewedOriginals(t);
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  await store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true,
+    sample: { embedding: voice(1), seconds: 2, source: { kind: 'queue', meeting: id, file: 'a.wav', audio_sha256: hash(audio.a), transcript_sha256: hash(text.a), label: 'Speaker 1' }, at: new Date().toISOString() } });
+  await name('a', { 'Speaker 1': null });
+  await service.afterNaming({ ...src('a'), transcript_sha256: 'f'.repeat(64) }, ['Speaker 1'], []);
+  assert.equal((await store.read(ws, 'STK-0002'))!.samples.length, 1, 'unresolved: nothing deleted');
+});
+
+test('removing one sample in Settings removes only that one, also when two differ only by their audio', async (t) => {
+  const ws = await tmp(t, 'gtd-ws-');
+  const root = await tmp(t);
+  const store = new VoiceprintStore(() => root);
+  const base: SampleSource = { kind: 'queue', meeting: 'MQ-2026-0060', file: 'call.wav', audio_sha256: 'a'.repeat(64), transcript_sha256: 'b'.repeat(64), label: 'Speaker 1' };
+  for (const audioSha of ['a'.repeat(64), 'c'.repeat(64)]) {
+    await store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true,
+      sample: { embedding: voice(1), seconds: 2, source: { ...base, audio_sha256: audioSha }, at: new Date().toISOString() } });
+  }
+  const samples = (await store.read(ws, 'STK-0002'))!.samples;
+  assert.equal(samples.length, 2, 'two samples, one per recording\'s bytes');
+  const { sampleKey } = await import('../src/services/voiceprints/store');
+  assert.notEqual(sampleKey(samples[0]!.source), sampleKey(samples[1]!.source));
+  assert.deepEqual(await store.removeSample(ws, 'STK-0002', sampleKey(samples[0]!.source)), { left: true });
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((s) => s.source.audio_sha256), ['c'.repeat(64)], 'the other sample and the consent stay');
 });
 
 test('ids reach paths only rebuilt from their numbers', async () => {

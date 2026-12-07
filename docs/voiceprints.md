@@ -119,6 +119,38 @@ Synthetic voices are clean studio speech. **Calibrate on real meetings before ch
   record keeps its own names. A click is refused when the version's transcript, the suggestion or the speaker
   model changed since the page showed it.
 
+### A reviewed meeting's original transcripts
+
+Once a meeting's review is done, its text lives in its own folder (`meetings/<id>/meeting.json`). The reviewed
+version (`v1`) keeps, per recording, the speakers of its original transcript (`versions[0].originals[]`): the
+recording as it was queued (name and hash), its kept audio (or null), the transcript and its hash, the names, and the
+clean stretches (times only). They come from the queue: when a digest chooses its meetings, it pins the names and
+stretches confirmed for the very transcript it takes in its batch file (`.situation-board/routines/`), and writes them
+to a file of its update (`context-updates/<id>/.meeting-speakers.json`, never `update.md` or `materials/`) before the
+update can be reviewed; no meeting leaves the queue until that file is checked to hold them. That file holds only the
+speaker names (already in `update.md`) and the stretch times, never a voice, consent or score, and it is removed once
+the meeting's folder is written. It is inside the update's folder, so an agent working on the update could read it;
+that is accepted, since it holds nothing biometric. When the folder is written, the stretches are copied into `v1` only
+when the audio, the queued recording and the copied audio have the same hash, every stretch lies within the recording's
+length and each label is one the copied transcript really has. The length is read from the copied audio's own header
+when it is a WAV; for other formats it is the length the transcription measured, as handed over.
+
+- **Naming**: `PUT /api/meetings/:id/versions/v1/speakers` with `recording` (its name as queued) names that recording's
+  transcript under the meeting's lock, after checking the transcript's bytes and labels. A recording is chosen by its
+  name, never by a label or a hash: two recordings may both have a "Speaker 1", and even the same transcript.
+- **Remember voice** uses the folder source with the same `recording`, and needs its audio kept and its stretches.
+- **The record is separate**: these names never change the confirmed record, its hash, the transcript files or
+  search. Changing the record goes through a correction (**Suggest corrections** on the Record tab).
+- **Retraction** removes only samples of that exact recording (its kept audio, by name and hash), transcript and
+  label, decided under the same lock as naming. A sample taken from the same recording while it was queued is the same
+  speech: it is replaced, never counted twice, and goes with a correction. Since this is per transcript (also in the
+  queue and for Transcribe again versions), a sample taken from an older transcript of the same recording stays when
+  a name on the current one is changed; remove it on the stakeholder's page if it is wrong.
+- **Remember voice** also reads the original transcript itself: one edited or removed on disk is refused, also when
+  that happens while the voice is being read.
+- **Meetings reviewed earlier** have no stretches: naming starts once from the names given in the queue (as their
+  update saved them); remembering a voice needs Transcribe again while the recording is kept.
+
 ## The lifecycle, and what is checked when
 
 Remembering a voice is bound to what the user confirmed: the person comes from the name on the label, never from

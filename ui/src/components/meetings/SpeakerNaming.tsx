@@ -26,11 +26,15 @@ const CLIP_SECONDS = 8;
  * The speakers of one transcript, one row each: who it is (a picker, expected people first), what they first said and
  * a short clip to listen to, a "Sounds like" suggestion from remembered voices with Use and Not them, and Remember
  * voice, which asks for that person's consent first. Everything about a speaker stays in its own row, so with many
- * people it is always clear which suggestion or action belongs to whom. Used for a recording in the queue and for a
- * Transcribe again version of a kept meeting; `source` says which.
+ * people it is always clear which suggestion or action belongs to whom. Used for a recording in the queue, for a
+ * Transcribe again version of a kept meeting and for a reviewed meeting's original transcript; `source` says which.
  */
-export function SpeakerNaming({ source, labels, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, hint, onName, onChanged }: {
+export function SpeakerNaming({ source, labels, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, title, hint, voiceNote, onName, onChanged }: {
   source: VoiceSource;
+  /** The header, when not the usual "Speakers". */
+  title?: string;
+  /** Shown only while Recognize known voices is on: why voices cannot be remembered here. */
+  voiceNote?: React.ReactNode;
   labels: string[];
   names: SpeakerName[];
   suggestions?: SpeakerSuggestion[];
@@ -79,6 +83,8 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
       refetchVoices();
     } catch (err) {
       setError((err as Error).message);
+      // A refused click was often made on a stale page: show what stands now.
+      onChanged();
     } finally {
       setBusy(false);
     }
@@ -87,9 +93,9 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
   const acceptAll = () => run(async () => { for (const row of pending) await use(row); });
 
   return (
-    <section aria-label={t('updateDetail.speakers2')} className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
+    <section aria-label={title ?? t('updateDetail.speakers2')} className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
-        <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>{t('updateDetail.speakers2')}</span>
+        <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>{title ?? t('updateDetail.speakers2')}</span>
         <span role="status" style={{ flex: '1 1 200px', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{speakersSummary(rows)}</span>
         {editable && expanded && pending.length > 1 && (
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void acceptAll()}>{rich(t, 'speakerNaming.useAllSuggestions', { length: pending.length })}</Button>
@@ -97,6 +103,7 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
         <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>{expanded ? t('speakerNaming.hideSpeakers') : editable ? t('speakerNaming.editSpeakers') : t('speakerNaming.showSpeakers')}</Button>
       </div>
       {hint && expanded && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{hint}</p>}
+      {voiceNote && expanded && editable && voices?.enabled && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{voiceNote}</p>}
       {error && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{error}</Notice>}
       {expanded && (
         <ul className="gtd-list" aria-label={t('speakerNaming.speakersOfThisTranscript')} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}>

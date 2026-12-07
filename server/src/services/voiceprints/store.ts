@@ -156,14 +156,14 @@ export function printVoice(print: Voiceprint): { centroid: number[] | null; seco
   return { centroid: centroid(print.samples.map((s) => s.embedding)), seconds: Math.round(print.samples.reduce((n, s) => n + s.seconds, 0) * 10) / 10 };
 }
 
-/** A sample's id in the API: a short hash of where it came from (unique within a print, since a source has one sample). */
+/** A sample's id in the API: a short hash of where it came from, audio bytes included (unique within a print, since a source has one sample). */
 export function sampleKey(s: SampleSource): string {
-  return createHash('sha256').update(JSON.stringify([s.kind, s.meeting, s.file, s.version ?? '', s.transcript_sha256, s.label])).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify([s.kind, s.meeting, s.file, s.version ?? '', s.audio_sha256, s.transcript_sha256, s.label])).digest('hex').slice(0, 16);
 }
 export const SAMPLE_KEY = /^[0-9a-f]{16}$/;
 
 const sameSource = (a: SampleSource, b: SampleSource) =>
-  a.kind === b.kind && a.meeting === b.meeting && a.file === b.file && a.version === b.version && a.transcript_sha256 === b.transcript_sha256 && a.label === b.label;
+  a.kind === b.kind && a.meeting === b.meeting && a.file === b.file && a.version === b.version && a.audio_sha256 === b.audio_sha256 && a.transcript_sha256 === b.transcript_sha256 && a.label === b.label;
 
 /** Another workspace folder's prints, whose folder is gone: probably a moved workspace, to relink or forget. */
 export interface MovedBinding { key: string; workspace: string; prints: { ref: string; name: string }[] }
@@ -230,6 +230,8 @@ export class VoiceprintStore {
   async addSample(workspace: string, input: {
     ref: string; name: string; model: { id: string; sha256: string }; sample: VoiceSample; consent: Consent | null;
     expect: Snapshot; stillConfirmed: () => Promise<boolean>;
+    /** Other records of the very same speech (the same speaker taken while the meeting was queued): replaced too, never counted twice. */
+    aliases?: SampleSource[];
   }): Promise<Voiceprint> {
     checkRef(input.ref);
     return this.locked(workspace, async (dir, binding) => {
@@ -244,7 +246,8 @@ export class VoiceprintStore {
       const consent = current?.consent ?? input.consent;
       if (!consent) throw httpError(400, 'Remembering a voice for the first time needs that person\'s consent');
       const sameModel = current?.model.sha256 === input.model.sha256;
-      const kept = (sameModel ? current!.samples : []).filter((s) => !sameSource(s.source, input.sample.source));
+      const same = [input.sample.source, ...(input.aliases ?? [])];
+      const kept = (sameModel ? current!.samples : []).filter((s) => !same.some((x) => sameSource(s.source, x)));
       const next: Voiceprint = {
         schema: 1, ref: input.ref, name: input.name, model: input.model, consent,
         samples: [...kept, input.sample].slice(-MAX_PRINT_SAMPLES),
