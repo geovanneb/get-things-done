@@ -100,10 +100,27 @@ export function savedChoice(id: AssistantId, config: UserConfig = readUserConfig
   return { ...(folder ? { folder } : {}), added, names: strings(raw['names']), methods: strings(raw['methods']) };
 }
 
-/** The config with one assistant's choice changed; other assistants and other settings are kept. */
+/**
+ * The config with one assistant's choice changed; other assistants, other settings and fields of this assistant's
+ * record that this version does not know are kept. A `folder` the change leaves out is removed (the default).
+ */
 export function withChoice(config: UserConfig, id: AssistantId, change: (c: SavedChoice) => SavedChoice): UserConfig {
   const all = isRecord(config[KEY]) ? config[KEY] : {};
-  return { ...config, [KEY]: { ...all, [id]: change(savedChoice(id, config)) } };
+  const raw = isRecord(all[id]) ? all[id] : {};
+  const changed = change(savedChoice(id, config));
+  const next: Record<string, unknown> = { ...raw, ...changed };
+  if (changed.folder === undefined) delete next['folder'];
+  return { ...config, [KEY]: { ...all, [id]: next } };
+}
+
+/** The config with one setup's name set (or removed when `name` is null), and nothing else in the record changed. */
+export function withName(config: UserConfig, id: AssistantId, key: string, name: string | null): UserConfig {
+  const all = isRecord(config[KEY]) ? config[KEY] : {};
+  const raw = isRecord(all[id]) ? all[id] : {};
+  const names: Record<string, unknown> = isRecord(raw['names']) ? { ...raw['names'] } : {};
+  if (name) names[key] = name;
+  else delete names[key];
+  return { ...config, [KEY]: { ...all, [id]: { ...raw, names } } };
 }
 
 /**
