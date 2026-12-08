@@ -35,8 +35,8 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { readableTranscript, speakerLabelsOf, transcriptOnItsWay } from '@/utils/transcriptReading';
-import { originalFor, originalRememberable, originalsFor, originalVoiceNote } from '@/utils/voiceprints';
-import type { MeetingDetail, MeetingDigest, MeetingRecord, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
+import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
+import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
 export interface MeetingsOutlet {
@@ -428,7 +428,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
         <>
           <SourcePicker sources={readable.map((s) => ({ key: s.file, label: s.kind === 'recording' ? t('meetingDetail.transcript', { name: s.name }) : s.name }))} value={shown.file} onChange={setPicked} />
           {versionSpeakers && (
-            <VersionSpeakersPanel meetingId={h.id} version={current!.id} speakers={versionSpeakers} editable={!h.deleted} onChanged={changed}
+            <VersionSpeakersPanel meetingId={h.id} version={current!.id} speakers={versionSpeakers} editable={!h.deleted} onChanged={changed} participants={recordParticipants(record)}
               transcriptUrl={`/api/meetings/${encodeURIComponent(h.id)}/text/${encodeURIComponent(shown.file)}`}
               {...(shown.playable ? { audioUrl: audioUrl(h.id, shown.file) } : {})} />
           )}
@@ -440,7 +440,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
           {original && (
             // Keyed by its source: nothing typed, heard or quoted for one recording carries over to another.
             <OriginalSpeakersPanel key={`${h.id}:v1:${original.recording}:${original.transcript_sha256}`} meetingId={h.id} original={original}
-              editable={!h.deleted} onChanged={changed}
+              editable={!h.deleted} onChanged={changed} participants={recordParticipants(record)}
               transcriptUrl={`/api/meetings/${encodeURIComponent(h.id)}/text/${encodeURIComponent(shown.file)}`}
               {...(shown.playable ? { audioUrl: audioUrl(h.id, shown.file) } : {})}
               {...(record ? { record: { confirmed: record.confirmation === 'confirmed', open: () => setTab('record') } } : {})} />
@@ -627,8 +627,10 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
  * The speakers of a Transcribe again version: named here for this version's transcript (the meeting's record keeps the
  * names it was reviewed with), with suggestions from remembered voices.
  */
-function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChanged, transcriptUrl, audioUrl: clipUrl }: {
+function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChanged, transcriptUrl, audioUrl: clipUrl, participants }: {
   meetingId: string; version: string; speakers: VersionSpeakers; editable: boolean; onChanged: () => void; transcriptUrl: string; audioUrl?: string;
+  /** Who the meeting expected (its confirmed record's attendees): offered first, and the hint for the one left. */
+  participants: MeetingParticipant[];
 }) {
   const { t } = useLanguage();
   if (!speakers.labels.length) return null;
@@ -642,7 +644,7 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
         hint={t('meetingDetail.speakersOfNumberedAnewBy', { version })}
         labels={speakers.labels.map((l) => l.label)} names={speakers.names} suggestions={speakers.suggestions}
         rememberable={speakers.audio_kept ? speakers.labels.filter((l) => l.can_remember).map((l) => l.label) : []}
-        modelSha={speakers.model_sha256} editable={editable} onName={name} onChanged={onChanged} />
+        modelSha={speakers.model_sha256} participants={participants} editable={editable} onName={name} onChanged={onChanged} />
     </div>
   );
 }
@@ -651,8 +653,10 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
  * The speakers of a recording's original transcript in a reviewed meeting: named here for reading this transcript (and
  * to remember voices), never in the confirmed record, which keeps the names it was confirmed with.
  */
-function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, transcriptUrl, audioUrl: clipUrl, record }: {
+function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, transcriptUrl, audioUrl: clipUrl, record, participants }: {
   meetingId: string; original: OriginalSpeakers; editable: boolean; onChanged: () => void;
+  /** Who the meeting expected (its confirmed record's attendees): offered first, and the hint for the one left. */
+  participants: MeetingParticipant[];
   transcriptUrl: string; audioUrl?: string;
   /** The meeting's record, to open: "confirmed" only when it is. */
   record?: { confirmed: boolean; open: () => void };
@@ -673,7 +677,7 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
         </>}
         {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
         labels={original.labels.map((l) => l.label)} names={original.names}
-        rememberable={originalRememberable(original)}
+        rememberable={originalRememberable(original)} participants={participants}
         editable={editable} onName={name} onChanged={onChanged} />
     </div>
   );

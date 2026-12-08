@@ -1344,6 +1344,8 @@ export const en = {
   "speakerNaming.use": "Use",
   "speakerNaming.isNot": "{label} is not {name}",
   "speakerNaming.notThem": "Not them",
+  "speakerNaming.onlyExpectedPersonLeft": "The only expected person not named yet: {strong}",
+  "speakerNaming.useName": "Use name",
   "speakerNaming.nameOf": "Name of {label}",
   "speakerNaming.aNameNotAStakeholder": "A name, not a stakeholder",
   "speakerNaming.saveName": "Save name",

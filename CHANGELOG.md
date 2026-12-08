@@ -19,6 +19,11 @@ minor versions may include breaking changes.
   release can be named too, starting from the names given in the queue; remembering a voice there still needs
   **Transcribe again** (no timings were kept). Taking a name back now removes only the voice sample of that very
   recording, also one taken while the meeting was queued.
+- **"The only expected person not named yet"** (#517). When one speaker is left unnamed, no remembered voice matches
+  them, and exactly one of the people the meeting expected is not given to a speaker yet, the speaker's row offers that
+  person with **Use name** and **Not them**. It comes from the meeting's own people (the queue's expected participants,
+  or the attendees of a reviewed meeting's confirmed record), never from a voice, and names nobody by itself. A reviewed
+  meeting's speaker lists now also offer its record's attendees first.
 
 ### Fixed
 

@@ -1343,6 +1343,8 @@ export default {
   "speakerNaming.use": "使用",
   "speakerNaming.isNot": "{label} は {name} ではありません",
   "speakerNaming.notThem": "この人ではない",
+  "speakerNaming.onlyExpectedPersonLeft": "まだ名前が付いていない参加予定者は1人だけです：{strong}",
+  "speakerNaming.useName": "この名前を使う",
   "speakerNaming.nameOf": "{label} の名前",
   "speakerNaming.aNameNotAStakeholder": "関係者以外の名前",
   "speakerNaming.saveName": "名前を保存",
