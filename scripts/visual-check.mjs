@@ -380,6 +380,15 @@ try {
     await page.goto(base + '/settings');
     await settle(page);
     const panel = page.locator('#instruction-updates');
+    {
+      const choose = panel.locator('summary', { hasText: 'How do I choose?' });
+      const before = await panel.getByText('Your file stays as it is until you choose', { exact: false }).isVisible()
+        && await choose.isVisible() && !(await choose.evaluate(e => e.parentElement.open));
+      await choose.focus();
+      await page.keyboard.press('Enter');
+      check(`instructions: the short intro in view, "How do I choose?" opens the rest from the keyboard @${width} ${theme}`,
+        before && await panel.getByText('saved beside it as a .new file', { exact: false }).isVisible());
+    }
     const firstRequest = page.waitForRequest('**/api/app/instruction-updates/compare?path=AGENTS.md');
     await panel.getByRole('button', { name: 'Compare', exact: true }).first().focus();
     await page.keyboard.press('Enter');
@@ -551,6 +560,81 @@ try {
       await context.close();
     }
     check('transcription: Keep recordings is back as it was', (await (await fetch(`${base}/api/transcription`)).json()).settings.keep_recordings === keptBefore);
+  }
+
+  // Assistant accounts and Updates, on fictional data: one plain line each in view, and each named question opens its
+  // explanation from the keyboard. A sign-in method shown only while the details are open is not kept once they close.
+  {
+    const opensByKeyboard = async (page, scope, summaryText, revealed) => {
+      const summary = scope.locator('summary', { hasText: summaryText }).first();
+      if (!(await summary.isVisible()) || await summary.evaluate(e => e.parentElement.open)) return false;
+      await summary.focus();
+      await page.keyboard.press('Enter');
+      const opened = await summary.evaluate(e => e.parentElement.open);
+      return opened && await scope.getByText(revealed, { exact: false }).first().isVisible();
+    };
+    const account = { folder: null, path_label: '~/.fictional-assistant', name: null, kind: 'default', chosen: true, problem: null, signed_in: false,
+      plan_ok: null, account: null, last_account: null, last_method: null, terminal_command: 'fictional-assistant login' };
+    const accounts = { assistants: [{ id: 'claude-code', label: 'Claude Code', installed: true, choosable: true, methods: ['claudeai', 'console'], sso: null,
+      can_sign_out: true, chosen: null, accounts: [account] }], sign_in: null };
+    const update = (extra) => ({ current: '1.0.0', latest: '9.9.9', newer: true, kind: 'npm', channel: 'latest', how: 'command',
+      commands: ['npm install -g fictional-app@9.9.9'], release_url: 'https://example.test/releases', notes_url: null, auto_check: true, dismissed: null,
+      checked_at: null, checking: false, error: null, busy: null, can_install: false, install_blocked: 'a fictional reason', installing: false,
+      installed: null, install_error: null, updated: null, ...extra });
+
+    const { context, page } = await open(1280);
+    let started = null;
+    await page.route('**/api/assistant-accounts', route => route.fulfill({ json: accounts }));
+    await page.route('**/api/assistant-accounts/claude-code/sign-in', route => {
+      started = route.request().postDataJSON();
+      return route.fulfill({ json: { sign_in: { assistant: 'claude-code', folder: null, method: started.method, status: 'failed', url: null, message: 'Fictional.', started_at: new Date().toISOString(), ended_at: new Date().toISOString() } } });
+    });
+    await page.route('**/api/app/update', route => route.fulfill({ json: update({}) }));
+    await page.goto(base + '/settings#assistant-accounts');
+    await settle(page);
+    const card = page.locator('#assistant-accounts');
+    // The account list itself: the assistant-problem notice above it has a Sign in button of its own.
+    const list = card.getByRole('region', { name: 'Which account does Claude Code use?' });
+    await list.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    check('accounts: one plain line in view; "When does a change apply?" opens the rest from the keyboard',
+      await card.getByText("Which account each assistant uses for the dashboard's chat and analyses.").isVisible()
+      && await opensByKeyboard(page, card, 'When does a change apply?', 'anything running now finishes with its account'));
+    await list.getByRole('button', { name: 'Sign in', exact: true }).click();
+    check('accounts: "Folders and terminal sign-in" opens the folders and the terminal command from the keyboard',
+      await opensByKeyboard(page, card, 'Folders and terminal sign-in', 'fictional-assistant login'));
+    const consoleMethod = list.getByRole('radio', { name: /Anthropic Console/ });
+    await consoleMethod.check();
+    await card.locator('summary', { hasText: 'Folders and terminal sign-in' }).click();
+    // The toggle event comes after the click: wait for the page to drop the method.
+    await consoleMethod.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+    check('accounts: closing the details drops the per-use method they offered', await consoleMethod.count() === 0);
+    await list.getByRole('button', { name: 'Open browser and sign in' }).click();
+    await page.waitForTimeout(300);
+    check('accounts: the sign-in that starts is the one in view', started?.method === 'claudeai', JSON.stringify(started));
+
+    const updates = page.locator('#updates');
+    check('updates: a copy updated by hand says so in view; "How do I update by hand?" opens the commands from the keyboard',
+      await updates.getByText('This copy is updated by hand, with a few commands in a terminal.').isVisible()
+      && !(await updates.getByLabel('Commands to update').isVisible())
+      && await opensByKeyboard(page, updates, 'How do I update by hand?', 'npm install -g fictional-app@9.9.9'));
+    check('updates: what the check sends is said in one line; "What does the check ask, and where?" opens the rest',
+      await updates.getByText('The check does not upload your workspace files.').isVisible()
+      && await opensByKeyboard(page, updates, 'What does the check ask, and where?', 'the npm registry for the newest version number'));
+    await context.close();
+  }
+  {
+    // After a failed update, the commands are the way forward: their question starts open.
+    const { context, page } = await open(1280);
+    await page.route('**/api/app/update', route => route.fulfill({ json: {
+      current: '1.0.0', latest: '9.9.9', newer: true, kind: 'npm', channel: 'latest', how: 'command', commands: ['npm install -g fictional-app@9.9.9'],
+      release_url: 'https://example.test/releases', notes_url: null, auto_check: true, dismissed: null, checked_at: null, checking: false, error: null,
+      busy: null, can_install: false, install_blocked: 'a fictional reason', installing: false, installed: null, install_error: 'A fictional failure.', updated: null } }));
+    await page.goto(base + '/settings#updates');
+    await settle(page);
+    const updates = page.locator('#updates');
+    await updates.getByText('A fictional failure.', { exact: false }).first().waitFor();
+    check('updates: after a failed update, the commands to run are open', await updates.getByLabel('Commands to update').isVisible());
+    await context.close();
   }
 
   // Clearing a stakeholder's email and notes in the edit form removes them, rather than keeping the old values;
