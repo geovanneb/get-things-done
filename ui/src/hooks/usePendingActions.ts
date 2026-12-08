@@ -96,7 +96,7 @@ export function usePendingActions(): PendingAction[] {
     { navPath: '/context', to: '/context/updates', count: waitingTotal(waiting), tone: 'attention', label: waitingLabel(waiting) },
     meetingAction,
     { navPath: '/routines', to: '/routines', count: routineProblems, tone: 'problem', label: t('usePendingActions.attention', { plural: plural(routineProblems, t('usePendingActions.routineNeeds'), t('usePendingActions.routinesNeed')) }) },
-    { navPath: '/settings', to: '/settings', count: validationCount.errors, tone: 'problem', label: t('usePendingActions.toFix', { plural: plural(validationCount.errors, t('usePendingActions.workspaceValidationError'), t('usePendingActions.workspaceValidationErrors')) }) },
+    { navPath: '/settings', to: '/settings#workspace-checks', link: '/settings#workspace-checks', count: validationCount.errors, tone: 'problem', label: t('usePendingActions.toFix', { plural: plural(validationCount.errors, t('usePendingActions.workspaceValidationError'), t('usePendingActions.workspaceValidationErrors')) }) },
   ];
   return all.filter((a) => a.count > 0);
 }

@@ -478,6 +478,49 @@ try {
     await context.close();
   }
 
+  // Settings keeps everyday settings in view and Advanced closed; a link to the workspace checks opens it and scrolls
+  // there, also after the person closed it; a named question opens its explanation from the keyboard, focus staying on it.
+  {
+    const validation = await (await fetch(`${base}/api/workspace/validate`)).json();
+    check('settings: the demo workspace has no validation errors, so Advanced has no reason to open by itself',
+      Array.isArray(validation) && !validation.some(r => r.level === 'error'));
+  }
+  for (const width of [390, 1280]) {
+    const { context, page } = await open(width);
+    await page.goto(base + '/settings');
+    await settle(page);
+    const advanced = page.locator('#advanced');
+    const checksInView = () => page.locator('#workspace-checks').evaluate(e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; });
+    // An in-app link, as the sidebar's "validation errors to fix" makes: a new history entry with its own key.
+    const followLink = async (n) => {
+      await page.evaluate((key) => {
+        history.pushState({ usr: null, key, idx: history.length }, '', '/settings#workspace-checks');
+        dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      }, `visual-check-${n}`);
+      await page.waitForTimeout(300);
+    };
+    check(`settings: Advanced starts closed, everyday settings in view @${width}`,
+      !(await advanced.evaluate(d => d.open)) && !(await page.getByRole('button', { name: 'Validate workspace', exact: true }).isVisible())
+      && await page.getByRole('heading', { name: 'Notifications', exact: true }).isVisible());
+    const question = page.locator('summary', { hasText: 'Where are these saved?' });
+    await question.focus();
+    await page.keyboard.press('Enter');
+    check(`settings: a named question opens from the keyboard and keeps focus @${width}`,
+      await question.evaluate(s => s.parentElement.open && s === document.activeElement) && await page.getByText('stored in this browser').isVisible());
+    await followLink(1);
+    check(`settings: a link to the workspace checks opens Advanced and scrolls there @${width}`,
+      await advanced.evaluate(d => d.open) && await checksInView() && await page.getByRole('button', { name: 'Validate workspace', exact: true }).isVisible());
+    await page.locator('#advanced > summary').click();
+    check(`settings: closing Advanced sticks @${width}`, !(await advanced.evaluate(d => d.open)));
+    await followLink(2);
+    check(`settings: following the link again reopens Advanced and scrolls there @${width}`, await advanced.evaluate(d => d.open) && await checksInView());
+    await page.goto(base + '/settings#workspace-checks');
+    await settle(page);
+    check(`settings: opening Settings at the workspace checks opens Advanced and scrolls there @${width}`, await advanced.evaluate(d => d.open) && await checksInView());
+    check(`settings: no sideways scroll with Advanced open @${width}`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await context.close();
+  }
+
   // Clearing a stakeholder's email and notes in the edit form removes them, rather than keeping the old values;
   // fields left as loaded are not sent.
   {
@@ -784,7 +827,9 @@ try {
       const language = page.getByLabel('言語', { exact: true });
       await language.waitFor({ state: 'visible' });
       check(`language: Japanese automatic ${width} ${theme}`, await language.inputValue() === 'auto' && await page.locator('h1').textContent() === '設定');
-      check(`language: Settings and the shell are translated ${width} ${theme}`, await page.getByRole('heading', { name: '通知', exact: true }).isVisible() && await page.getByRole('button', { name: 'ワークスペースを検証', exact: true }).isVisible());
+      // Workspace checks are under Advanced settings, closed until opened (validation errors open it by themselves).
+      if (!(await page.locator('#advanced').evaluate(d => d.open))) await page.locator('#advanced > summary').click();
+      check(`language: Settings and the shell are translated ${width} ${theme}`, await page.getByRole('heading', { name: '通知', exact: true }).isVisible() && await page.getByText('詳細設定', { exact: true }).isVisible() && await page.getByRole('button', { name: 'ワークスペースを検証', exact: true }).isVisible());
       check(`language: no overflow ${width} ${theme}`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await language.scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(outDir, `language-ja-${width}-${theme}.png`) });

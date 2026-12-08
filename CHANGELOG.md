@@ -47,6 +47,15 @@ minor versions may include breaking changes.
   says who last used it. Which setup runs use, and the hands-off confirmation, work
   exactly as before.
 
+### Changed
+
+- **Settings is easier to read.** Everyday settings come first (appearance and language, workspace, assistant
+  accounts, notifications, transcription, devices, cleanup, updates); the workspace folder and its checks, Git,
+  Experimental and About are under **Advanced settings**, closed until you open it. A link to fix a validation error
+  opens it by itself. Notifications, Cleanup and the Agent Floor now show one short line, with the full
+  explanation under a named question such as **What does System cleanup do?**. Nothing was removed: every explanation is still
+  there, one click away.
+
 ## [1.0.1] - 2026-12-02
 
 **Safer builds of the desktop app.** A maintenance release with no new features and no changes to how the app
