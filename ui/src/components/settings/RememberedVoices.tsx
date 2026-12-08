@@ -5,6 +5,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import Badge from '@/components/common/Badge';
 import Button from '@/components/common/Button';
+import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { useConfirm } from '@/components/common/ConfirmDialog';
@@ -59,9 +60,12 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
         <Toggle id="recognize-voices" label={t('rememberedVoices.recognizeKnownVoices')} checked={on} disabled={saving || (Boolean(blocked) && !on)} onChange={onToggle} />
         <span id="remembered-voices" style={{ fontWeight: 600 }}>{t('rememberedVoices.recognizeKnownVoices')}</span>
       </div>
-      <p style={hintStyle}>
-        {t('rememberedVoices.suggestsASpeakerSName')}
-      </p>
+      {/* Consent, where voices stay and checking each suggestion are what someone needs before turning it on. */}
+      <p style={hintStyle}>{t('rememberedVoices.short')}</p>
+      <MoreInfo summary={t('rememberedVoices.more')}>
+        <p>{t('rememberedVoices.suggestsASpeakerSName')}</p>
+        <p>{rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}</p>
+      </MoreInfo>
       {blocked && <p role="note" style={hintStyle}>{blocked}</p>}
       {notice && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{notice}</Notice>}
       {data.moved.map((m) => (
@@ -100,9 +104,6 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
           </ul>
         )}
       {data.prints.length > 1 && <div><Button size="sm" variant="danger" disabled={busy} onClick={() => void forgetAll()}>{t('rememberedVoices.forgetAllVoices')}</Button></div>}
-      <p style={hintStyle}>
-        {rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}
-      </p>
     </section>
   );
 }

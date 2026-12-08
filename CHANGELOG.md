@@ -55,6 +55,11 @@ minor versions may include breaking changes.
   opens it by itself. Notifications, Cleanup and the Agent Floor now show one short line, with the full
   explanation under a named question such as **What does System cleanup do?**. Nothing was removed: every explanation is still
   there, one click away.
+- **Transcription settings are shorter.** Each model shows its name, one line and its buttons; its pluses and minuses
+  are under **What is it good and bad at?**. Language, live transcript, speaker detection, remembered voices and
+  recordings each keep one plain line, with the full explanation under a named question. What matters before choosing
+  stays in view: transcription runs offline and sends nothing, voices are remembered only with consent and never
+  shared, and **Keep recordings** says what happens to a recording with the current choice.
 
 ## [1.0.1] - 2026-12-02
 
