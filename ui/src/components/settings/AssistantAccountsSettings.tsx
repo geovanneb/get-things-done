@@ -8,7 +8,7 @@ import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
 import { accountActions, accountLine, defaultMethod, groupAccounts, groupSubline, nameProblem, offeredMethods, setupKey, setupNames, showChoice, signInResult, type AccountGroup } from '@/utils/assistantAccounts';
-import type { AssistantAccount, AssistantAccounts, AssistantAccountsView, AssistantSignIn, AssistantSignInMethod } from '@/types';
+import type { AssistantAccount, AssistantAccounts, AssistantAccountsView, AssistantId, AssistantSignIn, AssistantSignInMethod } from '@/types';
 
 const small: React.CSSProperties = { margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', maxWidth: 640 };
 const note: React.CSSProperties = { margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', maxWidth: 640 };
@@ -23,8 +23,16 @@ interface Pending { folder: string | null; method: AssistantSignInMethod | null 
  * Settings → Assistant accounts (#505): which account Claude Code, Codex and GitHub Copilot use when the dashboard
  * starts them, and signing in or out with each tool's own sign-in. Plain words first: accounts are named by who is
  * signed in; folders, commands and the tool's own messages stay under Details.
+ *
+ * A problem's Sign in button (#522) shows `only` one assistant, with the sign-in of the account in use ready to start
+ * (`prepareSignIn`): the same sign-in as here, one click from the problem.
  */
-export default function AssistantAccountsSettings() {
+export default function AssistantAccountsSettings({ only, prepareSignIn = false, onSignedIn }: {
+  only?: AssistantId;
+  prepareSignIn?: boolean;
+  /** A sign-in started here: the browser opens, so the page checks again when the user is back. */
+  onSignedIn?: () => void;
+} = {}) {
   const { t } = useLanguage();
   const [data, setData] = React.useState<AssistantAccounts | null | undefined>(undefined);
   const [signIn, setSignIn] = React.useState<AssistantSignIn | null>(null);
@@ -72,6 +80,7 @@ export default function AssistantAccountsSettings() {
     const r = await apiPost<{ sign_in: AssistantSignIn }>(`/api/assistant-accounts/${id}/sign-in`, { folder, method });
     setSignIn(r.sign_in);
     setResultFor(r.sign_in.started_at);
+    onSignedIn?.();
   });
   const cancel = () => act('cancel', async () => {
     await apiDelete('/api/assistant-accounts/sign-in');
@@ -82,21 +91,22 @@ export default function AssistantAccountsSettings() {
 
   if (data === undefined) return <p style={note}>{t('loading')}</p>;
   if (data === null) return <Notice tone="warning" action={<Button size="sm" onClick={() => void load()}>{t('retry')}</Button>}>{t('assistantAccounts.loadError')}</Notice>;
-  const installed = data.assistants.filter((a) => a.installed);
+  const installed = data.assistants.filter((a) => a.installed && (!only || a.id === only));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-      <p style={small}>{t('assistantAccounts.intro')}</p>
+      {!only && <p style={small}>{t('assistantAccounts.intro')}</p>}
       {error && <Notice tone="critical">{error}</Notice>}
       {installed.length === 0 && <Notice tone="info">{t('assistantAccounts.noneInstalled')}</Notice>}
       {installed.map((view) => (
         <AssistantSection key={view.id} view={view} signIn={signIn?.assistant === view.id ? signIn : null} otherSignInGoing={going && signIn?.assistant !== view.id}
-          showResult={signIn?.assistant === view.id && signIn.started_at === resultFor} busy={busy} act={act} start={start} cancel={cancel} />
+          showResult={signIn?.assistant === view.id && signIn.started_at === resultFor} busy={busy} act={act} start={start} cancel={cancel}
+          prepareSignIn={prepareSignIn && view.id === only} />
       ))}
     </div>
   );
 }
 
-function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, act, start, cancel }: {
+function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, act, start, cancel, prepareSignIn = false }: {
   view: AssistantAccountsView;
   signIn: AssistantSignIn | null;
   otherSignInGoing: boolean;
@@ -105,6 +115,8 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
   act: Act;
   start: (id: string, folder: string | null, method: AssistantSignInMethod | null) => Promise<void>;
   cancel: () => Promise<void>;
+  /** Shows the sign-in of the account in use ready to start, once, when it can be signed in now. */
+  prepareSignIn?: boolean;
 }) {
   const { t } = useLanguage();
   const confirm = useConfirm();
@@ -125,6 +137,13 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
   const groups = groupAccounts(view);
 
   const prepare = (a: AssistantAccount) => { setAdding(null); setRenaming(null); setPending({ folder: a.folder, method: defaultMethod(view, a) }); };
+  const prepared = React.useRef(false);
+  React.useEffect(() => {
+    if (!prepareSignIn || prepared.current) return;
+    prepared.current = true;
+    const inUse = view.accounts.find((a) => a.chosen) ?? null;
+    if (inUse && accountActions(view, inUse, going).signIn) setPending({ folder: inUse.folder, method: defaultMethod(view, inUse) });
+  }, [prepareSignIn, view, going]);
   const signOut = async (a: AssistantAccount) => {
     if (!(await confirm({ title: t('assistantAccounts.confirmSignOutTitle', { setup: nameOf(a) }), message: t('assistantAccounts.confirmSignOutBody', { assistant: label }), confirmLabel: t('assistantAccounts.signOut'), tone: 'danger' }))) return;
     await act(`out:${view.id}`, () => apiPost<AssistantAccounts>(`/api/assistant-accounts/${view.id}/sign-out`, { folder: a.folder, confirm: true }));

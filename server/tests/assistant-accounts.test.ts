@@ -319,6 +319,7 @@ test('folders that are not plain folders in reach are refused, and a chosen acco
   const chat = await new CodexChatAdapter(() => codex).status(ws);
   assert.equal(chat.ready, false);
   assert.match(chat.problems[0].message, /can no longer be found/);
+  assert.equal(chat.problems[0].code, 'account_folder', 'the chat names it too, so its fix is the account settings (#522)');
   const listed = of(await service.list(), 'claude-code');
   assert.ok(listed.accounts.find((a) => a.folder === work)?.problem, 'the chosen account is still listed, with its problem');
   await assert.rejects(service.removeFolder('claude-code', work), /Choose another one first/);

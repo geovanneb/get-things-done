@@ -55,6 +55,7 @@ const paused = autoPrepareView(settings(true, true, false), ready);
 check('paused: shown with where to resume', codes(paused) === 'paused' && /paused/.test(paused.issues[0]!.text) && /Resume/.test(paused.issues[0]!.fix));
 
 check('the runner\'s own message is the fix', runnerIssue(problem('not_subscription', 'Use a Claude plan.'))?.fix === 'Use a Claude plan.');
+check('the runner problem keeps its code, for its fix buttons (#522)', runnerIssue(problem('not_trusted'))?.problem === 'not_trusted' && runnerIssue(null)?.problem === undefined);
 check('runner still being checked: nothing said yet; could not check: said so', runnerIssue(undefined) === null && runnerIssue(null)?.code === 'runner_unknown');
 check('paused, mixed and no runner together: all three, in that order',
   codes(autoPrepareView(settings(false, true, false), problem('not_trusted'))) === 'only_analysis,paused,runner_not_ready');

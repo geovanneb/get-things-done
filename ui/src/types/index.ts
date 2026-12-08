@@ -616,6 +616,10 @@ export interface RunnerStatus {
   account?: { email: string | null; organization: string | null; plan: string | null } | null;
   /** A fingerprint of the account and folder this check found: compared with a hands-off confirmation (#505). */
   account_fingerprint?: string;
+  /** The workspace the check was made for: its fixes are bound to it (#522). */
+  workspace?: string;
+  /** Not installed: the tool maker's install page (#522). */
+  install_url?: string;
 }
 
 /** One sign-in an assistant can use (GET /api/assistant-accounts, #505). */

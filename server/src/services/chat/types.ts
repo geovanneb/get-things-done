@@ -12,6 +12,8 @@ export const CHAT_PROVIDERS: ChatProviderId[] = ['claude-code', 'codex', 'copilo
 
 export type ChatProblemCode =
   | 'not_installed' | 'not_signed_in' | 'not_subscription' | 'check_failed' | 'not_trusted' | 'workspace_auth' | 'billing_env'
+  /** The account chosen in Settings → Assistant accounts can no longer be used: choose one again there (#522). */
+  | 'account_folder'
   /** The tool cannot be limited to reading files here (a hook it would run, or a version without the needed option). */
   | 'not_read_only';
 
