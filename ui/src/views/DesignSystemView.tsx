@@ -11,6 +11,7 @@ import Badge from '@/components/common/Badge';
 import EmptyState from '@/components/common/EmptyState';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import Toggle from '@/components/common/Toggle';
+import MoreInfo from '@/components/common/MoreInfo';
 import Avatar from '@/components/common/Avatar';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { useNotify } from '@/hooks/useNotify';
@@ -140,6 +141,15 @@ export default function DesignSystemView() {
             <FieldRow label="Toggle"><Toggle label="Example toggle" checked={toggle} onChange={setToggle} /></FieldRow>
           </div>
         </Card>
+        <Card headingLevel={3} title="More info" description="MoreInfo: one visible line, the rest behind a named question. The question says what the text answers, never just “More”.">
+          <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>Only phones you pair can send meetings to this computer.</p>
+          <MoreInfo summary="How does it work?">
+            <p>While on, this computer listens on your local network. Meetings arrive encrypted, in the meeting queue.</p>
+          </MoreInfo>
+        </Card>
+        <MoreInfo variant="section" summary="Advanced settings" description='variant="section": a group of cards a page keeps closed'>
+          <Card headingLevel={3} title="A card inside"><span>Opens with the group; links can open it from code with <code>openSignal</code>.</span></Card>
+        </MoreInfo>
       </Section>
 
       <Section id="ds-nav" title="Tabs, segmented controls, badges">

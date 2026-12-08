@@ -14,6 +14,7 @@ import Modal, { FormActions } from '@/components/common/Modal';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import Badge from '@/components/common/Badge';
 import Toggle from '@/components/common/Toggle';
+import MoreInfo from '@/components/common/MoreInfo';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
 import { openWorkspaceFolder, pickFolder } from '@/utils/desktop';
 import { formatDate, formatRelativeDate } from '@/utils/format';
@@ -177,15 +178,16 @@ function CleanupPointer() {
   const { data, error } = useApi<SystemCleanup>('/api/routines/system-cleanup', []);
   return (
     <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', lineHeight: 1.5, maxWidth: '62ch' }}>
-      <p style={{ margin: 0 }}>
-        {rich(t, 'cleanupIntro', { routine: <strong style={{ fontWeight: 600 }}>{t('systemCleanup')}</strong> })}
-      </p>
+      <p style={{ margin: 0 }}>{t('cleanupShort')}</p>
       {data && (
         <p style={{ margin: '8px 0 0' }}>
           {t('nowStatus', { status: data.settings.enabled ? `${scheduleText(data.summary)}.` : t('paused') })} {data.settings.memory_review.enabled ? t('memoryReviewOn') : t('memoryReviewOff')} {cleanupSummary(data.settings)}
         </p>
       )}
       {error && <p role="alert" style={{ margin: '8px 0 0', color: 'var(--color-critical)' }}>{error}</p>}
+      <MoreInfo summary={t('cleanupMore')} style={{ marginTop: 'var(--space-2)' }}>
+        <p>{rich(t, 'cleanupIntro', { routine: <strong style={{ fontWeight: 600 }}>{t('systemCleanup')}</strong> })}</p>
+      </MoreInfo>
       <p style={{ margin: '8px 0 0' }}>
         <Link to="/routines#system-cleanup" style={{ color: 'var(--color-accent)', fontWeight: 600 }}>{t('changeUnderRoutines')}</Link>
       </p>
@@ -451,7 +453,7 @@ function GitStatusPanel({ status }: { status: GitStatus }) {
 
 export default function SettingsView() {
   const { t } = useLanguage();
-  const { agenticVisualMode, showTaskIds, theme, accent, textSize, workspace } = useAppState();
+  const { agenticVisualMode, showTaskIds, theme, accent, textSize, workspace, validationCount } = useAppState();
   const dispatch = useAppDispatch();
 
   const [config,            setConfig]            = useState<WorkspaceConfig | null>(null);
@@ -552,11 +554,15 @@ export default function SettingsView() {
     setSearchParams({}, { replace: true });
   }, [config, searchParams]);
 
-  // A meeting waiting for a model that is not downloaded links here (#483): show Transcription once the page is drawn.
+  // Links into Settings name a part of it (#transcription from a meeting waiting for a model, #483; #updates;
+  // #assistant-accounts from an assistant problem; #workspace-checks from a validation error). A part under Advanced
+  // opens it first, then the page scrolls there.
   const location = useLocation();
+  const linked = location.hash.slice(1);
+  const advancedLinked = linked === 'advanced' || linked === 'workspace-checks';
   useEffect(() => {
-    if (!loading && (location.hash === '#transcription' || location.hash === '#assistant-accounts')) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
-  }, [loading, location.hash, location.key]);
+    if (!loading && linked) document.getElementById(linked)?.scrollIntoView({ block: 'start' });
+  }, [loading, linked, location.key]);
 
   const handleBrowse = async () => {
     setPicking(true);
@@ -706,156 +712,7 @@ export default function SettingsView() {
   return (
     <Page width="narrow">
 
-      {/* Section 1: Workspace */}
-      <Card title={t('workspace')}>
-        <FieldRow label={t('workspacePath')}>
-          <div
-            title={config?.path ?? ''}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              fontSize: 'var(--text-sm)',
-              fontFamily: 'var(--font-mono)',
-              color: 'var(--color-text)',
-              background: 'var(--color-bg)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-sm)',
-              padding: '7px 10px',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {config?.path ?? ''}
-          </div>
-          <Button variant="ghost" onClick={openChangeModal}>
-            {t('change')}
-          </Button>
-        </FieldRow>
-
-        <FieldRow label={t('workspaceName')} htmlFor="settings-workspace-name">
-          <Input
-            id="settings-workspace-name"
-            value={workspaceName}
-            onChange={v => setWorkspaceName(v)}
-            onBlur={handleWorkspaceNameBlur}
-            disabled={nameSaving}
-            style={{ flex: 1 }}
-          />
-          {nameSaving && (
-            <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-muted)' }}>
-              {t('saving')}
-            </span>
-          )}
-          {nameSaved && (
-            <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: 'var(--color-success)', fontWeight: 500 }}>
-              {t('saved')}
-            </span>
-          )}
-        </FieldRow>
-
-        <FieldRow label={t('workspacePicture')}>
-          <WorkspaceAvatar name={workspaceName || config?.name || ''} path={config?.path ?? ''} iconVersion={config?.icon_version} size={36} />
-          <input
-            ref={iconInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            onChange={handleIconChosen}
-            style={{ display: 'none' }}
-          />
-          <Button variant="ghost" onClick={() => iconInputRef.current?.click()}>
-            {config?.icon_version ? t('changePicture') : t('choosePicture')}
-          </Button>
-          {config?.icon_version && (
-            <Button variant="ghost" onClick={handleRemoveIcon}>
-              {t('remove')}
-            </Button>
-          )}
-          <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: iconError ? 'var(--color-critical)' : 'var(--color-text-muted)', minWidth: 0 }}>
-            {iconError ?? t('pictureHint')}
-          </span>
-        </FieldRow>
-
-        <div style={{ marginTop: '20px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <Button variant="secondary" onClick={handleOpenInFinder}>
-            {t('openInFinder')}
-          </Button>
-          <Button variant="secondary" onClick={handleValidate} disabled={loadingValidation}>
-            {loadingValidation ? t('validating') : t('validateWorkspace')}
-          </Button>
-          <Button variant="danger" onClick={() => { setReinitError(null); setShowReinitModal(true); }}>
-            {t('reinitWorkspace')}
-          </Button>
-        </div>
-
-        {validationError && (
-          <Notice tone="critical" style={{ marginTop: 'var(--space-4)' }}>{validationError}</Notice>
-        )}
-
-        {validationResults !== null && (
-          <ValidationResultsList results={validationResults} />
-        )}
-      </Card>
-
-      {/* Section 2: Git */}
-      <Card title="Git">
-        {config?.git_enabled === false ? (
-          <p style={{ margin: 0, fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-muted)' }}>
-            {config.git_installed === false
-              ? t('gitMissing')
-              : t('gitDisabled')}
-          </p>
-        ) : (
-          <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '4px' }}>
-              <span style={{ fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-secondary)', fontWeight: 500 }}>
-                {t('gitEnabled')}
-              </span>
-              <Badge variant="success">{t('active')}</Badge>
-              <div style={{ marginLeft: 'auto' }}>
-                <Button variant="secondary" onClick={handleViewGitStatus} disabled={loadingGit}>
-                  {loadingGit ? t('loading') : gitStatus ? t('hideGitStatus') : t('viewGitStatus')}
-                </Button>
-              </div>
-            </div>
-
-            {gitError && (
-              <Notice tone="critical" style={{ marginTop: 'var(--space-4)' }}>{gitError}</Notice>
-            )}
-
-            {gitStatus && <GitStatusPanel status={gitStatus} />}
-          </>
-        )}
-      </Card>
-
-      {/* Section 3: Appearance */}
-      <Card title={t('cleanupRetention')}>
-        <CleanupPointer />
-      </Card>
-
-      <div id="assistant-accounts">
-        <Card title={t('assistantAccounts.title')}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-            <RunnerProblem />
-            <AssistantAccountsSettings />
-          </div>
-        </Card>
-      </div>
-
-      <Card title={t('notifications')}>
-        <RunNoticeSettings />
-      </Card>
-
-      <div id="transcription">
-        <Card title={t('transcription')}>
-          <TranscriptionSettings />
-        </Card>
-      </div>
-
-      <Card title={t('devices')}>
-        <DeviceSettings />
-      </Card>
-
+      {/* Everyday settings first; workspace maintenance, Git and experiments wait under Advanced. */}
       <Card title={t('appearance')}>
         <LanguageSettings />
         <FieldRow label={t('theme')}>
@@ -901,63 +758,85 @@ export default function SettingsView() {
           />
         </FieldRow>
 
-        <p
-          style={{
-            margin: '16px 0 0 0',
-            fontSize: 'var(--text-xs)',
-            fontFamily: 'var(--font-sans)',
-            color: 'var(--color-text-muted)',
-            lineHeight: 1.5,
-          }}
-        >
-          {t('appearanceHint')}
-        </p>
+        <MoreInfo summary={t('appearanceWhereSaved')} style={{ marginTop: 'var(--space-3)' }}>
+          <p>{t('appearanceHint')}</p>
+        </MoreInfo>
       </Card>
 
-      {/* Section 4: Experimental */}
-      <Card title={t('experimental')}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: '16px',
-            padding: '4px 0',
-          }}
-        >
-          <div style={{ flex: 1 }}>
-            <label
-              htmlFor="agentic-visual-mode"
-              style={{
-                display: 'block',
-                fontSize: 'var(--text-sm)',
-                fontFamily: 'var(--font-sans)',
-                fontWeight: 600,
-                color: 'var(--color-text)',
-                cursor: 'pointer',
-              }}
-            >
-              {t('agenticMode')}
-            </label>
-            <p
-              style={{
-                margin: '4px 0 0 0',
-                fontSize: 'var(--text-sm)',
-                fontFamily: 'var(--font-sans)',
-                color: 'var(--color-text-secondary)',
-                lineHeight: 1.5,
-                maxWidth: '62ch',
-              }}
-            >
-              {rich(t, 'agenticModeHint', { floor: <strong style={{ fontWeight: 600 }}>{t('agent-floor')}</strong> })}
-            </p>
-          </div>
-          <Toggle
-            id="agentic-visual-mode"
-            label={t('agenticMode')}
-            checked={agenticVisualMode}
-            onChange={(next) => dispatch({ type: 'SET_AGENTIC_VISUAL_MODE', payload: next })}
+      <Card title={t('workspace')}>
+        <FieldRow label={t('workspaceName')} htmlFor="settings-workspace-name">
+          <Input
+            id="settings-workspace-name"
+            value={workspaceName}
+            onChange={v => setWorkspaceName(v)}
+            onBlur={handleWorkspaceNameBlur}
+            disabled={nameSaving}
+            style={{ flex: 1 }}
           />
+          {nameSaving && (
+            <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-muted)' }}>
+              {t('saving')}
+            </span>
+          )}
+          {nameSaved && (
+            <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: 'var(--color-success)', fontWeight: 500 }}>
+              {t('saved')}
+            </span>
+          )}
+        </FieldRow>
+
+        <FieldRow label={t('workspacePicture')}>
+          <WorkspaceAvatar name={workspaceName || config?.name || ''} path={config?.path ?? ''} iconVersion={config?.icon_version} size={36} />
+          <input
+            ref={iconInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={handleIconChosen}
+            style={{ display: 'none' }}
+          />
+          <Button variant="ghost" onClick={() => iconInputRef.current?.click()}>
+            {config?.icon_version ? t('changePicture') : t('choosePicture')}
+          </Button>
+          {config?.icon_version && (
+            <Button variant="ghost" onClick={handleRemoveIcon}>
+              {t('remove')}
+            </Button>
+          )}
+          <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)', color: iconError ? 'var(--color-critical)' : 'var(--color-text-muted)', minWidth: 0 }}>
+            {iconError ?? t('pictureHint')}
+          </span>
+        </FieldRow>
+
+        <div style={{ marginTop: 'var(--space-4)' }}>
+          <Button variant="secondary" onClick={openChangeModal}>{t('changeWorkspaceOpen')}</Button>
         </div>
+      </Card>
+
+      <div id="assistant-accounts">
+        <Card title={t('assistantAccounts.title')}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+            <RunnerProblem />
+            <AssistantAccountsSettings />
+          </div>
+        </Card>
+      </div>
+
+      <Card title={t('notifications')}>
+        <RunNoticeSettings />
+      </Card>
+
+      <div id="transcription">
+        <Card title={t('transcription')}>
+          <TranscriptionSettings />
+        </Card>
+      </div>
+
+      <Card title={t('devices')}>
+        <DeviceSettings />
+      </Card>
+
+      <Card title={t('cleanupRetention')}>
+        <CleanupPointer />
       </Card>
 
       <div id="updates">
@@ -967,16 +846,126 @@ export default function SettingsView() {
       </div>
       <InstructionUpdates />
 
-      {/* Section 5: About */}
-      <Card title={t('about')}>
-        <AboutRow label={t('version')}        value={config?.app_version ?? ''} />
-        <AboutRow label="API"            value={window.location.host} mono />
-        <AboutRow label={t('workspacePath')} value={config?.path ?? ''} mono />
-        <AboutRow
-          label={t('lastValidated')}
-          value={lastValidated ? formatDate(lastValidated.toISOString()) : t('never')}
-        />
-      </Card>
+      <MoreInfo
+        id="advanced"
+        variant="section"
+        summary={t('settingsAdvanced')}
+        description={t('settingsAdvancedHint')}
+        // Each visit of a link into it opens it again; validation errors open it once, and closing it then sticks.
+        openSignal={advancedLinked ? `link:${location.key}` : validationCount.errors > 0 ? 'errors' : null}
+      >
+        <Card id="workspace-checks" title={t('workspaceFolder')}>
+          <FieldRow label={t('workspacePath')}>
+            <div
+              title={config?.path ?? ''}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 'var(--text-sm)',
+                fontFamily: 'var(--font-mono)',
+                color: 'var(--color-text)',
+                background: 'var(--color-bg)',
+                border: '1px solid var(--color-border)',
+                borderRadius: 'var(--radius-sm)',
+                padding: '7px 10px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {config?.path ?? ''}
+            </div>
+            <Button variant="ghost" onClick={openChangeModal}>
+              {t('change')}
+            </Button>
+          </FieldRow>
+
+          <AboutRow
+            label={t('lastValidated')}
+            value={lastValidated ? formatDate(lastValidated.toISOString()) : t('never')}
+          />
+
+          <div style={{ marginTop: '20px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <Button variant="secondary" onClick={handleOpenInFinder}>
+              {t('openInFinder')}
+            </Button>
+            <Button variant="secondary" onClick={handleValidate} disabled={loadingValidation}>
+              {loadingValidation ? t('validating') : t('validateWorkspace')}
+            </Button>
+            <Button variant="danger" onClick={() => { setReinitError(null); setShowReinitModal(true); }}>
+              {t('reinitWorkspace')}
+            </Button>
+          </div>
+
+          {validationError && (
+            <Notice tone="critical" style={{ marginTop: 'var(--space-4)' }}>{validationError}</Notice>
+          )}
+
+          {validationResults !== null && (
+            <ValidationResultsList results={validationResults} />
+          )}
+        </Card>
+
+        <Card title="Git">
+          {config?.git_enabled === false ? (
+            <p style={{ margin: 0, fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-muted)' }}>
+              {config.git_installed === false
+                ? t('gitMissing')
+                : t('gitDisabled')}
+            </p>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                <span style={{ fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-secondary)', fontWeight: 500 }}>
+                  {t('gitEnabled')}
+                </span>
+                <Badge variant="success">{t('active')}</Badge>
+                <div style={{ marginLeft: 'auto' }}>
+                  <Button variant="secondary" onClick={handleViewGitStatus} disabled={loadingGit}>
+                    {loadingGit ? t('loading') : gitStatus ? t('hideGitStatus') : t('viewGitStatus')}
+                  </Button>
+                </div>
+              </div>
+
+              {gitError && (
+                <Notice tone="critical" style={{ marginTop: 'var(--space-4)' }}>{gitError}</Notice>
+              )}
+
+              {gitStatus && <GitStatusPanel status={gitStatus} />}
+            </>
+          )}
+        </Card>
+
+        <Card title={t('experimental')}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px', padding: '4px 0' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <label
+                htmlFor="agentic-visual-mode"
+                style={{ display: 'block', fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}
+              >
+                {t('agenticMode')}
+              </label>
+              <p style={{ margin: '4px 0 0 0', fontSize: 'var(--text-sm)', fontFamily: 'var(--font-sans)', color: 'var(--color-text-secondary)', lineHeight: 1.5, maxWidth: '62ch' }}>
+                {rich(t, 'agenticModeShort', { floor: <strong style={{ fontWeight: 600 }}>{t('agent-floor')}</strong> })}
+              </p>
+              <MoreInfo summary={t('agenticModeMore')} style={{ marginTop: 'var(--space-2)' }}>
+                <p>{rich(t, 'agenticModeHint', { floor: <strong style={{ fontWeight: 600 }}>{t('agent-floor')}</strong> })}</p>
+              </MoreInfo>
+            </div>
+            <Toggle
+              id="agentic-visual-mode"
+              label={t('agenticMode')}
+              checked={agenticVisualMode}
+              onChange={(next) => dispatch({ type: 'SET_AGENTIC_VISUAL_MODE', payload: next })}
+            />
+          </div>
+        </Card>
+
+        <Card title={t('about')}>
+          <AboutRow label={t('version')} value={config?.app_version ?? ''} />
+          <AboutRow label="API" value={window.location.host} mono />
+        </Card>
+      </MoreInfo>
 
       {/* Change workspace modal */}
       <Modal

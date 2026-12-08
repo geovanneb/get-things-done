@@ -147,7 +147,7 @@ export default function Header() {
         {(validationCount.errors > 0 || validationCount.warnings > 0) && (
           <button
             aria-label={t('validationSummary', { errors: t('validationErrors', { count: validationCount.errors }), warnings: t('validationWarnings', { count: validationCount.warnings }) })}
-            onClick={() => (window.location.href = '/settings')}
+            onClick={() => (window.location.href = '/settings#workspace-checks')}
             style={{
               display: 'flex',
               alignItems: 'center',

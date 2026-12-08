@@ -185,6 +185,63 @@
 .gtd-icon-btn--danger:hover:not(:disabled) { background: var(--color-critical-subtle); color: var(--color-critical); }
 .gtd-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* ---- More info (MoreInfo) ---------------------------------------------- */
+/* A named question that opens its explanation in place. 24px tall: the WCAG 2.2 target size. */
+.gtd-more { font-size: var(--text-xs); color: var(--color-text-secondary); min-width: 0; }
+.gtd-more__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-sm);
+  transition: color 0.1s;
+}
+.gtd-more__summary::-webkit-details-marker { display: none; }
+.gtd-more__summary:hover,
+.gtd-more[open] > .gtd-more__summary { color: var(--color-text); }
+.gtd-more__icon,
+.gtd-more__chevron { flex-shrink: 0; }
+.gtd-more__chevron { transition: transform 0.12s; }
+.gtd-more[open] > .gtd-more__summary .gtd-more__chevron { transform: rotate(90deg); }
+.gtd-more__body {
+  margin-top: var(--space-1);
+  padding-left: calc(14px + var(--space-1));
+  max-width: 62ch;
+  line-height: var(--leading-normal);
+  color: var(--color-text-secondary);
+}
+.gtd-more__label { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gtd-more__description { font-size: var(--text-sm); font-weight: 400; color: var(--color-text-secondary); }
+.gtd-more__body > p { margin: 0; }
+.gtd-more__body > p + p { margin-top: var(--space-2); }
+
+/* A closed group of cards on a page (Advanced settings): a heading-sized question, the cards below at page spacing. */
+.gtd-more--section > .gtd-more__summary {
+  display: flex;
+  width: 100%;
+  padding: var(--space-2) 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--color-text);
+}
+.gtd-more--section > .gtd-more__summary .gtd-more__chevron { margin-left: auto; width: 12px; height: 12px; }
+.gtd-more--section > .gtd-more__body {
+  margin-top: var(--space-4);
+  padding-left: 0;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  color: var(--color-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .gtd-more__chevron { transition: none; }
+}
+
 /* ---- Form controls ---------------------------------------------------- */
 .gtd-control {
   width: 100%;

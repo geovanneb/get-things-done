@@ -13,6 +13,7 @@ import Page, { PageHeader, Section } from './Page';
 import { CountBadge, SegmentedControl, Tabs } from './Tabs';
 import EmptyState from './EmptyState';
 import LoadingSpinner from './LoadingSpinner';
+import MoreInfo from './MoreInfo';
 import { rich } from '../../i18n/rich';
 import { translator } from '../../../../server/src/i18n/messages';
 import { en } from '../../../../server/src/i18n/en';
@@ -106,6 +107,19 @@ check('a loading state is announced, even without visible text', attr(spinner, '
 const sentence = html(<p>{rich(translator({ ...en, cleanupIntro: 'before {routine} after' }), 'cleanupIntro', { routine: <strong>X</strong> })}</p>);
 check('rich text puts a node where the translation asks', sentence === '<p>before <strong>X</strong> after</p>', sentence);
 check('rich text leaves no marker behind', !sentence.includes('\u0000') && html(<p>{rich(translator(en), 'cleanupIntro', { routine: 'X' })}</p>).includes('The built-in X routine'));
+
+// ---- MoreInfo --------------------------------------------------------------
+const more = html(<MoreInfo summary="Where are these saved?"><p>In this browser.</p></MoreInfo>);
+check('more info is a native disclosure: keyboard and screen readers get open and closed for free', /^<details[^>]*class="gtd-more"/.test(more) && more.includes('<summary class="gtd-more__summary"'));
+check('more info is closed until asked', !/<details[^>]*\sopen=""/.test(more));
+check('the question is the accessible name of the toggle, and the text follows it in reading order',
+  more.indexOf('Where are these saved?') < more.indexOf('In this browser.') && /<summary[^>]*>[\s\S]*Where are these saved\?[\s\S]*<\/summary>/.test(more));
+check('its icons are hidden from screen readers', (more.match(/<svg/g) ?? []).length === 2 && (more.match(/aria-hidden="true"/g) ?? []).length === 2);
+const opened = html(<MoreInfo summary="Why?" defaultOpen><p>Because.</p></MoreInfo>);
+check('defaultOpen starts it open', /<details[^>]*\sopen=""/.test(opened));
+const group = html(<MoreInfo variant="section" id="advanced" summary="Advanced settings" description="Git and more"><p>Cards</p></MoreInfo>);
+check('a section variant names what is inside it', group.includes('gtd-more--section') && group.includes('Git and more') && attr(group, 'id') === 'advanced');
+check('a section variant has no info icon, only the chevron', (group.match(/<svg/g) ?? []).length === 1);
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll primitive checks passed');
 process.exit(failures ? 1 : 0);
