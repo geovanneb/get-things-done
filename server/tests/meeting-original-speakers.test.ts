@@ -134,7 +134,8 @@ test('a digest hands its recordings\' speakers to the meeting folder privately, 
   assert.equal(h.meetings[0]!.meeting, id);
   assert.deepEqual(h.meetings[0]!.recordings.map((r) => [r.source.name, r.audio?.name]), [['a.wav', `${id}-a.wav`], ['b.wav', `${id}-b.wav`]]);
   assert.doesNotMatch(JSON.stringify(handed), /embedding|consent|score/);
-  assert.doesNotMatch(inUpdate, /intervals|0\.9/, 'no stretch reaches update.md');
+  // 0.9 as a number of its own: update.md's timestamps (10.920Z) contain the same digits.
+  assert.doesNotMatch(inUpdate, /intervals|(?<![\d.])0\.9(?!\d)/, 'no stretch reaches update.md');
   assert.ok(!materials.some((n) => n.includes('speakers')), 'nor materials/');
   assert.equal(await readHandoff(ws, updateId), null, 'retired once the folder is written');
   assert.equal(await fsp.lstat(path.join(ws, 'context-updates', updateId, '.meeting-speakers.json')).then(() => true, () => false), false);
