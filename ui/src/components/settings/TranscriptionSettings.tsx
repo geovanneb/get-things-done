@@ -6,6 +6,7 @@ import { useConfirm } from '@/components/common/ConfirmDialog';
 import React from 'react';
 import Button from '@/components/common/Button';
 import Badge from '@/components/common/Badge';
+import MoreInfo from '@/components/common/MoreInfo';
 import { apiDelete, apiPost, apiPut } from '@/utils/api';
 import { useApi } from '@/hooks/useApi';
 import { useAppState } from '@/store';
@@ -91,14 +92,16 @@ function ModelCard({ model, chosen, busy, saving, elsewhere, vadMissing, vadSize
           {blockedWhy && <span id={whyId} style={{ display: 'block', fontSize: 'var(--text-sm)', color: 'var(--color-warning)', marginTop: 4 }}>{blockedWhy}</span>}
         </span>
       </label>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, fontSize: 'var(--text-xs)' }}>
-        <ul aria-label={t('transcriptionSettings.pluses', { name: model.name })} style={{ margin: 0, paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {model.pros.map((p) => <li key={p}><span aria-hidden style={{ color: 'var(--color-success)', fontWeight: 700 }}>+ </span>{serverText(p)}</li>)}
-        </ul>
-        <ul aria-label={t('transcriptionSettings.minuses', { name: model.name })} style={{ margin: 0, paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {model.cons.map((c) => <li key={c}><span aria-hidden style={{ color: 'var(--color-warning)', fontWeight: 700 }}>− </span>{serverText(c)}</li>)}
-        </ul>
-      </div>
+      <MoreInfo summary={t('transcriptionSettings.prosCons')}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, fontSize: 'var(--text-xs)' }}>
+          <ul aria-label={t('transcriptionSettings.pluses', { name: model.name })} style={{ margin: 0, paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {model.pros.map((p) => <li key={p}><span aria-hidden style={{ color: 'var(--color-success)', fontWeight: 700 }}>+ </span>{serverText(p)}</li>)}
+          </ul>
+          <ul aria-label={t('transcriptionSettings.minuses', { name: model.name })} style={{ margin: 0, paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {model.cons.map((c) => <li key={c}><span aria-hidden style={{ color: 'var(--color-warning)', fontWeight: 700 }}>− </span>{serverText(c)}</li>)}
+          </ul>
+        </div>
+      </MoreInfo>
       {running && d && (
         <div aria-live="polite">
           <div role="progressbar" aria-label={t('transcriptionSettings.downloading', { name: model.name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
@@ -122,9 +125,12 @@ function ModelCard({ model, chosen, busy, saving, elsewhere, vadMissing, vadSize
         </p>
       )}
       {model.gpu && model.gpu_ready && !speedTest.running && (
-        <p role="status" style={{ ...hintStyle, color: 'var(--color-success)' }}>
-          {t('transcriptionSettings.runsOnThisMacS')}
-        </p>
+        <div>
+          <p role="status" style={{ ...hintStyle, color: 'var(--color-success)' }}>{t('transcriptionSettings.runsOnGpuShort')}</p>
+          <MoreInfo summary={t('transcriptionSettings.gpuMore')}>
+            <p>{t('transcriptionSettings.runsOnThisMacS')}</p>
+          </MoreInfo>
+        </div>
       )}
       {speedTest.running && <p role="status" style={hintStyle}>{rich(t, 'transcriptionSettings.testingOnAMinuteOf', { value: model.memory_gb > 2 ? t('transcriptionSettings.thisOneCanTakeA') : '' })}</p>}
       {speedTest.error && <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{speedTest.error}</p>}
@@ -170,8 +176,11 @@ function SpeakerDetection({ speakers, enabled, saving, downloading, onToggle, on
         )
         : <span style={{ fontWeight: 600 }}>{t('transcriptionSettings.tellSpeakersApart')}</span>}
       <span style={hintStyle}>
-        {t('transcriptionSettings.marksWhoSpokeWhenAs')}
+        {t('transcriptionSettings.speakersShort')}
       </span>
+      <MoreInfo summary={t('transcriptionSettings.speakersMore')}>
+        <p>{t('transcriptionSettings.marksWhoSpokeWhenAs')}</p>
+      </MoreInfo>
       {d?.message && !running && <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{d.message}</p>}
       {running && (
         <p role="status" style={hintStyle}>
@@ -241,7 +250,7 @@ export default function TranscriptionSettings() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
-        {rich(t, 'transcriptionSettings.meetingRecordingsWillBeTranscribed', { strong: <strong>{data.defaults.model === data.settings.model ? t('transcriptionSettings.theDefault') : ''}{chosen?.name ?? t('transcriptionSettings.theChosenModel')}</strong>, value: chosen && chosen.memory_gb > 2 ? t('transcriptionSettings.isAccurateButTakesLonger') : t('transcriptionSettings.isFastAndLight') })}
+        {rich(t, 'transcriptionSettings.introShort', { strong: <strong>{data.defaults.model === data.settings.model ? t('transcriptionSettings.theDefault') : ''}{chosen?.name ?? t('transcriptionSettings.theChosenModel')}</strong>, value: chosen && chosen.memory_gb > 2 ? t('transcriptionSettings.isAccurateButTakesLonger') : t('transcriptionSettings.isFastAndLight') })}
       </p>
       {data.downloading_elsewhere && (
         <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
@@ -268,20 +277,22 @@ export default function TranscriptionSettings() {
             onChoose={() => void save({ model: m.id })} onAction={(a) => void act(m, a)} onTested={refetch} />
         ))}
       </div>
-      <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
-        <span style={{ fontWeight: 600 }}>{t('language')}</span>
-        <select aria-label={t('transcriptionSettings.transcriptionLanguage')} value={data.settings.language} disabled={saving}
-          onChange={(e) => void save({ language: e.target.value as TranscriptionLanguage })}
-          style={{ maxWidth: 420, padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-surface)', color: 'var(--color-text)' }}>
-          <option value="auto">{t('transcriptionSettings.autoEachPartOfThe')}</option>
-          {languageMissing && <option value={data.settings.language}>{rich(t, 'transcriptionSettings.notIn', { languageLabel: languageShown, name: chosen.name })}</option>}
-          {chosen?.language_options?.filter((l) => l.common).map((l) => <option key={l.id} value={l.id}>{languageName(l.id, l.label)}</option>)}
-          {chosen?.language_options?.some((l) => !l.common) && (
-            <optgroup label={t('recordMeetingModal.otherLanguages')}>
-              {chosen.language_options.filter((l) => !l.common).map((l) => <option key={l.id} value={l.id}>{languageName(l.id, l.label)}</option>)}
-            </optgroup>
-          )}
-        </select>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontWeight: 600 }}>{t('language')}</span>
+          <select aria-label={t('transcriptionSettings.transcriptionLanguage')} value={data.settings.language} disabled={saving}
+            onChange={(e) => void save({ language: e.target.value as TranscriptionLanguage })}
+            style={{ maxWidth: 420, padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-surface)', color: 'var(--color-text)' }}>
+            <option value="auto">{t('transcriptionSettings.autoEachPartOfThe')}</option>
+            {languageMissing && <option value={data.settings.language}>{rich(t, 'transcriptionSettings.notIn', { languageLabel: languageShown, name: chosen.name })}</option>}
+            {chosen?.language_options?.filter((l) => l.common).map((l) => <option key={l.id} value={l.id}>{languageName(l.id, l.label)}</option>)}
+            {chosen?.language_options?.some((l) => !l.common) && (
+              <optgroup label={t('recordMeetingModal.otherLanguages')}>
+                {chosen.language_options.filter((l) => !l.common).map((l) => <option key={l.id} value={l.id}>{languageName(l.id, l.label)}</option>)}
+              </optgroup>
+            )}
+          </select>
+        </label>
         {languageMissing && (
           <span role="alert" style={{ maxWidth: 560, color: 'var(--color-warning)' }}>
             {rich(t, 'transcriptionSettings.doesNotKnowItReads', { name: chosen.name, languageLabel: languageShown })}
@@ -290,24 +301,32 @@ export default function TranscriptionSettings() {
         <span role="note" style={{ maxWidth: 560, padding: '6px 10px', borderLeft: '3px solid var(--color-accent)', borderRadius: 'var(--radius-sm)', background: 'var(--color-surface-hover)', fontWeight: 600, color: 'var(--color-text)' }}>
           {t('transcriptionSettings.forTheMostAccurateTranscript')}
         </span>
+        {liveLanguageMissing && (
+          <span role="note" style={{ ...hintStyle, maxWidth: 560 }}>{t('transcriptionSettings.doesNotHaveThisLanguage', { name: liveModel.name }).trim()}</span>
+        )}
+        <MoreInfo summary={t('transcriptionSettings.autoMore')}>
+          <p>{rich(t, 'transcriptionSettings.autoDetectsTheLanguageOf', { value: '' })}</p>
+        </MoreInfo>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontWeight: 600 }}>{t('transcriptionSettings.liveTranscriptWhileRecording')}</span>
+          <select aria-label={t('transcriptionSettings.liveTranscriptModel')} value={data.settings.live_model ?? ''} disabled={saving}
+            onChange={(e) => void save({ live_model: e.target.value || null })}
+            style={{ maxWidth: 420, padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-surface)', color: 'inherit' }}>
+            <option value="">{t('transcriptionSettings.offTranscribeAfterTheMeeting')}</option>
+            {data.models.filter((m) => m.installed && (!m.gpu || m.gpu_ready || m.id === data.settings.live_model)).map((m) => (
+              <option key={m.id} value={m.id}>{m.name}{m.speed ? t('transcriptionSettings.aboutRealTimeHere', { realtime_x: m.speed.realtime_x }) : ''}</option>
+            ))}
+          </select>
+        </label>
         <span style={hintStyle}>
-          {rich(t, 'transcriptionSettings.autoDetectsTheLanguageOf', { value: liveLanguageMissing && t('transcriptionSettings.doesNotHaveThisLanguage', { name: liveModel.name }) })}
+          {t('transcriptionSettings.liveShort')}
         </span>
-      </label>
-      <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
-        <span style={{ fontWeight: 600 }}>{t('transcriptionSettings.liveTranscriptWhileRecording')}</span>
-        <select aria-label={t('transcriptionSettings.liveTranscriptModel')} value={data.settings.live_model ?? ''} disabled={saving}
-          onChange={(e) => void save({ live_model: e.target.value || null })}
-          style={{ maxWidth: 420, padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-surface)', color: 'inherit' }}>
-          <option value="">{t('transcriptionSettings.offTranscribeAfterTheMeeting')}</option>
-          {data.models.filter((m) => m.installed && (!m.gpu || m.gpu_ready || m.id === data.settings.live_model)).map((m) => (
-            <option key={m.id} value={m.id}>{m.name}{m.speed ? t('transcriptionSettings.aboutRealTimeHere', { realtime_x: m.speed.realtime_x }) : ''}</option>
-          ))}
-        </select>
-        <span style={hintStyle}>
-          {t('transcriptionSettings.theTextAppearsOnThe')}
-        </span>
-      </label>
+        <MoreInfo summary={t('transcriptionSettings.liveMore')}>
+          <p>{t('transcriptionSettings.theTextAppearsOnThe')}</p>
+        </MoreInfo>
+      </div>
       {(() => {
         const offer = gpuLiveOffer(data.models, data.settings.live_model);
         if (!offer) return null;
@@ -329,20 +348,26 @@ export default function TranscriptionSettings() {
       <SpeakerDetection speakers={data.speakers} enabled={data.settings.speakers} saving={saving} downloading={downloading}
         onToggle={(on) => void save({ speakers: on })} onAction={(action) => void act(data.speakers, action)} />
       <RememberedVoices on={data.settings.recognize_voices === true} speakersOn={data.settings.speakers} saving={saving} onToggle={(on) => void save({ recognize_voices: on })} />
-      <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <input type="checkbox" checked={data.settings.keep_recordings} disabled={saving}
             onChange={(e) => void save({ keep_recordings: e.target.checked })} />
           {t('transcriptionSettings.keepRecordingsAfterTranscription')}
-        </span>
+        </label>
+        {/* Deleting audio is a data-loss fact: what happens with the current choice stays in view. */}
         <span style={hintStyle}>
-          {t('transcriptionSettings.offARecordingIsRemoved')}
+          {data.settings.keep_recordings ? t('transcriptionSettings.keepOnShort') : t('transcriptionSettings.keepOffShort')}
         </span>
-      </label>
+        <MoreInfo summary={t('transcriptionSettings.keepMore')}>
+          <p>{t('transcriptionSettings.offARecordingIsRemoved')}</p>
+          <p>{t('transcriptionSettings.keepOriginals')}</p>
+        </MoreInfo>
+      </div>
       {notice && <p role="alert" style={{ margin: 0, color: 'var(--color-critical)', fontSize: 'var(--text-sm)' }}>{notice}</p>}
-      <p style={hintStyle}>
-        {rich(t, 'transcriptionSettings.modelsAreKeptInShared', { code: <code style={{ overflowWrap: 'anywhere' }}>{data.models_dir}</code> })}
-      </p>
+      <MoreInfo summary={t('transcriptionSettings.modelsWhere')}>
+        <p>{t('transcriptionSettings.modelsOnce')}</p>
+        <p>{rich(t, 'transcriptionSettings.modelsAreKeptInShared', { code: <code style={{ overflowWrap: 'anywhere' }}>{data.models_dir}</code> })}</p>
+      </MoreInfo>
     </div>
   );
 }
