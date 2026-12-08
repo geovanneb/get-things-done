@@ -521,6 +521,38 @@ try {
     await context.close();
   }
 
+  // Transcription keeps in view what to choose and what happens to recordings and voices; the details wait behind a
+  // named question. The Keep recordings setting is put back, and that is checked with the server.
+  {
+    const { context, page } = await open(1280);
+    const keptBefore = (await (await fetch(`${base}/api/transcription`)).json()).settings.keep_recordings;
+    try {
+      await page.goto(base + '/settings#transcription');
+      await settle(page);
+      const card = page.locator('#transcription');
+      // Models and remembered voices load on their own: wait for both before looking.
+      await card.getByRole('radiogroup', { name: 'Transcription model' }).waitFor();
+      await card.locator('#remembered-voices').waitFor();
+      const lists = (which) => card.getByRole('list', { name: new RegExp(`: ${which}$`), includeHidden: true }).first();
+      check('transcription: a model\'s pluses and minuses wait behind a question',
+        await lists('pluses').count() === 1 && await lists('minuses').count() === 1 && !(await lists('pluses').isVisible()) && !(await lists('minuses').isVisible()));
+      await card.locator('summary', { hasText: 'What is it good and bad at?' }).first().click();
+      check('transcription: the question opens both', await lists('pluses').isVisible() && await lists('minuses').isVisible());
+      check('transcription: offline, nothing sent, stays in view', await card.getByText('nothing is sent anywhere', { exact: false }).isVisible());
+      check('transcription: consent and voices never shared stay in view', await card.getByText('never shared; check each suggestion', { exact: false }).isVisible());
+      const keep = card.getByRole('checkbox', { name: 'Keep recordings after transcription' });
+      const line = (on) => card.getByText(on ? /^On: after review, a recording is kept with its meeting\.$/ : /^Off: a recording is deleted/);
+      check('transcription: what happens to a recording stays in view', await line(keptBefore).isVisible());
+      await keep.click();
+      await line(!keptBefore).waitFor({ timeout: 5000 }).catch(() => {});
+      check('transcription: the recording line follows the choice', await line(!keptBefore).isVisible() && !(await line(keptBefore).isVisible()));
+    } finally {
+      await fetch(`${base}/api/transcription/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keep_recordings: keptBefore }) });
+      await context.close();
+    }
+    check('transcription: Keep recordings is back as it was', (await (await fetch(`${base}/api/transcription`)).json()).settings.keep_recordings === keptBefore);
+  }
+
   // Clearing a stakeholder's email and notes in the edit form removes them, rather than keeping the old values;
   // fields left as loaded are not sent.
   {
