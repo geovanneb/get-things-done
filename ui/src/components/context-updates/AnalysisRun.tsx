@@ -4,6 +4,8 @@ import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import Button from '@/components/common/Button';
+import ProblemFix from '@/components/common/ProblemFix';
+import { assistantOf } from '@/utils/problemFix';
 import { usePageApi } from '@/hooks/usePageApi';
 import { formatRelativeDate } from '@/utils/format';
 import type { AgentRun, RunnerStatus } from '@/types';
@@ -249,6 +251,10 @@ export default forwardRef<AnalysisRunHandle, {
       ) : (
         <>
           {action === 'copy' && problem && <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{problem}</p>}
+          {action === 'copy' && runnerFits && runner?.problems[0] && (
+            <ProblemFix assistant={assistantOf(runner.id)} label={runner.label} source="runner" code={runner.problems[0].code} installPage={runner.install_url}
+              onCheck={() => void checkRunner()} checking={runnerCheck === 'checking'} workspace={runner.workspace} />
+          )}
           {action === 'copy' && runnerCheck === 'failed' && (
             <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               {t('analysisRun.couldNotCheckWhetherThe')}

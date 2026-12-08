@@ -40,13 +40,27 @@ const REQUIRED_OPTIONS = ['--available-tools', '--deny-tool', '--disable-builtin
 /** Copilot's note that the allow-list hid tools, sent as answer text before the answer itself. */
 const DISABLED_TOOLS_NOTE = /^Info: Disabled tools: [^\n]*\n?$/;
 
-export function copilotEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/**
+ * What the dashboard never passes on to Copilot: another model provider (which would get the workspace's prompts
+ * instead of the GitHub plan), offline and allow-all modes, and opt-ins that load a folder's hooks and extensions.
+ * Shared by the chat and the terminal the dashboard opens for Copilot (#522).
+ */
+export const COPILOT_STRIPPED = {
+  names: ['COPILOT_PROVIDERS_CONFIG', 'COPILOT_ALLOW_ALL', 'COPILOT_OFFLINE'],
+  prefixes: ['COPILOT_PROVIDER_', 'GITHUB_COPILOT_PROMPT_MODE_'],
+} as const;
+
+/** `base` without what COPILOT_STRIPPED names. */
+export function copilotStripped(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...base };
   for (const name of Object.keys(env)) {
-    if (name.startsWith('COPILOT_PROVIDER_') || name === 'COPILOT_PROVIDERS_CONFIG' || name === 'COPILOT_ALLOW_ALL' || name === 'COPILOT_OFFLINE') delete env[name];
-    // Opt-ins that load a folder's hooks and extensions.
-    if (name.startsWith('GITHUB_COPILOT_PROMPT_MODE_')) delete env[name];
+    if ((COPILOT_STRIPPED.names as readonly string[]).includes(name) || COPILOT_STRIPPED.prefixes.some((p) => name.startsWith(p))) delete env[name];
   }
+  return env;
+}
+
+export function copilotEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = copilotStripped(base);
   // Only plugins passed with --plugin-dir load, and the chat passes none: no plugin hooks, MCP servers or agents.
   env['COPILOT_PLUGIN_DIR_ONLY'] = 'true';
   return env;

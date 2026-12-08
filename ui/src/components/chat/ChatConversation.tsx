@@ -8,6 +8,8 @@ import LoadingSpinner from '../common/LoadingSpinner';
 import MarkdownView from '../common/MarkdownView';
 import { Checkbox, Textarea } from '../common/Input';
 import DictateButton from '../common/DictateButton';
+import ProblemFix from '../common/ProblemFix';
+import { ASSISTANT_LABELS } from '../../utils/assistant';
 import ChatHandoff, { type HandoffDraft } from './ChatHandoff';
 import { handoffDraftKey } from '../../utils/chatHandoff';
 import { withDictation } from '../../utils/dictation';
@@ -19,11 +21,6 @@ import {
 } from '../../utils/chat';
 import { draftKey as composerDraftKey, restoreDraft, type KeptDraft } from '../../utils/chatDraft';
 
-const INSTALL_URLS: Record<ChatProviderId, string> = {
-  'claude-code': 'https://claude.com/product/claude-code',
-  codex: 'https://github.com/openai/codex',
-  copilot: 'https://github.com/features/copilot/cli',
-};
 const MAX_CHARS = 20_000;
 
 const sendIcon = (
@@ -194,6 +191,7 @@ export default function ChatConversation({ chat, composerRef, pathname, onSettin
                 onRetry={() => retry(m)}
                 onNew={() => chat.startNew()}
                 onUse={(id) => void chat.setChoice({ provider: id, model: null, effort: null })}
+                workspace={chat.workspace ?? undefined}
               />
             ) : null}
           />
@@ -218,7 +216,7 @@ export default function ChatConversation({ chat, composerRef, pathname, onSettin
             title={t('chat.notReadyTitle', { tool: provider!.label })}
             action={(
               <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-                <Button size="sm" onClick={() => void chat.refreshProviders(true)} loading={chat.checking}>{t('chat.checkAgain')}</Button>
+                <ProblemFix assistant={provider!.id} label={provider!.label} source="chat" code={problem.code} onCheck={() => void chat.refreshProviders(true)} checking={chat.checking} workspace={chat.workspace ?? undefined} />
                 {others.slice(0, 1).map((o) => <Button key={o.id} size="sm" variant="ghost" onClick={() => void chat.setChoice({ provider: o.id, model: null, effort: null })}>{t('chat.useOther', { tool: o.label })}</Button>)}
               </div>
             )}
@@ -364,8 +362,9 @@ function ErrorText({ answer, tool, locale }: { answer: ChatMessage; tool: string
   );
 }
 
-function ErrorActions({ answer, others, busy, onCheck, onRetry, onNew, onUse }: {
+function ErrorActions({ answer, others, busy, onCheck, onRetry, onNew, onUse, workspace }: {
   answer: ChatMessage;
+  workspace?: string;
   others: ProviderStatus[];
   busy: boolean;
   onCheck: () => void;
@@ -374,13 +373,17 @@ function ErrorActions({ answer, others, busy, onCheck, onRetry, onNew, onUse }: 
   onUse: (id: ChatProviderId) => void;
 }) {
   const { t } = useLanguage();
+  const provider = answer.provider ?? null;
+  const fix = provider
+    ? <ProblemFix key="fix" assistant={provider} label={ASSISTANT_LABELS[provider]} source="turn" code={answer.error!.code} onCheck={onCheck} workspace={workspace} />
+    : null;
   const buttons = errorActions(answer.error!.code).flatMap((action) => {
     if (action === 'check_again') return [<Button key={action} size="sm" onClick={onCheck}>{t('chat.checkAgain')}</Button>];
     if (action === 'retry') return [<Button key={action} size="sm" onClick={onRetry} disabled={busy}>{t('chat.tryAgain')}</Button>];
     if (action === 'new_chat') return [<Button key={action} size="sm" onClick={onNew}>{t('chat.startNew')}</Button>];
     return others.map((o) => <Button key={o.id} size="sm" variant="ghost" onClick={() => onUse(o.id)} disabled={busy}>{t('chat.useOther', { tool: o.label })}</Button>);
   });
-  return buttons.length ? <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>{buttons}</div> : null;
+  return buttons.length || fix ? <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>{fix}{buttons}</div> : null;
 }
 
 function NoTool({ providers, chat }: { providers: ProviderStatus[]; chat: ChatState }) {
@@ -393,7 +396,7 @@ function NoTool({ providers, chat }: { providers: ProviderStatus[]; chat: ChatSt
         <div key={p.id} className="gtd-card" style={{ padding: 'var(--space-3)', gap: 'var(--space-1)', fontSize: 'var(--text-sm)' }}>
           <strong>{p.label}</strong>
           {p.problems[0] && <span style={{ color: 'var(--color-text-secondary)' }}>{serverText(p.problems[0].message)}</span>}
-          {!p.installed && <a className="gtd-link" href={INSTALL_URLS[p.id]} target="_blank" rel="noreferrer noopener">{t('chat.install', { tool: p.label })}</a>}
+          {p.problems[0] && <ProblemFix assistant={p.id} label={p.label} source="chat" code={p.problems[0].code} onCheck={() => void chat.refreshProviders(true)} checking={chat.checking} hide={['check_again']} workspace={chat.workspace ?? undefined} />}
         </div>
       ))}
       <div>

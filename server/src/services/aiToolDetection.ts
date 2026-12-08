@@ -48,6 +48,11 @@ const TOOLS: ToolDefinition[] = [
   },
 ];
 
+/** The tool maker's page that says how to install it. */
+export function installUrl(id: AiTool): string {
+  return TOOLS.find((tool) => tool.id === id)!.install_url;
+}
+
 /**
  * Folders where these tools usually install. Apps opened from the Dock or Start menu often get a short PATH
  * without them, so they are searched too.

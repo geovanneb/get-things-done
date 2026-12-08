@@ -5,8 +5,10 @@ import Card from '@/components/common/Card';
 import Modal from '@/components/common/Modal';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
+import ProblemFix from '@/components/common/ProblemFix';
 import { apiGet, apiPut } from '@/utils/api';
-import { autoPrepareView, confirmation, confirmedAccount, type RunnerCheck } from '@/utils/autoPrepare';
+import { autoPrepareView, confirmation, confirmedAccount, type AutoPrepareIssue, type RunnerCheck } from '@/utils/autoPrepare';
+import { assistantOf } from '@/utils/problemFix';
 import type { MeetingDigest, RunnerStatus } from '@/types';
 
 /**
@@ -45,6 +47,13 @@ export function AutoPrepareSwitch({ job, onChanged }: { job: MeetingDigest; onCh
   }, [checkRunner]);
 
   const view = autoPrepareView(job.settings, runner, job.state.analysis?.status);
+  /** The runner problem's own fix buttons (#522); Check again checks the runner (and the dialog's check) again. */
+  const fixFor = (issue: AutoPrepareIssue, check: RunnerCheck, forDialog: boolean) => {
+    if (issue.code === 'runner_unknown') return <span><Button size="sm" onClick={() => checkRunner(forDialog)}>{t('problemFix.checkAgain')}</Button></span>;
+    if (issue.code !== 'runner_not_ready' || !issue.problem) return null;
+    return <ProblemFix assistant={assistantOf(check?.id)} label={check?.label ?? 'Claude Code'} source="runner" code={issue.problem} installPage={check?.install_url}
+      onCheck={() => checkRunner(forDialog)} checking={forDialog ? fresh === undefined : runner === undefined} workspace={check?.workspace ?? job.workspace} />;
+  };
   const confirm = confirmation(fresh, { enabled: job.settings.enabled, open_digest: job.open_digest, analyze_open_digest: job.analyze_open_digest });
 
   const open = () => {
@@ -97,7 +106,10 @@ export function AutoPrepareSwitch({ job, onChanged }: { job: MeetingDigest; onCh
             : issue.code === 'account_changed'
               ? <Button size="sm" disabled={saving} onClick={open}>{t('autoPrepare.checkAndConfirm')}</Button>
               : undefined}>
-          {issue.fix}
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+            <span>{issue.fix}</span>
+            {fixFor(issue, runner, false)}
+          </span>
         </Notice>
       ))}
       {error && !asking && <Notice tone="critical">{t('autoPrepare.notSaved', { error })}</Notice>}
@@ -115,7 +127,12 @@ export function AutoPrepareSwitch({ job, onChanged }: { job: MeetingDigest; onCh
             {confirm.lines.map((line) => <li key={line}>{line}</li>)}
           </ul>
           {confirm.warnings.map((issue) => (
-            <Notice key={issue.code} tone={issue.tone} title={issue.text}>{issue.fix}</Notice>
+            <Notice key={issue.code} tone={issue.tone} title={issue.text}>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                <span>{issue.fix}</span>
+                {fixFor(issue, fresh, true)}
+              </span>
+            </Notice>
           ))}
           {error && <Notice tone="critical">{t('autoPrepare.notSaved', { error })}</Notice>}
         </div>

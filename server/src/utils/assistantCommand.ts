@@ -33,6 +33,19 @@ export function windowsAssistantScript(workspace: string, program: Program, prom
 }
 
 /**
+ * A PowerShell script as `-EncodedCommand` takes it: base64 of its UTF-16LE code units, as they are. Only base64
+ * letters reach the calling shell, so nothing in the script can be read as cmd or PowerShell syntax on the way.
+ */
+export function encodePowerShell(script: string): string {
+  let binary = '';
+  for (let i = 0; i < script.length; i++) {
+    const unit = script.charCodeAt(i);
+    binary += String.fromCharCode(unit & 0xff, unit >>> 8);
+  }
+  return btoa(binary);
+}
+
+/**
  * A pasteable assistant command, with `prompt` sent when it starts. Windows keeps the path and the prompt out of the
  * calling shell entirely.
  */
@@ -40,13 +53,7 @@ export function assistantCommand(workspace: string, program: Program, windows = 
   if (windows) {
     // The launcher opens cmd, but users may paste into PowerShell instead. An ASCII-only invocation is safe in both;
     // PowerShell decodes the UTF-16LE script (code units as they are) and receives the workspace as a literal path.
-    const script = windowsAssistantScript(workspace, program, prompt);
-    let binary = '';
-    for (let i = 0; i < script.length; i++) {
-      const unit = script.charCodeAt(i);
-      binary += String.fromCharCode(unit & 0xff, unit >>> 8);
-    }
-    return `powershell -NoProfile -EncodedCommand ${btoa(binary)}`;
+    return `powershell -NoProfile -EncodedCommand ${encodePowerShell(windowsAssistantScript(workspace, program, prompt))}`;
   }
   const quote = (text: string) => "'" + text.replace(/'/g, "'\\''") + "'";
   const args = promptArgs(program, prompt).map((arg) => ` ${quote(arg)}`).join('');

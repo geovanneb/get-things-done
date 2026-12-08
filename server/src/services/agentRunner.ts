@@ -6,7 +6,7 @@ import { spawn, ChildProcess } from 'child_process';
 import { createHash } from 'crypto';
 import { EventEmitter } from 'events';
 import { WorkspaceService, selectedWorkspacePath, withWorkspacePath } from './workspace';
-import { findCommand } from './aiToolDetection';
+import { findCommand, installUrl } from './aiToolDetection';
 import { ContextUpdateService, proposalTarget, updateId } from './contextUpdateService';
 import { categoryIds } from './contextCategories';
 import { GATE_TOOL, readGateLog, removeApprovalGate, writeApprovalGate, type ApprovalGate } from './approvalGate';
@@ -114,6 +114,10 @@ export interface RunnerStatus {
    * points to. Null when not signed in.
    */
   account?: RunnerAccount | null;
+  /** The workspace the check was made for (GET /api/runner). */
+  workspace?: string;
+  /** Not installed: the tool maker's page that says how to install it (#522). */
+  install_url?: string;
   /** The config folder the check used (`CLAUDE_CONFIG_DIR`); null for the default. */
   config_folder?: string | null;
   /** accountFingerprint of this check: what a hands-off confirmation keeps and compares. */
@@ -191,7 +195,7 @@ const MAX_LINE = 1024 * 1024;
 const MAX_HEARD = 500;
 
 /** Variables that would make Claude Code use an API account or another provider instead of the user's plan. */
-const BILLING_OVERRIDES = [
+export const BILLING_OVERRIDES = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_BEDROCK_BASE_URL',
   'ANTHROPIC_VERTEX_BASE_URL', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_FOUNDRY_RESOURCE',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
@@ -447,7 +451,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     const base = { id: this.id, label: this.label };
     const bin = this.binary();
     if (!bin) {
-      return { ...base, installed: false, logged_in: null, trusted: null, problems: [{ code: 'not_installed', message: 'Claude Code is not installed on this computer. Install it, sign in once, then try again.' }] };
+      return { ...base, installed: false, logged_in: null, trusted: null, problems: [{ code: 'not_installed', message: 'Claude Code is not installed on this computer. Install it, sign in once, then try again.' }], install_url: installUrl('claude-code') };
     }
     const problems: RunnerStatus['problems'] = [];
     // One environment for the whole check, so the sign-in and the trust come from the same config folder.
@@ -692,8 +696,10 @@ const recentKey = (workspace: string, id: string) => `${workspace}\0${id}`;
 export class AgentRunnerService {
   constructor(private readonly adapter: AgentRunnerAdapter = new ClaudeCodeAdapter()) {}
 
-  status(): Promise<RunnerStatus> {
-    return this.adapter.status(workspaceService.getWorkspacePath());
+  async status(): Promise<RunnerStatus> {
+    const workspace = workspaceService.getWorkspacePath();
+    // Which workspace this check is for: a fix the page offers for it is bound to it (#522).
+    return { ...(await this.adapter.status(workspace)), workspace };
   }
 
   private runDir(workspace: string): string {

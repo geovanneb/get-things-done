@@ -22,6 +22,8 @@ export interface AutoPrepareIssue {
   text: string;
   /** What to do about it. */
   fix: string;
+  /** The runner's problem code, for its fix buttons (#522); runner_not_ready only. */
+  problem?: string;
 }
 
 export interface AutoPrepareView {
@@ -47,7 +49,7 @@ export function runnerIssue(runner: RunnerCheck): AutoPrepareIssue | null {
   if (runner === null) return { code: 'runner_unknown', tone: 'warning', text: tr('autoPrepare.runnerUnknown'), fix: tr('autoPrepare.runnerUnknownFix') };
   const problem = runner.problems[0];
   if (!problem && runner.installed) return null;
-  return { code: 'runner_not_ready', tone: 'critical', text: tr('autoPrepare.runnerNotReady', { label: runner.label }), fix: serverText(problem?.message) ?? '' };
+  return { code: 'runner_not_ready', tone: 'critical', text: tr('autoPrepare.runnerNotReady', { label: runner.label }), fix: serverText(problem?.message) ?? '', problem: problem?.code ?? 'not_installed' };
 }
 
 /** The switch's state, a line on what it does now, and each thing that keeps it from working, with what to fix. */

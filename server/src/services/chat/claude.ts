@@ -125,11 +125,11 @@ export class ClaudeChatAdapter implements ChatAdapter {
     const runner = await this.runner.status(workspace);
     // Trust only matters for the workspace's allow rules, which a read-only chat never needs: not a problem here.
     const problems: ChatProblem[] = runner.problems.filter((p) => p.code !== 'not_trusted').map((p) => ({
-      code: p.code === 'not_logged_in' ? 'not_signed_in' : p.code === 'auth_unknown' || p.code === 'account_folder' ? 'check_failed' : p.code,
+      code: p.code === 'not_logged_in' ? 'not_signed_in' : p.code === 'auth_unknown' ? 'check_failed' : p.code,
       message: p.message,
     }));
     const bin = this.binary();
-    const models = runner.installed && bin && !problems.some((p) => p.code === 'not_signed_in' || p.code === 'check_failed')
+    const models = runner.installed && bin && !problems.some((p) => p.code === 'not_signed_in' || p.code === 'check_failed' || p.code === 'account_folder')
       ? await this.listModels(bin, options.fresh === true)
       : [];
     return {

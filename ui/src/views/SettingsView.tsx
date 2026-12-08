@@ -27,6 +27,7 @@ import UpdatesSettings from '@/components/settings/UpdatesSettings';
 import InstructionUpdates from '@/components/settings/InstructionUpdates';
 import RunNoticeSettings from '@/components/settings/RunNoticeSettings';
 import AssistantAccountsSettings from '@/components/settings/AssistantAccountsSettings';
+import RunnerProblem from '@/components/settings/RunnerProblem';
 import TranscriptionSettings from '@/components/settings/TranscriptionSettings';
 import DeviceSettings from '@/components/settings/DeviceSettings';
 import SidebarSettings from '@/components/settings/SidebarSettings';
@@ -554,7 +555,7 @@ export default function SettingsView() {
   // A meeting waiting for a model that is not downloaded links here (#483): show Transcription once the page is drawn.
   const location = useLocation();
   useEffect(() => {
-    if (!loading && location.hash === '#transcription') document.getElementById('transcription')?.scrollIntoView({ block: 'start' });
+    if (!loading && (location.hash === '#transcription' || location.hash === '#assistant-accounts')) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
   }, [loading, location.hash, location.key]);
 
   const handleBrowse = async () => {
@@ -832,9 +833,14 @@ export default function SettingsView() {
         <CleanupPointer />
       </Card>
 
-      <Card title={t('assistantAccounts.title')}>
-        <AssistantAccountsSettings />
-      </Card>
+      <div id="assistant-accounts">
+        <Card title={t('assistantAccounts.title')}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+            <RunnerProblem />
+            <AssistantAccountsSettings />
+          </div>
+        </Card>
+      </div>
 
       <Card title={t('notifications')}>
         <RunNoticeSettings />
