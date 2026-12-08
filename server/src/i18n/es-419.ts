@@ -1345,6 +1345,8 @@ export default {
   "speakerNaming.use": "Usar",
   "speakerNaming.isNot": "{label} no es {name}",
   "speakerNaming.notThem": "No es esa persona",
+  "speakerNaming.onlyExpectedPersonLeft": "La única persona esperada que aún no tiene nombre: {strong}",
+  "speakerNaming.useName": "Usar nombre",
   "speakerNaming.nameOf": "Nombre de {label}",
   "speakerNaming.aNameNotAStakeholder": "Un nombre, no una parte interesada",
   "speakerNaming.saveName": "Guardar nombre",
