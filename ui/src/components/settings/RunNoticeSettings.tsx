@@ -3,6 +3,7 @@ import { useLanguage } from '@/i18n/LanguageProvider';
 import React from 'react';
 import Button from '@/components/common/Button';
 import Toggle from '@/components/common/Toggle';
+import MoreInfo from '@/components/common/MoreInfo';
 import { isDesktopApp } from '@/utils/desktop';
 import { runNoticesOn, setRunNoticesOn } from '@/utils/runNotices';
 
@@ -21,9 +22,9 @@ export default function RunNoticeSettings() {
         <Toggle id="run-notices" checked={on} label={t('runNoticeLabel')} onChange={change} />
         <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <label htmlFor="run-notices" style={{ fontSize: 'var(--text-sm)', cursor: 'pointer' }}>{t('runNoticeLabel')}</label>
-          <span style={note}>
-            {rich(t, 'runNoticeSettings.forRunsStartedFromThe', { value: isDesktopApp() ? t('runNoticeSettings.keptInApp') : t('runNoticeSettings.keptInBrowser') })}
-          </span>
+          <MoreInfo summary={t('runNoticeMore')}>
+            <p>{rich(t, 'runNoticeSettings.forRunsStartedFromThe', { value: isDesktopApp() ? t('runNoticeSettings.keptInApp') : t('runNoticeSettings.keptInBrowser') })}</p>
+          </MoreInfo>
         </span>
       </div>
       {on && browser && permission === 'default' && (
