@@ -418,7 +418,7 @@ test('refused: an unknown assistant, one not installed, an account that cannot b
   assert.equal(calls.length, 2);
 });
 
-test('routes: the server\'s workspace with the account chosen in Settings, whatever the request names; a stale dialog is refused', { skip: !posix }, async (t) => {
+test('routes: the server\'s workspace with the account chosen in Settings, whatever the request names; a stale dialog is refused', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, async (t) => {
   resetTerminalCooldown();
   const { root, workspace } = await folders(t);
   const other = path.join(root, 'Fictional other workspace');
@@ -435,12 +435,19 @@ test('routes: the server\'s workspace with the account chosen in Settings, whate
   process.env['PATH'] = [bin, '/usr/bin', '/bin'].join(path.delimiter);
   process.env['ESB_WORKSPACE_PATH'] = workspace;
   process.env['CLAUDE_CODE_OAUTH_TOKEN'] = 'fictional-token';
-  const { open, calls } = recorder();
-  terminalHooks.open = open;
+  // macOS opens the window with /usr/bin/open; Linux starts a terminal emulator, here a fictional one on PATH that
+  // runs the script as a window would. Either way, the call is recorded and nothing opens.
+  const mac = recorder();
+  const linux = emulators(() => 'starts');
+  if (process.platform === 'linux') await fsp.writeFile(path.join(bin, 'x-terminal-emulator'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const calls = process.platform === 'darwin' ? mac.calls : linux.calls;
+  terminalHooks.open = mac.open;
+  terminalHooks.spawn = linux.spawn;
   let listener: ReturnType<express.Express['listen']> | null = null;
   // Cleaned up in `finally`, not an after-hook: the scripts sit in the system's temporary folder.
   const cleanup = async () => {
     terminalHooks.open = undefined;
+    terminalHooks.spawn = undefined;
     listener?.close();
     // The route writes its script in the system's temporary folder; the stub never ran it, so it is removed here.
     for (const call of calls) {
