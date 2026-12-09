@@ -14,7 +14,8 @@ import React from 'react';
  *  variant="section"  a group of cards a page keeps closed, such as Advanced settings; `description` says what is in it
  *
  * `openSignal` opens it from code each time it changes to a new value: pass one per visit of a link that points inside
- * it, so following the link again reopens what the person closed. It never closes it.
+ * it, so following the link again reopens what the person closed. It never closes it. `onToggle` tells the page when
+ * the person opens or closes it, for a page that shows more while it is open.
  */
 export default function MoreInfo({
   summary,
@@ -23,6 +24,7 @@ export default function MoreInfo({
   variant = 'inline',
   defaultOpen = false,
   openSignal,
+  onToggle,
   id,
   className,
   style,
@@ -33,6 +35,7 @@ export default function MoreInfo({
   variant?: 'inline' | 'section';
   defaultOpen?: boolean;
   openSignal?: string | number | null;
+  onToggle?: (open: boolean) => void;
   id?: string;
   className?: string;
   style?: React.CSSProperties;
@@ -45,7 +48,8 @@ export default function MoreInfo({
   }, [openSignal]);
   const classes = ['gtd-more', variant === 'section' && 'gtd-more--section', className].filter(Boolean).join(' ');
   return (
-    <details ref={ref} id={id} className={classes} open={defaultOpen || undefined} style={style}>
+    <details ref={ref} id={id} className={classes} open={defaultOpen || undefined} style={style}
+      onToggle={onToggle ? (e) => onToggle(e.currentTarget.open) : undefined}>
       <summary className="gtd-more__summary">
         {variant === 'inline' && (
           <svg className="gtd-more__icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">

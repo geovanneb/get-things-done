@@ -4,6 +4,7 @@ import React from 'react';
 import Badge from '@/components/common/Badge';
 import Button from '@/components/common/Button';
 import Input from '@/components/common/Input';
+import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
@@ -94,7 +95,14 @@ export default function AssistantAccountsSettings({ only, prepareSignIn = false,
   const installed = data.assistants.filter((a) => a.installed && (!only || a.id === only));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-      {!only && <p style={small}>{t('assistantAccounts.intro')}</p>}
+      {!only && (
+        <div>
+          <p style={small}>{t('assistantAccounts.introShort')}</p>
+          <MoreInfo summary={t('assistantAccounts.introMore')}>
+            <p>{t('assistantAccounts.intro')}</p>
+          </MoreInfo>
+        </div>
+      )}
       {error && <Notice tone="critical">{error}</Notice>}
       {installed.length === 0 && <Notice tone="info">{t('assistantAccounts.noneInstalled')}</Notice>}
       {installed.map((view) => (
@@ -244,6 +252,14 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
   const methods = offeredMethods(view, pendingAccount, details);
   const methodLabel = (m: AssistantSignInMethod) => (m === 'sso' ? t('assistantAccounts.methodSso') : m === 'console' ? t('assistantAccounts.methodConsole') : t('assistantAccounts.methodAccount'));
   const signInAccount = signIn ? view.accounts.find((a) => a.folder === signIn.folder) ?? null : null;
+  // A method offered only while the details are open (the per-use console) is not kept once they close: the sign-in
+  // that starts is always one the person can see, with its warning.
+  const closeDetails = (open: boolean) => {
+    setDetails(open);
+    if (!open && pending?.method && !offeredMethods(view, pendingAccount, false).includes(pending.method)) {
+      setPending({ ...pending, method: defaultMethod(view, pendingAccount) });
+    }
+  };
 
   return (
     <section aria-label={t('assistantAccounts.question', { assistant: label })} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
@@ -303,9 +319,9 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
         </div>
       )}
 
-      <details open={details} onToggle={(e) => setDetails((e.target as HTMLDetailsElement).open)} style={{ fontSize: 'var(--text-sm)' }}>
-        <summary style={{ cursor: 'pointer', color: 'var(--color-text-secondary)' }}>{t('assistantAccounts.details')}</summary>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
+      {/* Folders and the terminal sign-in; while open, the sign-in also offers the per-use console method. */}
+      <MoreInfo summary={t('assistantAccounts.detailsNamed')} onToggle={closeDetails}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
           <ul style={{ ...note, paddingLeft: 'var(--space-4)' }}>
             {view.accounts.map((a) => <li key={a.folder ?? ''}>{t('assistantAccounts.folderOf', { account: nameOf(a), folder: a.path_label })}</li>)}
           </ul>
@@ -321,7 +337,7 @@ function AssistantSection({ view, signIn, otherSignInGoing, showResult, busy, ac
             </div>
           )}
         </div>
-      </details>
+      </MoreInfo>
     </section>
   );
 }
