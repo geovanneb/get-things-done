@@ -60,6 +60,13 @@ minor versions may include breaking changes.
   recordings each keep one plain line, with the full explanation under a named question. What matters before choosing
   stays in view: transcription runs offline and sends nothing, voices are remembered only with consent and never
   shared, and **Keep recordings** says what happens to a recording with the current choice.
+- **Assistant accounts, Updates and Instruction updates are shorter.** Each starts with one plain line; the rest is
+  under a named question: **When does a change apply?**, **Folders and terminal sign-in** (was
+  **Details**), **What does the check ask, and where?**, **How do I update by hand?** (the terminal commands, open by
+  itself after a failed update) and **How do I choose?**. The update check still says in view that it does not upload
+  your workspace files, and Instruction updates that your file stays as it is until you choose the app's version.
+  Closing **Folders and terminal sign-in** while signing in now drops the per-use method it offered, so the sign-in
+  that starts is always the one in view.
 
 ## [1.0.1] - 2026-12-02
 

@@ -3,6 +3,7 @@ import React from 'react';
 import Badge from '@/components/common/Badge';
 import Button from '@/components/common/Button';
 import Card from '@/components/common/Card';
+import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import { SegmentedControl } from '@/components/common/Tabs';
 import { useConfirm } from '@/components/common/ConfirmDialog';
@@ -201,7 +202,12 @@ export default function InstructionUpdates() {
         ) : (
           <>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }}>
-              <p style={{ margin: 0, flex: '1 1 260px', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{t('instructionUpdates.intro')}</p>
+              <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{t('instructionUpdates.introShort')}</p>
+                <MoreInfo summary={t('instructionUpdates.introMore')}>
+                  <p>{t('instructionUpdates.intro')}</p>
+                </MoreInfo>
+              </div>
               <Button size="sm" variant="ghost" disabled={saving !== null} onClick={load}>{t('instructionUpdates.checkAgain')}</Button>
             </div>
             <ul className="gtd-list" aria-label={t('instructionUpdates.title')} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}>

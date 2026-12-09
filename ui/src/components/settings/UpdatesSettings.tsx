@@ -5,6 +5,7 @@ import React from 'react';
 import { useLocation } from 'react-router-dom';
 import Button from '@/components/common/Button';
 import Badge from '@/components/common/Badge';
+import MoreInfo from '@/components/common/MoreInfo';
 import Toggle from '@/components/common/Toggle';
 import { apiPost, apiPut } from '@/utils/api';
 import { useApi } from '@/hooks/useApi';
@@ -77,10 +78,9 @@ function NpmUpdate({ status, updating, onUpdate }: { status: AppUpdateStatus; up
       <div style={column}>
         <span><Button variant="primary" size="sm" onClick={onUpdate}>{rich(t, 'updatesSettings.updateToAndRestart', { latest: status.latest })}</Button></span>
         <p style={hint}>{rich(t, 'updatesSettings.stopsTheDashboardInstallsWith', { latest: status.latest })}</p>
-        <details open={Boolean(status.install_error)}>
-          <summary style={{ cursor: 'pointer', fontSize: 'var(--text-sm)', color: 'var(--color-accent)' }}>{t('analysisRun.orRunItYourself')}</summary>
-          <div style={{ ...column, marginTop: 6 }}><Commands commands={status.commands} /></div>
-        </details>
+        <MoreInfo summary={t('analysisRun.orRunItYourself')} defaultOpen={Boolean(status.install_error)}>
+          <div style={column}><Commands commands={status.commands} /></div>
+        </MoreInfo>
       </div>
     );
   }
@@ -88,9 +88,15 @@ function NpmUpdate({ status, updating, onUpdate }: { status: AppUpdateStatus; up
     <div style={column}>
       <p style={hint}>
         {status.install_blocked ? <>{rich(t, 'updatesSettings.canTUpdateFromHere', { install_blocked: status.install_blocked })} </> : null}
-        {t('updatesSettings.toUpdateRunTheseIn')}
+        {t('updatesSettings.byHandShort')}
       </p>
-      <Commands commands={status.commands} />
+      {/* Commands are for whoever runs them; after a failed update they are the way, so they start open. */}
+      <MoreInfo summary={t('updatesSettings.byHandMore')} defaultOpen={Boolean(status.install_error)}>
+        <div style={column}>
+          <p>{t('updatesSettings.toUpdateRunTheseIn')}</p>
+          <Commands commands={status.commands} />
+        </div>
+      </MoreInfo>
     </div>
   );
 }
@@ -150,8 +156,13 @@ function HowToUpdate({ status, updating, onUpdate }: { status: AppUpdateStatus; 
     : t('updatesSettings.thisCopyWasInstalledIn');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <p style={hint}>{intro}</p>
-      <Commands commands={status.commands} />
+      <p style={hint}>{t('updatesSettings.byHandShort')}</p>
+      <MoreInfo summary={t('updatesSettings.byHandMore')} defaultOpen={Boolean(status.install_error)}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <p>{intro}</p>
+          <Commands commands={status.commands} />
+        </div>
+      </MoreInfo>
     </div>
   );
 }
@@ -217,14 +228,20 @@ export default function UpdatesSettings() {
             <Toggle id="update-auto-check" checked={data.auto_check} disabled={busy} label={t('updatesSettings.checkForUpdatesAutomatically')} onChange={(value) => void act(() => apiPut('/api/app/update/settings', { auto_check: value }))} />
             <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <label htmlFor="update-auto-check" style={{ fontSize: 'var(--text-sm)', cursor: busy ? 'not-allowed' : 'pointer' }}>{t('updatesSettings.checkForUpdatesAutomatically')}</label>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', maxWidth: 560 }}>{privacyNote(data.kind)}</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', maxWidth: 560 }}>{t('updatesSettings.privacyShort')}</span>
+              <MoreInfo summary={t('updatesSettings.privacyMore')}>
+                <p>{privacyNote(data.kind)}</p>
+              </MoreInfo>
             </span>
           </div>
         )
         : (
-          <p style={{ ...hint, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', maxWidth: 560 }}>
-            {t('updatesSettings.theDesktopAppAsksGithub')}
-          </p>
+          <div>
+            <p style={{ ...hint, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', maxWidth: 560 }}>{t('updatesSettings.privacyShort')}</p>
+            <MoreInfo summary={t('updatesSettings.privacyMore')}>
+              <p>{t('updatesSettings.theDesktopAppAsksGithub')}</p>
+            </MoreInfo>
+          </div>
         )}
       {notice && <p role="alert" style={{ ...hint, color: 'var(--color-critical)' }}>{notice}</p>}
     </div>
