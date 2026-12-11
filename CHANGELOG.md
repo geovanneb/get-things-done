@@ -18,6 +18,9 @@ minor versions may include breaking changes.
 - **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
   could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
   shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
+- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart.** When a GPU model is not
+  verified on this computer, the recording waits for its CPU counterpart; switching to the downloaded model offered
+  for it was refused. It now waits with the new model and keeps its spoken language.
 
 ## [1.1.0] - 2026-12-11
 
