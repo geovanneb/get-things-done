@@ -382,7 +382,13 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
         ...(first?.files ?? []).map((f) => ({ ...f, at: path.join(existing.dir, FIRST_VERSION, f.name) })),
         ...existing.manifest.audio.map((f) => ({ ...f, at: path.join(existing.dir, 'audio', f.name) })),
       ];
-      for (const f of held) if (files.includes(f.name) && await sameBytes(f.at, f.sha256)) done.add(`${m.id}\0${f.name}`);
+      for (const f of held) {
+        if (!files.includes(f.name)) continue;
+        // Only a file still in materials/ can be removed, so only then is its folder copy read: a recording can be
+        // gigabytes, and a meeting page reads its update's cleanup every time it opens.
+        if (!(await fsp.lstat(path.join(materials, f.name)).then((st) => st.isFile(), () => false))) continue;
+        if (await sameBytes(f.at, f.sha256)) done.add(`${m.id}\0${f.name}`);
+      }
       continue;
     }
     if (existing) continue;

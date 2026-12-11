@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -498,6 +499,32 @@ test('with Keep recordings, a reviewed meeting\'s recording moves to its folder 
   assert.deepEqual([call.kind, call.state, call.playable, call.readable], ['recording', 'present', true, true]);
   assert.match(await history.audio('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /meetings[/\\]MQ-2026-0003[/\\]audio[/\\]MQ-2026-0003-call\.wav$/);
   assert.match(await history.text('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /Dual Lane/, 'read through its transcript');
+});
+
+test('only a recording its folder holds offers Transcribe again; one played from its update says why, and opening reads no audio', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  // Kept files but not Keep recordings: the audio plays from the update, its text has a folder.
+  await recordedDigest(ws, 'CU-2026-0001', { keep_recordings: false, keep_materials: true });
+  await updates.close('CU-2026-0001');
+  const only = (await history.detail('MQ-2026-0003')).sources.find((s) => s.name === 'call.wav')!;
+  assert.deepEqual([only.playable, only.retranscribable], [true, false]);
+  const listed = (await history.list()).find((m) => m.id === 'MQ-2026-0003')!;
+  assert.equal(listed.update.keeps_files, true, 'so deleting it can say its update keeps a copy');
+
+  const ws2 = await workspace(t);
+  await recordedDigest(ws2, 'CU-2026-0002');
+  await updates.close('CU-2026-0002');
+  const call = (await history.detail('MQ-2026-0003')).sources.find((s) => s.name === 'call.wav')!;
+  assert.deepEqual([call.playable, call.retranscribable], [true, true]);
+  // Released and moved: opening the meeting again reads none of its recording to check it.
+  const reads: string[] = [];
+  const original = fs.createReadStream;
+  const spy = t.mock.method(fs, 'createReadStream', (...args: Parameters<typeof fs.createReadStream>) => { reads.push(String(args[0])); return original(...args); });
+  await history.detail('MQ-2026-0003');
+  await history.detail('MQ-2026-0003');
+  spy.mock.restore();
+  assert.deepEqual(reads.filter((r) => r.endsWith('.wav')), []);
 });
 
 test('the Meetings rule removes a kept recording with its meeting; a digest kept before stays as it was', async (t) => {

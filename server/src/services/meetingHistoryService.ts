@@ -43,7 +43,7 @@ export interface HistoryMeeting {
   /** The shown record's own meeting date, empty when the record has none (never a fallback such as the update's date). */
   record_date: string;
   recorded: boolean;
-  update: { id: string; title: string; status: UpdateStatus; created_at: string; analyzed_at: string | null; applied_at: string | null; context_changed: boolean };
+  update: { id: string; title: string; status: UpdateStatus; created_at: string; analyzed_at: string | null; applied_at: string | null; context_changed: boolean; keeps_files?: boolean };
   /** `revision` is the record's version: it changes whenever its content does. */
   record: { id: string; revision: string; confirmation: MeetingRecord['confirmation']; confirmed_at: string | null; link: RecordLink | null } | null;
   /**
@@ -87,6 +87,8 @@ export interface MeetingSource {
   readable: boolean;
   /** A recording whose audio is here to play (`GET /api/meetings/:id/audio/:file`). False when only its transcript is kept. */
   playable: boolean;
+  /** A recording its meeting's folder holds, so it can be transcribed again (only those can). */
+  retranscribable: boolean;
   /** Why it is not here, when it is not. */
   missing: string | null;
 }
@@ -295,6 +297,8 @@ function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string> | null, 
       id: u.id, title: u.title, status: u.status, created_at: u.created_at, analyzed_at: u.analyzed_at, applied_at: u.applied_at,
       // Something reviewed in it was changed in the context. A digest changes the context as one update, not per meeting.
       context_changed: u.proposals.some((p) => p.decision === 'accepted' && (p.outcome === 'applied' || p.outcome === 'merged' || (p.action === 'remove' && Boolean(p.outcome) && p.outcome !== 'skipped'))),
+      // Its update keeps its own copy of the original files: deleting the meeting does not delete those.
+      ...(u.keep_materials ? { keeps_files: true } : {}),
     },
     record: record ? { id: record.id, revision: record.revision, confirmation: record.confirmation, confirmed_at: record.confirmed_at, link: m.link } : null,
     record_owner: record ? { update_id: current ? chain!.head!.update_id : u.id, record_id: record.id } : null,
@@ -383,13 +387,14 @@ export class MeetingHistoryService {
           // A kept recording is read through its transcript, like any original with a readable copy.
           readable: kind === 'transcript' || kind === 'notes' || (kind === 'recording' && Boolean(copy)),
           playable: kind === 'recording' && !deleted && present.has(file),
+          retranscribable: kind === 'recording' && !deleted && present.has(file) && Boolean(folder?.manifest.audio.some((a) => a.name === file)),
           missing: isPresent ? null : why(names),
         };
       });
     // A recording whose audio left the queue without going into the digest (Keep recordings off).
     const digest = meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id) : undefined;
     for (const r of digest?.recordings ?? []) {
-      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, missing: 'Removed when it went into the digest (Keep recordings is off).' });
+      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, missing: 'Removed when it went into the digest (Keep recordings is off).' });
     }
     const order = { transcript: 0, notes: 1, recording: 2, file: 3 };
     sources.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
