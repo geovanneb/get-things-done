@@ -15,6 +15,12 @@ const MAX_BACKLOG = 30 * 60 * BYTES_PER_SECOND;
 /** The server's answer: stored up to `offset`; try again later; or a refusal, with where it stands if it knows. */
 export type SendResult = { ok: true; offset: number } | { ok: false; retry: true } | { ok: false; retry: false; message: string; offset?: number };
 
+/** The server's answer to finishing the recording at an offset; `offset` is what it holds, when it says. */
+export type FinishResult = { ok: true } | { ok: false; retry: true } | { ok: false; retry: false; message: string; offset?: number };
+
+/** How saving ended: finished at `offset` (bytes the server holds), refused, or discarded meanwhile. */
+export type CompleteResult = { ok: true; offset: number } | { ok: false; message: string } | { ok: false; discarded: true };
+
 export interface UploaderOptions {
   send: (offset: number, block: Uint8Array) => Promise<SendResult>;
   sleep?: (ms: number) => Promise<void>;
@@ -30,10 +36,21 @@ export class RecordingUploader {
   captured = 0;
   /** Why recording cannot go on; what was saved stays on the server. */
   failed: string | null = null;
+  /** The last try could not reach the server: it is tried again. */
+  offline = false;
+  /** The user stopped waiting for the unsent audio (see `abandon`): it was never saved and is not counted as saved. */
+  gaveUp = false;
+  /** Bytes that were dropped that way. */
+  abandoned = 0;
   private waiting: Uint8Array[] = [];
   private backlog = 0;
   private running: Promise<void> | null = null;
   private cancelled = false;
+  /** Ends a wait or a send at once: on giving up (sending stops) or on cancel (everything stops). */
+  private haltSending!: () => void;
+  private readonly sendingHalted = new Promise<void>((r) => { this.haltSending = r; });
+  private haltAll!: () => void;
+  private readonly allHalted = new Promise<void>((r) => { this.haltAll = r; });
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxBacklog: number;
   private readonly maxBlock: number;
@@ -50,7 +67,7 @@ export class RecordingUploader {
   }
 
   add(bytes: Uint8Array): void {
-    if (this.failed || this.cancelled) return;
+    if (this.failed || this.cancelled || this.gaveUp) return;
     if (this.backlog + bytes.length > this.maxBacklog) {
       this.fail(tr('recordingUpload.theServerCouldNotBe'));
       return;
@@ -79,6 +96,62 @@ export class RecordingUploader {
     this.cancelled = true;
     this.waiting = [];
     this.backlog = 0;
+    this.haltSending();
+    this.haltAll();
+  }
+
+  /**
+   * Stops trying to send what the server has not confirmed: those bytes are dropped and never count as saved. What
+   * the server confirmed stays, and `complete` finishes the recording with it. Returns the bytes dropped.
+   */
+  abandon(): number {
+    if (this.cancelled || this.failed || this.gaveUp) return 0;
+    this.gaveUp = true;
+    this.abandoned = this.backlog;
+    this.waiting = [];
+    this.backlog = 0;
+    this.haltSending();
+    this.options.onChange?.();
+    return this.abandoned;
+  }
+
+  /**
+   * Sends everything (retrying through outages until `abandon` or `cancel`), then finishes the recording on the
+   * server at the confirmed offset, retrying that too until the server can be reached again.
+   */
+  async complete(finish: (offset: number) => Promise<FinishResult>): Promise<CompleteResult> {
+    await this.flush();
+    if (this.cancelled) return { ok: false, discarded: true };
+    if (this.failed) return { ok: false, message: this.failed };
+    let offset = this.saved;
+    for (let attempt = 0; ;) {
+      let result: FinishResult | undefined;
+      try {
+        result = await Promise.race([finish(offset), this.allHalted.then(() => undefined)]);
+      } catch {
+        result = { ok: false, retry: true };
+      }
+      if (this.cancelled || !result) return { ok: false, discarded: true };
+      if (result.ok) {
+        this.offline = false;
+        this.saved = offset;
+        this.options.onChange?.();
+        return { ok: true, offset };
+      }
+      if (result.retry) {
+        this.offline = true;
+        this.options.onChange?.();
+        await Promise.race([this.sleep(Math.min(30_000, 1000 * 2 ** attempt)), this.allHalted]);
+        attempt++;
+        continue;
+      }
+      // The server stored more than was confirmed here (a reply lost after giving up): it is saved, so it is kept.
+      if (result.offset !== undefined && result.offset > offset && result.offset <= this.captured) {
+        offset = result.offset;
+        continue;
+      }
+      return { ok: false, message: result.message };
+    }
   }
 
   /** The next bytes to send, without taking them off the queue: they go only once they are stored. */
@@ -104,13 +177,15 @@ export class RecordingUploader {
   }
 
   private async pump(): Promise<void> {
-    for (let attempt = 0; this.backlog > 0 && !this.failed && !this.cancelled;) {
-      let result: SendResult;
+    for (let attempt = 0; this.backlog > 0 && !this.failed && !this.cancelled && !this.gaveUp;) {
+      let result: SendResult | undefined;
       try {
-        result = await this.options.send(this.saved, this.peek());
+        // Given up or cancelled while this send is out: stop waiting for it. Finishing checks what the server holds.
+        result = await Promise.race([this.options.send(this.saved, this.peek()), this.sendingHalted.then(() => undefined)]);
       } catch {
         result = { ok: false, retry: true };
       }
+      if (!result || this.gaveUp) { this.offline = false; this.options.onChange?.(); return; }
       // It ended while this send was out: the queue is gone, but what the server stored still counts.
       if (this.failed || this.cancelled) {
         if (result.ok) this.saved = Math.max(this.saved, result.offset);
@@ -123,9 +198,13 @@ export class RecordingUploader {
         this.drop(stored);
         this.saved += stored;
         attempt = 0;
+        this.offline = false;
         this.options.onChange?.();
       } else if (result.retry) {
-        await this.sleep(Math.min(30_000, 1000 * 2 ** attempt));
+        this.offline = true;
+        this.options.onChange?.();
+        // Through a short outage it keeps trying; `abandon` or `cancel` ends the wait at once.
+        await Promise.race([this.sleep(Math.min(30_000, 1000 * 2 ** attempt)), this.sendingHalted]);
         attempt++;
       } else {
         this.fail(result.message);

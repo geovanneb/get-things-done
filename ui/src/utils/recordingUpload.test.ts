@@ -1,7 +1,7 @@
 /**
  * Unit tests for the recording uploader. Run with: npm run test:recording-upload --workspace=ui
  */
-import { RecordingUploader, type SendResult } from './recordingUpload';
+import { RecordingUploader, type CompleteResult, type FinishResult, type SendResult } from './recordingUpload';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -24,6 +24,133 @@ function server(script: (offset: number, block: Uint8Array) => SendResult | null
   return { stored, send };
 }
 const noWait = async () => {};
+
+/** A fake clock: a wait ends only when the test moves time on. */
+function fakeClock() {
+  const pending: (() => void)[] = [];
+  const waits: number[] = [];
+  return {
+    waits,
+    sleep: (ms: number) => new Promise<void>((resolve) => { waits.push(ms); pending.push(resolve); }),
+    /** Ends every wait so far, then lets the uploader run until it waits again. */
+    async tick() { for (const r of pending.splice(0)) r(); await settle(); },
+  };
+}
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** Watches a promise without awaiting it. */
+function watch<T>(promise: Promise<T>) {
+  const box: { done: boolean; value?: T } = { done: false };
+  void promise.then((value) => { box.done = true; box.value = value; });
+  return box;
+}
+
+/** A fictional server that can be cut off: stores audio and finishes the recording only while reachable. */
+function outage() {
+  const stored: number[] = [];
+  const finished: number[] = [];
+  const state = { online: true };
+  const send = async (offset: number, block: Uint8Array): Promise<SendResult> => {
+    if (!state.online) return { ok: false, retry: true };
+    if (offset !== stored.length) return { ok: false, retry: false, message: 'gap', offset: stored.length };
+    stored.push(...block);
+    return { ok: true, offset: stored.length };
+  };
+  const finish = async (offset: number): Promise<FinishResult> => {
+    if (!state.online) throw new Error('offline');
+    if (offset !== stored.length) return { ok: false, retry: false, message: 'Audio is still on its way', offset: stored.length };
+    finished.push(offset);
+    return { ok: true };
+  };
+  return { stored, finished, state, send, finish };
+}
+
+async function stopAndSave(): Promise<void> {
+  // Stop and save while the server is away: it keeps trying, and never fails on its own.
+  const net = outage();
+  const clock = fakeClock();
+  const keepTrying = new RecordingUploader({ send: net.send, sleep: clock.sleep, maxBlock: 4 });
+  keepTrying.add(bytes(4));
+  await keepTrying.flush();
+  net.state.online = false;
+  keepTrying.add(bytes(4, 2));
+  const saving = watch(keepTrying.complete(net.finish));
+  await settle();
+  for (let i = 0; i < 8; i++) await clock.tick();
+  check('stop and save keeps retrying through an outage, waiting at most 30 s', !saving.done && !keepTrying.failed && keepTrying.offline
+    && clock.waits.length >= 8 && Math.max(...clock.waits) === 30_000 && keepTrying.saved === 4 && keepTrying.unsaved === 4, clock.waits.join(','));
+  net.state.online = true;
+  await clock.tick();
+  check('when the network returns, everything is sent and the recording is finished with all of it',
+    saving.done && (saving.value as CompleteResult).ok && net.finished.join() === '8' && keepTrying.saved === 8 && !keepTrying.offline);
+
+  // The user stops waiting: what the server confirmed is finished at once, the unsent tail is never called saved.
+  const net2 = outage();
+  const clock2 = fakeClock();
+  const givingUp = new RecordingUploader({ send: net2.send, sleep: clock2.sleep, maxBlock: 4 });
+  givingUp.add(bytes(4));
+  await givingUp.flush();
+  net2.state.online = false;
+  givingUp.add(bytes(6, 2));
+  const saving2 = watch(givingUp.complete(net2.finish));
+  await clock2.tick();
+  net2.state.online = true; // the server is back, but the page is still waiting out a retry
+  const dropped = givingUp.abandon();
+  await settle();
+  check('giving up drops only the unsent bytes and finishes with the confirmed ones, without waiting for the clock',
+    dropped === 6 && givingUp.abandoned === 6 && saving2.done && JSON.stringify(saving2.value) === JSON.stringify({ ok: true, offset: 4 })
+    && net2.finished.join() === '4' && net2.stored.length === 4 && givingUp.saved === 4 && givingUp.unsaved === 0);
+
+  // Given up while the server is still away: it finishes with the confirmed audio once contact returns.
+  const net3 = outage();
+  const clock3 = fakeClock();
+  const later = new RecordingUploader({ send: net3.send, sleep: clock3.sleep, maxBlock: 4 });
+  later.add(bytes(4));
+  await later.flush();
+  net3.state.online = false;
+  later.add(bytes(4, 2));
+  const saving3 = watch(later.complete(net3.finish));
+  await clock3.tick();
+  later.abandon();
+  await settle();
+  for (let i = 0; i < 3; i++) await clock3.tick();
+  check('after giving up it waits for the server to finish, and never counts the dropped audio', !saving3.done && later.offline && later.saved === 4 && net3.finished.length === 0);
+  net3.state.online = true;
+  await clock3.tick();
+  check('when contact returns the recording is finished with what the server confirmed',
+    saving3.done && JSON.stringify(saving3.value) === JSON.stringify({ ok: true, offset: 4 }) && net3.finished.join() === '4' && later.saved === 4);
+
+  // A send that never answers: giving up does not wait for it, and audio the server did store is kept.
+  const hung = outage();
+  let release!: (r: SendResult) => void;
+  let first = true;
+  const stuck = new RecordingUploader({
+    send: (offset, block) => {
+      if (first) { first = false; return new Promise((r) => { release = r; void hung.send(offset, block); }); }
+      return hung.send(offset, block);
+    },
+    sleep: fakeClock().sleep, maxBlock: 4,
+  });
+  stuck.add(bytes(4));
+  const saving4 = watch(stuck.complete(hung.finish));
+  await settle();
+  stuck.abandon();
+  await settle();
+  check('a send that never answers does not hold up giving up; what the server stored meanwhile is kept',
+    saving4.done && JSON.stringify(saving4.value) === JSON.stringify({ ok: true, offset: 4 }) && hung.finished.join() === '4');
+  release({ ok: true, offset: 4 });
+
+  // Discard stays possible while saving waits.
+  const net5 = outage();
+  net5.state.online = false;
+  const discarding = new RecordingUploader({ send: net5.send, sleep: fakeClock().sleep });
+  discarding.add(bytes(4));
+  const saving5 = watch(discarding.complete(net5.finish));
+  await settle();
+  discarding.cancel();
+  await settle();
+  check('discard ends saving at once, and nothing is finished', saving5.done && 'discarded' in (saving5.value as object) && net5.finished.length === 0);
+}
 
 async function main(): Promise<void> {
   const plain = server();
@@ -118,6 +245,8 @@ async function main(): Promise<void> {
   once.add(bytes(4));
   await Promise.all([once.flush(), once.flush()]);
   check('two flushes at once send a block once', calls === 1);
+
+  await stopAndSave();
 
   console.log(failures ? `\n${failures} failed` : '\nAll recording upload tests passed');
   process.exit(failures ? 1 : 0);

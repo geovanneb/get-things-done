@@ -49,6 +49,27 @@ function LanguageSuggestion() {
   );
 }
 
+/**
+ * After Stop and save: how much the server already saved and how much waits in this page, and whether the server can
+ * be reached. The unsent part is never shown as saved.
+ */
+function SavingProgress() {
+  const { t } = useLanguage();
+  const r = useRecorder();
+  const line: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', margin: 0 };
+  const warn: React.CSSProperties = { ...line, color: 'var(--color-warning)' };
+  return (
+    <>
+      <p role="status" style={line}>{t('recordingBanner.savedAndUnsent', { saved: clock(r.saved), unsent: clock(r.unsent) })}</p>
+      {r.offline && (r.gaveUp
+        ? <p role="status" style={warn}>{t('recordingBanner.finishingWithSaved', { saved: clock(r.saved) })}</p>
+        : r.unsent > 0
+          ? <p role="status" style={warn}>{t('recordingBanner.serverUnreachableTrying')}</p>
+          : <p role="status" style={warn}>{t('recordingBanner.allSavedWaitingToFinish')}</p>)}
+    </>
+  );
+}
+
 /** Shows on every view while a recording runs: what is captured, what is really saved, and how to stop. */
 export function RecordingBanner() {
   const { t } = useLanguage();
@@ -81,7 +102,9 @@ export function RecordingBanner() {
           </div>
           <Meter label={t('recordMeetingModal.microphone')} level={r.level} />
           {r.systemLevel !== null && <Meter label={t('recordingBanner.computer')} level={r.systemLevel} />}
-          <p style={line}>{rich(t, 'recordingBanner.savedOfCaptured', { clock: clock(r.saved), clock2: clock(r.captured), value: r.systemLevel === null ? t('recordingBanner.microphoneOnlyPeopleHeardThrough') : '' })}</p>
+          {r.status === 'recording'
+            ? <p style={line}>{rich(t, 'recordingBanner.savedOfCaptured', { clock: clock(r.saved), clock2: clock(r.captured), value: r.systemLevel === null ? t('recordingBanner.microphoneOnlyPeopleHeardThrough') : '' })}</p>
+            : <SavingProgress />}
           {r.gap > 0 && <p role="status" style={{ ...line, color: 'var(--color-warning)' }}>{rich(t, 'recordingBanner.ofThisMeetingWasNot', { clock: clock(r.gap) })}</p>}
           {r.status === 'recording' && r.languages.length > 0 && (
             <label style={{ ...line, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -104,8 +127,14 @@ export function RecordingBanner() {
           {r.lost.map((text) => <p key={text} role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{text}</p>)}
           {r.warning && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.warning}</p>}
           <div style={{ display: 'flex', gap: 8 }}>
-            <Button size="sm" variant="primary" disabled={r.status === 'saving'} onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>
-            <Button size="sm" variant="ghost" disabled={r.status === 'saving'}
+            {r.status === 'recording' && <Button size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
+            {r.status === 'saving' && r.offline && !r.gaveUp && r.unsent > 0 && (
+              <Button size="sm" variant="primary"
+                onClick={async () => { if (await confirm({ title: t('recordingBanner.finishWithSavedTitle'), message: t('recordingBanner.finishWithSavedMessage', { saved: clock(r.saved), unsent: clock(r.unsent) }), confirmLabel: t('recordingBanner.finishWithSavedConfirm'), tone: 'danger' })) r.finishWithSaved(); }}>
+                {t('recordingBanner.stopTrying')}
+              </Button>
+            )}
+            <Button size="sm" variant="ghost"
               onClick={async () => { if (await confirm({ title: `Discard "${r.title}"?`, message: 'Everything recorded so far is deleted. This cannot be undone.', confirmLabel: 'Discard recording', tone: 'danger' })) void r.discard(); }}>{t('recordingBanner.discard')}</Button>
           </div>
         </>

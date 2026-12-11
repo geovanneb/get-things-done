@@ -5,7 +5,7 @@ import { apiGet, apiPost, apiPut } from '@/utils/api';
 import { desktopBridge, microphoneAccess, reportLanguageMenu, reportRecording, type SuggestedLanguage } from '@/utils/desktop';
 import { useDataVersion } from '@/store';
 import { mixSources } from '@/utils/recordingMix';
-import { BYTES_PER_SECOND, RecordingUploader, type SendResult } from '@/utils/recordingUpload';
+import { BYTES_PER_SECOND, RecordingUploader, type FinishResult, type SendResult } from '@/utils/recordingUpload';
 import type { MeetingParticipant, QueuedMeeting, SpokenLanguage, Transcription } from '@/types';
 
 /**
@@ -30,6 +30,12 @@ export interface RecorderState {
   elapsed: number;
   captured: number;
   saved: number;
+  /** While saving: seconds of audio still only in this page, not yet stored by the server. */
+  unsent: number;
+  /** While saving: the server cannot be reached, and it is tried again. */
+  offline: boolean;
+  /** While saving: the user chose to finish with what the server stored, without the unsent audio. */
+  gaveUp: boolean;
   /** Seconds the microphone gave nothing while the clock ran, for example while the computer slept. */
   gap: number;
   /** The loudest sound in the last moment, 0 to 1. */
@@ -63,10 +69,12 @@ interface RecorderContextValue extends RecorderState {
   /** Switch to the suggested language (`id` of the suggestion shown), or keep the one set. */
   answerSuggestion: (answer: 'switch' | 'keep', id: string) => Promise<void>;
   discard: () => Promise<void>;
+  /** While saving: stop waiting for the unsent audio and finish with what the server stored. */
+  finishWithSaved: () => void;
   dismiss: () => void;
 }
 
-const idle: RecorderState = { status: 'idle', meetingId: null, title: '', elapsed: 0, captured: 0, saved: 0, gap: 0, level: 0, systemLevel: null, warning: null, lost: [], language: 'auto', languages: [], languageError: null, suggestion: null, error: null, notice: null, lastMeetingId: null };
+const idle: RecorderState = { status: 'idle', meetingId: null, title: '', elapsed: 0, captured: 0, saved: 0, unsent: 0, offline: false, gaveUp: false, gap: 0, level: 0, systemLevel: null, warning: null, lost: [], language: 'auto', languages: [], languageError: null, suggestion: null, error: null, notice: null, lastMeetingId: null };
 const RecorderContext = createContext<RecorderContextValue | null>(null);
 
 /** No sound above this for this long: the microphone is probably the wrong one, or muted. */
@@ -111,6 +119,19 @@ async function sendBlock(meetingId: string, token: string, offset: number, block
   return { ok: false, retry: false, message: body.message ?? tr('recordingProvider.theServerRefusedTheAudio', { status: res.status }), offset: body.details?.offset };
 }
 
+/** Seals the recording at `offset`. A server that cannot be reached or is busy is tried again; a refusal says why. */
+async function finishAt(meetingId: string, token: string, generation: string, offset: number): Promise<FinishResult> {
+  const res = await fetch(`/api/meeting-queue/${meetingId}/recording/finish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ token, offset, generation, queue: true }),
+  });
+  if (res.ok) return { ok: true };
+  if ((res.status >= 500 && res.status !== 507) || res.status === 429) return { ok: false, retry: true };
+  const body = await res.json().catch(() => ({})) as { message?: string; details?: { offset?: number } };
+  return { ok: false, retry: false, message: body.message ?? tr('recordingProvider.theServerRefusedTheAudio', { status: res.status }), offset: body.details?.offset };
+}
+
 /**
  * The computer's own sound, through the desktop app: on Windows, and on a Mac from macOS 14.2, which asks once for
  * System Audio Recording. Only the audio is kept; the picture the system hands over with it is stopped at once.
@@ -148,6 +169,8 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
   const pendingAnswers = useRef(0);
   const [answersDone, setAnswersDone] = useState(0);
   const stopping = useRef<Promise<void> | null>(null);
+  /** The recording's uploader until it ended, also while saving after the microphone is released. */
+  const uploading = useRef<RecordingUploader | null>(null);
   const update = useCallback((patch: Partial<RecorderState>) => setState((s) => ({ ...s, ...patch })), []);
 
   // A reloaded page holds no recording, whatever the app still thinks.
@@ -166,6 +189,7 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
 
   const ended = useCallback(() => {
     phase.current = 'idle';
+    uploading.current = null;
     stopping.current = null;
     reportRecording(false);
   }, []);
@@ -222,6 +246,7 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
         startedAt: now, lastSound: now, lastBlock: now, timer: setInterval(() => undefined, 60_000), languageChange: Promise.resolve(),
       };
       session.current = running;
+      uploading.current = uploader;
       phase.current = 'running';
       // What changed for good stays listed until the end, each on its own line.
       const lost: string[] = systemNote ? [systemNote] : [];
@@ -341,30 +366,42 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       const { uploader, meetingId, token, generation, startedAt } = s;
       const gap = (Date.now() - startedAt) / 1000 - uploader.captured / BYTES_PER_SECOND;
       release(s);
-      const showSaved = setInterval(() => update({ saved: uploader.saved / BYTES_PER_SECOND }), 1000);
-      await uploader.flush().catch(() => {});
-      clearInterval(showSaved);
-      if (uploader.failed) {
-        update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed }) });
+      // What the server stored and what still waits here, while it keeps trying; the user may stop waiting or discard.
+      const show = () => update({ saved: uploader.saved / BYTES_PER_SECOND, unsent: uploader.unsaved / BYTES_PER_SECOND, offline: uploader.offline, gaveUp: uploader.gaveUp });
+      show();
+      const showSaved = setInterval(show, 1000);
+      const result = await uploader.complete((offset) => finishAt(meetingId, token, generation, offset)).finally(() => clearInterval(showSaved));
+      if (!result.ok && 'discarded' in result) return; // Discard is on it
+      if (!result.ok) {
+        // After giving up, part of the audio was never saved: the message does not say it all is.
+        if (uploader.failed || uploader.gaveUp) update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed ?? result.message }) });
+        else update({ status: 'failed', error: t('recordingProvider.theAudioIsSavedFinish', { message: result.message }) });
         return;
       }
-      await apiPost(`/api/meeting-queue/${meetingId}/recording/finish`, { token, offset: uploader.saved, generation, queue: true });
+      // Never called saved: what was captured and did not reach the server.
+      const dropped = Math.max(0, uploader.captured - result.offset) / BYTES_PER_SECOND;
+      const notSent = dropped >= 1 ? t('recordingProvider.theLastWasNotSaved', { seconds: Math.round(dropped) }) : '';
       const notCaptured = gap > 90 ? t('recordingProvider.aboutMinOfTheMeeting', { round: Math.round(gap / 60) }) : gap > GAP_SECONDS ? t('recordingProvider.aboutSOfTheMeeting', { gap: Math.round(gap) }) : '';
-      const missing = [notCaptured, complete ? '' : t('recordingProvider.theLastMomentsMayBe')].filter(Boolean).map((m) => ` ${m}`).join('');
+      const missing = [notCaptured, notSent, complete || notSent ? '' : t('recordingProvider.theLastMomentsMayBe')].filter(Boolean).map((m) => ` ${m}`).join('');
       setState((current) => ({ ...idle, notice: t('recordingProvider.isSavedAndWaitsFor', { title: current.title, missing }), lastMeetingId: meetingId }));
     };
     const running = run()
       .catch((err: Error) => update({ status: 'failed', error: t('recordingProvider.theAudioIsSavedFinish', { message: err.message }) }))
-      .finally(ended);
+      // A discard while saving ends it itself, after the meeting is removed.
+      .finally(() => { if (phase.current !== 'discarding') ended(); });
     stopping.current = running;
     return running;
   }, [ended, release, update, t]);
 
   const discard = useCallback(async () => {
-    if (phase.current === 'starting' || phase.current === 'stopping' || phase.current === 'discarding') return;
+    if (phase.current === 'starting' || phase.current === 'discarding') return;
+    const saving = phase.current === 'stopping' ? stopping.current : null;
     phase.current = 'discarding';
     const s = session.current;
-    if (s) { s.uploader.cancel(); release(s); }
+    uploading.current?.cancel();
+    if (s) release(s);
+    // Saving stops at once on cancel; wait for it so nothing is finished after the meeting is removed.
+    await saving?.catch(() => {});
     const id = s?.meetingId ?? state.meetingId;
     const res = id ? await fetch(`/api/meeting-queue/${id}`, { method: 'DELETE' }).catch(() => null) : null;
     ended();
@@ -374,6 +411,13 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     }
     setState(idle);
   }, [ended, release, state.meetingId, update, t]);
+
+  const finishWithSaved = useCallback(() => {
+    if (phase.current !== 'stopping' || !uploading.current) return;
+    const uploader = uploading.current;
+    uploader.abandon();
+    update({ gaveUp: true, unsent: 0, saved: uploader.saved / BYTES_PER_SECOND });
+  }, [update]);
 
   const dismiss = useCallback(() => setState((s) => ({ ...idle, lastMeetingId: s.lastMeetingId })), []);
 
@@ -458,7 +502,7 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     reportLanguageMenu({ current: language, options: [{ id: 'auto', label: t('recordingBanner.auto') }, ...shown], ...(suggestion ? { suggested: suggestion } : {}) });
   }, [status, language, languages, suggestion]);
 
-  const value = useMemo(() => ({ ...state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss }), [state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss]);
+  const value = useMemo(() => ({ ...state, active, start, stop, setLanguage, answerSuggestion, discard, finishWithSaved, dismiss }), [state, active, start, stop, setLanguage, answerSuggestion, discard, finishWithSaved, dismiss]);
   return <RecorderContext.Provider value={value}>{children}</RecorderContext.Provider>;
 }
 
