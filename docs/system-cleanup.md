@@ -14,7 +14,7 @@ is built the way it is, what it could collide with, and what risk remains.
 | Archived tasks | Off (365 days, trash) | Trash or delete. |
 | Finished context updates | Off (90 days, trash) | Only `done`; kept materials and pending removals are skipped. |
 | Closed kaizen | Off (90 days, trash) | Only `applied` with `applied_at`, `rejected` with `rejected_at`, or `moved` (opened as a context update) with `moved_at`. Legacy records without a closing date stay untouched. |
-| Trash | Off (30 days) | Permanently deletes entries the app named, by the time in the name. A deleted meeting's entry is deleted through its meeting (its update records it as deleted for good), never before the meeting's 30 days in the trash, and left to the Meetings rule while that rule is on. |
+| Trash | Off (30 days) | Permanently deletes entries the app named, by the time in the name. A deleted meeting's entry is deleted through its meeting (its update records it as deleted for good), never before the meeting's 30 days in the trash, and left to the Meetings rule while that rule is on. While any update cannot be read, entries named like a meeting's are left alone. |
 
 ## UX decisions and where they come from
 

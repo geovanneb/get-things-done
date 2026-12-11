@@ -522,11 +522,10 @@ export class SystemCleanupService {
     }
     if (settings.rules.meetings.enabled) {
       for (const u of await contextUpdateService.list().catch(() => [])) {
-        if (!CU_ID.test(u.id) || u.status !== 'done') continue;
         const materials = path.join(ws, 'context-updates', u.id, 'materials');
         const gone = new Set(u.deleted_meetings.map((d) => d.meeting));
         for (const m of heldMeetings(u)) {
-          if (!m.key) continue;
+          if (!meetingsRuleCovers(u, m)) continue;
           const deleted = u.deleted_meetings.find((d) => d.meeting === m.key);
           if (deleted) {
             // Moved to the trash by this rule or by the user: deleted for good once it has been there long enough.
@@ -558,9 +557,12 @@ export class SystemCleanupService {
     }
     if (settings.rules.trash.enabled) {
       const dir = trashDir(ws);
-      const owned = meetingTrashOwners(await contextUpdateService.list().catch(() => []));
+      // Every update must be read to know which entries are a deleted meeting's: while one cannot be, none of those goes.
+      const all = await contextUpdateService.listStrict().catch(() => null);
+      const owned = all && !all.unreadable.length ? meetingTrashOwners(all.updates) : null;
       for (const name of await fsp.readdir(dir).catch(() => [] as string[])) {
-        const owner = owned.get(name);
+        if (owned === null && MEETING_TRASH_NAME.test(name)) continue;
+        const owner = owned?.get(name);
         if (owner) {
           // A deleted meeting's text: its update still offers Restore. It leaves the trash only through its meeting, so the
           // update knows, never before the meeting's own time in the trash, and once: the Meetings rule plans it when on.
@@ -588,12 +590,17 @@ export class SystemCleanupService {
   private async execute(item: CleanupItem, settings: CleanupSettings, now: Date): Promise<boolean> {
     if (item.type === 'meetings') return this.executeMeeting(item, settings, now);
     if (item.type === 'trash') {
-      // A deleted meeting's text goes through its meeting, which settles its update: never removed behind its back.
-      const owner = meetingTrashOwners(await contextUpdateService.list()).get(path.posix.basename(item.path));
-      if (owner) {
-        if (owner.update.status !== 'done' || ownedTrashAge(path.posix.basename(item.path), settings, now) === null) return false;
-        await contextUpdateService.purgeMeeting(owner.update.id, owner.key);
-        return true;
+      const name = path.posix.basename(item.path);
+      // Only an entry named like a meeting's can be one: the others never need the updates read.
+      if (MEETING_TRASH_NAME.test(name)) {
+        const all = await contextUpdateService.listStrict().catch(() => null);
+        if (!all || all.unreadable.length) return false;
+        const owner = meetingTrashOwners(all.updates).get(name);
+        // A deleted meeting's text goes through its meeting, which settles its update: never removed behind its back.
+        if (owner) {
+          if (owner.update.status !== 'done' || ownedTrashAge(name, settings, now) === null) return false;
+          return (await purgeIfStill(owner.update.id, owner.key, name)) === 'deleted';
+        }
       }
     }
     // A task is checked and archived, trashed or deleted under its own lock: a reopen or a change request that comes in
@@ -688,15 +695,15 @@ export class SystemCleanupService {
   private async executeMeeting(item: CleanupItem, settings: CleanupSettings, now: Date): Promise<boolean> {
     const updateId = item.path.split('/')[1] ?? '';
     if (!CU_ID.test(updateId)) return false;
-    const u = (await contextUpdateService.list()).find((x) => x.id === updateId);
+    // Only its own update is read again, not every update.
+    const u = await contextUpdateService.peek(updateId);
     const m = u ? heldMeetings(u).find((x) => x.id === item.id) : undefined;
-    if (!u || !m || !m.key || u.status !== 'done') return false;
+    if (!u || !m || !meetingsRuleCovers(u, m)) return false;
     const deleted = u.deleted_meetings.find((d) => d.meeting === m.key);
     if (deleted) {
       const age = deleted.trash ? ageDays(trashedAt(deleted.trash), now) : null;
-      if (age === null || age < MEETING_TRASH_DAYS) return false;
-      await contextUpdateService.purgeMeeting(u.id, m.key);
-      return true;
+      if (!deleted.trash || age === null || age < MEETING_TRASH_DAYS) return false;
+      return (await purgeIfStill(u.id, m.key, deleted.trash)) === 'deleted';
     }
     if (u.kept_meetings.includes(m.key) || u.keep_materials) return false;
     const age = ageDays(when(`${retentionStart(m, u)}T00:00:00`), now);
@@ -708,7 +715,10 @@ export class SystemCleanupService {
       if ((err as { statusCode?: number }).statusCode === 409) return false;
       throw err;
     }
-    if (item.action === 'delete') await contextUpdateService.purgeMeeting(u.id, m.key);
+    if (item.action === 'delete') {
+      const entry = (await contextUpdateService.peek(u.id))?.deleted_meetings.find((d) => d.meeting === m.key)?.trash;
+      if (entry) await purgeIfStill(u.id, m.key, entry);
+    }
     return true;
   }
 
@@ -840,6 +850,30 @@ export class SystemCleanupService {
   }
 }
 
+/** Whether the Meetings rule looks after this meeting of this update at all: the one test both rules share. */
+function meetingsRuleCovers(u: ContextUpdate, m: { key: string }): boolean {
+  return CU_ID.test(u.id) && u.status === 'done' && Boolean(m.key);
+}
+
+/**
+ * A trash entry name a deleted meeting's text can have: its folder (`MQ-…`, `CU-…-M-nn`) or its files of an update
+ * (`CU-…-MQ-…`, `CU-…-M-nn`). Only these can belong to a meeting; any other entry is plain trash.
+ */
+const MEETING_TRASH_NAME = /-(?:CU-\d{4}-\d{4}-)?(?:MQ-\d{4}-\d{4}|M-\d{2,3})$/;
+
+/**
+ * Deletes a meeting's trash entry for good if it is still exactly `entry`. A meeting restored meanwhile (or restored and
+ * deleted again) is `skipped`; one whose move had not finished is `restored`. Neither counts as cleaned up.
+ */
+async function purgeIfStill(updateId: string, key: string, entry: string): Promise<'deleted' | 'restored' | 'skipped'> {
+  try {
+    return await contextUpdateService.purgeMeetingEntry(updateId, key, entry);
+  } catch (err) {
+    if ((err as { statusCode?: number }).statusCode === 404) return 'skipped';
+    throw err;
+  }
+}
+
 /**
  * The trash entries that hold a deleted meeting's text, by entry name: the update that lists it in `deleted_meetings`,
  * the meeting's key there and a title to show. `plannedByMeetings`: the Meetings rule finds it too (a done update that
@@ -851,7 +885,7 @@ function meetingTrashOwners(updates: ContextUpdate[]): Map<string, { update: Con
     for (const d of u.deleted_meetings) {
       if (!d.trash) continue;
       const m = heldMeetings(u).find((x) => x.key === d.meeting);
-      owners.set(d.trash, { update: u, key: d.meeting, title: m?.title || d.meeting, plannedByMeetings: u.status === 'done' && Boolean(m) });
+      owners.set(d.trash, { update: u, key: d.meeting, title: m?.title || d.meeting, plannedByMeetings: Boolean(m && meetingsRuleCovers(u, m)) });
     }
   }
   return owners;

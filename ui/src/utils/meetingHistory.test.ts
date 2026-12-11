@@ -174,6 +174,8 @@ assert.deepEqual(meetingCleanup(held('a', '2026-10-27'), retention), { until: '2
 assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { kept: true }), retention), { until: null, protectedBy: 'meeting' });
 assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true }), retention), { until: null, protectedBy: 'update_files' }, 'kept files: no date');
 assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true, kept: true }), retention), { until: null, protectedBy: 'update_files' });
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { has_text: false, has_files: true }), retention).until, '2027-04-25', 'a kept recording alone is removed by the rule too, so it has a date');
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { has_text: false, has_files: false }), retention).until, null);
 assert.deepEqual(meetingCleanup(held('a', '2026-10-27'), { ...retention, enabled: false }), { until: null, protectedBy: null }, 'no date while the rule is off');
 assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true }, { status: 'in_review' }), retention), { until: null, protectedBy: null }, 'nothing before its review is done');
 console.log('meeting history: ok');

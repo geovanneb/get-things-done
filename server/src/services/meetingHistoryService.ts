@@ -75,6 +75,9 @@ export interface HistoryMeeting {
   has_files: boolean;
 }
 
+/** A meeting as the list shows it without reading its files (`list({ files: false })`): no `has_text`, `has_files`. */
+export type HistoryRow = Omit<HistoryMeeting, 'has_text' | 'has_files'>;
+
 /** One file of a meeting, as the Files tab and the reader show it. */
 export interface MeetingSource {
   /** The file in the update's materials. */
@@ -284,6 +287,15 @@ function orphan(meeting: string, corrections: ContextUpdate[]): HistoryMeeting {
  * recordings, else its update's materials), for the list and the detail alike.
  */
 function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string>, chain: CorrectionChain | null = null): HistoryMeeting {
+  const deleted = u.deleted_meetings.some((d) => d.meeting === m.key);
+  return {
+    ...rowOf(u, m, chain),
+    has_text: !deleted && m.files.some((f) => present.has(f) && isMeetingText(f)),
+    has_files: !deleted && m.files.some((f) => present.has(f)),
+  };
+}
+
+function rowOf(u: ContextUpdate, m: HeldMeeting, chain: CorrectionChain | null = null): HistoryRow {
   const deleted = u.deleted_meetings.find((d) => d.meeting === m.key);
   const linked = new Set(heldMeetings(u).map((h) => h.record?.id).filter(Boolean));
   const unlinked = m.origin === 'digest' ? u.meeting_records.filter((r) => !linked.has(r.id)).length : 0;
@@ -321,26 +333,47 @@ function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string>, chain: 
     update_keeps_files: u.keep_materials,
     deleted: deleted ? { at: deleted.at, by: deleted.by, in_trash: Boolean(deleted.trash) } : null,
     retention_start: retentionStart(m, u),
-    has_text: !deleted && m.files.some((f) => present.has(f) && isMeetingText(f)),
-    has_files: !deleted && m.files.some((f) => present.has(f)),
   };
 }
+
+/** `fn` over `items`, at most `limit` at a time, results in the order of `items`. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i]!); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/** How many meetings' files the list checks at once. */
+const LIST_FILE_CHECKS = 8;
 
 export class MeetingHistoryService {
   /**
    * Every meeting held by a context update, newest first. Updates that cannot be read are left out, as in Context.
-   * Which files are there is read from disk, one listing per folder; reading never finishes an update's cleanup.
+   * Which files are there is read from disk, one listing per folder, a few meetings at a time; reading never finishes an
+   * update's cleanup, and a meeting whose files cannot be checked (its folder moving meanwhile) counts as having none.
+   * `files: false` skips the disk for callers that need only who, what and when (no `has_text`, `has_files`).
    */
-  async list(): Promise<HistoryMeeting[]> {
-    const out: HistoryMeeting[] = [];
+  async list(): Promise<HistoryMeeting[]>;
+  async list(options: { files: false }): Promise<HistoryRow[]>;
+  async list(options: { files?: boolean } = {}): Promise<HistoryRow[]> {
     const all = await contextUpdates.list();
     const ws = workspace.getWorkspacePath();
-    for (const u of all) {
-      const held = heldMeetings(u);
-      if (!held.length) continue;
-      const materials = await plainFilesIn(path.join(ws, 'context-updates', u.id, 'materials'));
-      for (const m of held) out.push(summary(u, m, (await meetingFiles(ws, u, m, materials)).present, chainOf(u, m, all)));
-    }
+    const pairs = all.flatMap((u) => heldMeetings(u).map((m) => ({ u, m })));
+    const out: HistoryRow[] = options.files === false
+      ? pairs.map(({ u, m }) => rowOf(u, m, chainOf(u, m, all)))
+      : await (async () => {
+        const materials = new Map<string, Promise<Set<string>>>();
+        const listing = (id: string) => {
+          if (!materials.has(id)) materials.set(id, plainFilesIn(path.join(ws, 'context-updates', id, 'materials')));
+          return materials.get(id)!;
+        };
+        return mapLimit(pairs, LIST_FILE_CHECKS, async ({ u, m }) => {
+          const present = await listing(u.id).then((names) => meetingFiles(ws, u, m, names)).then((f) => f.present, () => new Set<string>());
+          return summary(u, m, present, chainOf(u, m, all));
+        });
+      })();
     // Corrections whose meeting is no longer held by any update: shown, broken, rather than lost.
     const orphans = new Map<string, ContextUpdate[]>();
     for (const u of all) {

@@ -205,7 +205,7 @@ export class MentionService {
    * first, with the date and how far their review got.
    */
   private async searchMeetings(match: (...fields: (string | undefined)[]) => boolean): Promise<MentionCandidate[]> {
-    const held = (await meetingHistory.list().catch(() => [])).filter((m) => m.linkable);
+    const held = (await meetingHistory.list({ files: false }).catch(() => [])).filter((m) => m.linkable);
     const queued = ((await meetingQueue.readQueue().catch(() => null))?.meetings ?? []).filter((m) => m.status === 'queued' && !m.in_digest);
     // The same words as the task's meeting sources: not reviewed yet, in review, reviewed.
     const review = (m: (typeof held)[number]) => m.deleted && m.record ? 'record only'

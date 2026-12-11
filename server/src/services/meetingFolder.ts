@@ -268,7 +268,10 @@ export async function readFolder(ws: string, id: string): Promise<FolderState> {
   const safe = await workspaceEntry(ws, dir).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : err));
   if (safe === null) return { state: 'none' };
   if (safe instanceof Error) return { state: 'damaged', reason: 'its folder is a link, or cannot be read' };
-  if (!(await fsp.lstat(dir)).isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
+  // Moved away (to the trash, or restored elsewhere) since the check above: there is no folder now.
+  const st = await fsp.lstat(dir).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (st === null) return { state: 'none' };
+  if (!st.isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
   const raw = await fsp.lstat(path.join(dir, MANIFEST)).then((st) => (st.isFile() ? fsp.readFile(path.join(dir, MANIFEST), 'utf-8') : null), () => null);
   if (raw === null) return { state: 'damaged', reason: 'meeting.json is missing' };
   const manifest = parseManifest(raw, id);

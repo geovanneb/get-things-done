@@ -585,9 +585,9 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
       ]} />
       <VersionsSection detail={data} names={modelNames} busy={busy}
         onChoose={(version) => void run(() => apiPut(`/api/meetings/${encodeURIComponent(h.id)}/version`, { version }).then(() => undefined), version === 'v1' ? 'The reviewed transcript is in use again.' : `Version ${version.slice(1)} is in use.`, 'Could not change the version. Try again.')} />
-      {done && h.has_text && !h.deleted && (
+      {done && h.has_files && !h.deleted && (
         <section aria-label={t('meetingDetail.keep')} style={{ marginBottom: 'var(--space-5)' }}>
-          <Checkbox checked={h.kept} disabled={busy} label={t('meetingDetail.keepThisMeeting')}
+          <Checkbox checked={h.kept} disabled={busy || cleanupFacts.protectedBy === 'update_files'} label={t('meetingDetail.keepThisMeeting')}
             description={cleanupFacts.protectedBy === 'update_files' ? t('meetingDetail.itsUpdateKeepsAllIts', { update_id: h.update_id }) : t('meetingDetail.systemCleanupNeverMovesIt')}
             onChange={(keep) => void run(() => apiPut(`/api/meetings/${h.id}/keep`, { keep }).then(() => undefined), keep ? 'System cleanup will keep this meeting.' : 'System cleanup may remove this meeting again.', 'Could not change this. Try again.')} />
         </section>

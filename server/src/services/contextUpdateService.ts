@@ -2835,20 +2835,36 @@ export class ContextUpdateService {
    * deleted for good, and it can be deleted again.
    */
   async purgeMeeting(id: string, key: string): Promise<ContextUpdate> {
+    await this.purgeMeetingEntry(id, key);
+    return (await this.read(id)).update;
+  }
+
+  /**
+   * purgeMeeting, saying what it did: `deleted` for good, `restored` (its move to the trash had not finished), or
+   * `skipped`. With `expected` (the trash entry a caller planned to delete), nothing happens unless the meeting is still
+   * in exactly that entry: a meeting restored meanwhile, or restored and deleted again, is `skipped`, never purged early.
+   */
+  async purgeMeetingEntry(id: string, key: string, expected?: string): Promise<'deleted' | 'restored' | 'skipped'> {
     return this.serialized(id, async () => {
       const { update, data, file } = await this.read(id);
       const entry = update.deleted_meetings.find((d) => d.meeting === key);
+      if (expected !== undefined && entry?.trash !== expected) return 'skipped';
       if (!entry?.trash) throw httpError(404, 'This meeting is not in the trash');
       if (await this.stillInPlace(update, entry)) {
         await this.putBack(update, data, file, entry);
-        return (await this.read(id)).update;
+        return 'restored';
       }
       const from = await trashEntry(workspaceService.getWorkspacePath(), entry.trash);
       if (from) await fsp.rm(from, { recursive: true, force: true });
       const deleted = update.deleted_meetings.map((d) => (d.meeting === key ? { meeting: d.meeting, at: d.at, files: d.files, by: d.by } : d));
       await this.write(file, data, update.notes, { deleted_meetings: deleted });
-      return (await this.read(id)).update;
+      return 'deleted';
     });
+  }
+
+  /** One update as its update.md says now, read only: no cleanup, no links saved. Null when it is not there or cannot be read. */
+  async peek(id: string): Promise<ContextUpdate | null> {
+    return this.read(id).then((r) => r.update, () => null);
   }
 
   /** Whether some of a deleted meeting's text is still where it was taken from: its move to the trash did not finish. */
