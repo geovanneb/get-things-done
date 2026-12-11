@@ -1228,6 +1228,7 @@ export default {
   "meetingVersions.itFailed": "Falhou.",
   "meetingVersions.transcribingAgainWith": "Transcrevendo novamente com {model}{progress}",
   "meetingVersions.waitingToTranscribeAgainWith": "Aguardando para transcrever novamente com {model}",
+  "meetingVersions.changedInAnotherWindow": "Esta transcrição mudou em outra janela, então não foi interrompida. A página agora mostra como ela está.",
   "meetingVersions.stop": "Parar",
   "meetingVersions.whenItIsDoneIt": "Ao terminar, ela é adicionada como nova versão. A transcrição revisada continua em uso até você escolher.",
   "meetingVersions.itStartsWhenTheMeetings": "Começa quando as reuniões na fila forem transcritas.",

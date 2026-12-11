@@ -1226,6 +1226,7 @@ export default {
   "meetingVersions.itFailed": "失敗しました。",
   "meetingVersions.transcribingAgainWith": "{model} でもう一度文字起こししています{progress}",
   "meetingVersions.waitingToTranscribeAgainWith": "{model} での再文字起こしを待っています",
+  "meetingVersions.changedInAnotherWindow": "この文字起こしは別のウィンドウで変更されたため、停止しませんでした。ページに現在の状態を表示しています。",
   "meetingVersions.stop": "停止",
   "meetingVersions.whenItIsDoneIt": "完了すると、新しいバージョンとして追加されます。確認済みの文字起こしは、選択するまで使用され続けます。",
   "meetingVersions.itStartsWhenTheMeetings": "キューの会議の文字起こしが終わると開始します。",

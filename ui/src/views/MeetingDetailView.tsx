@@ -343,6 +343,21 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     setBusy(true);
     try { await fn(); notify.success(done); changed(); } catch (err) { notify.error(err, failed); } finally { setBusy(false); }
   };
+  // Stop or Dismiss only the request this page shows: one stopped and asked for again in another window meanwhile is
+  // left alone, and the page looks again.
+  const stopTranscription = async () => {
+    const shownRequest = data.transcription?.request;
+    const said = data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.';
+    setBusy(true);
+    try {
+      await apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions${shownRequest ? `?request=${encodeURIComponent(shownRequest)}` : ''}`);
+      notify.success(said);
+      changed();
+    } catch (err) {
+      if ((err as { code?: string }).code === 'stale_request') { notify.warning(t('meetingVersions.changedInAnotherWindow')); changed(); }
+      else notify.error(err, 'Could not stop it. Try again.');
+    } finally { setBusy(false); }
+  };
   const done = h.update.status === 'done';
   const canDelete = done && h.has_text && !h.deleted;
   const readable = sources.filter((s) => s.readable && s.present);
@@ -423,7 +438,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
-        onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
+        onStop={() => void stopTranscription()} />
       {tab === 'transcript' && (shown ? (
         <>
           <SourcePicker sources={readable.map((s) => ({ key: s.file, label: s.kind === 'recording' ? t('meetingDetail.transcript', { name: s.name }) : s.name }))} value={shown.file} onChange={setPicked} />

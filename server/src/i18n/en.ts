@@ -1227,6 +1227,7 @@ export const en = {
   "meetingVersions.itFailed": "It failed.",
   "meetingVersions.transcribingAgainWith": "Transcribing again with {model}{progress}",
   "meetingVersions.waitingToTranscribeAgainWith": "Waiting to transcribe again with {model}",
+  "meetingVersions.changedInAnotherWindow": "This transcription changed in another window, so it was not stopped. The page now shows where it stands.",
   "meetingVersions.stop": "Stop",
   "meetingVersions.whenItIsDoneIt": "When it is done, it is added as a new version. The transcript you reviewed stays in use until you choose.",
   "meetingVersions.itStartsWhenTheMeetings": "It starts when the meetings in the queue are transcribed.",

@@ -15,6 +15,9 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
+  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
 
 ## [1.1.0] - 2026-12-11
 

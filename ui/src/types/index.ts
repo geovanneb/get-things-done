@@ -1224,7 +1224,7 @@ export interface MeetingDetail {
   /** The versions of its text, when it has a folder of its own: the reviewed one (`v1`) and any made by Transcribe again. */
   versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers?: VersionSpeakers | null }[];
   /** Transcribe again: waiting, running or failed; null when none. */
-  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null; request: string } | null;
   /** The speakers of each recording's original transcript in the reviewed version. Absent from older dashboards. */
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */
