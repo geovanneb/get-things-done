@@ -53,9 +53,11 @@ router.get('/:id', async (req: Request, res: Response) => {
 
 // GET /api/meetings/:id/text/:file  a transcript or notes of the meeting, as text to read
 router.get('/:id/text/:file', async (req: Request, res: Response) => {
-  const text = await service.text(meetingId(req), param(req, 'file'));
+  const { text, sha256 } = await service.textWithDigest(meetingId(req), param(req, 'file'));
   // Text someone said or wrote, never something a browser should run.
   res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  // The hash of the file the text was read from: the page names speakers only on the transcript with that hash.
+  res.setHeader('X-Source-SHA256', sha256);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.type('text/plain; charset=utf-8').send(text);
 });

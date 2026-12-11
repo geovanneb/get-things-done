@@ -136,7 +136,7 @@ export function speakersSummary(rows: Pick<SpeakerRow, 'named' | 'suggestion'>[]
   const named = rows.filter((r) => r.named).length;
   const suggested = rows.filter((r) => !r.named && r.suggestion).length;
   return [
-    named === rows.length ? tr('voiceprints.allSpeakersNamed', { count: rows.length }) : tr('voiceprints.namedOfSpeakers', { count: rows.length, named }),
+    tr('voiceprints.namedOfSpeakers', { count: rows.length, named }),
     ...(suggested ? [tr('voiceprints.suggestionsToReview', { count: suggested })] : []),
   ].join(' · ');
 }

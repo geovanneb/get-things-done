@@ -11,7 +11,8 @@ import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiPost } from '@/utils/api';
 import { speakerChoices } from '@/utils/speakerChoices';
-import { labelTarget, namingLabels, textSha256, type LabelNaming } from '@/utils/speakerLabels';
+import { consentStillAllowed, labelTarget, namingLabels, type LabelNaming } from '@/utils/speakerLabels';
+import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
   consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
@@ -67,6 +68,8 @@ interface NamingState {
   error: string | null;
   /** Recognize known voices is on. */
   voicesEnabled: boolean;
+  /** The transcript at `transcriptUrl`, read once: the reader on the page shows this very response. */
+  transcript: TranscriptText & { url: string | undefined };
   /** All a row needs, for `label`. */
   rowProps: (row: SpeakerRow, onRemember?: () => void) => SpeakerRowProps;
   acceptAll: () => void;
@@ -95,7 +98,13 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   const settingsVersion = useDataVersion('transcription');
   const { data: people } = useApi<Stakeholder[]>('/api/stakeholders?type=people', [peopleVersion]);
   const { data: voices, refetch: refetchVoices } = useApi<Voiceprints>('/api/voiceprints', [voicesVersion, settingsVersion]);
-  const text = useTranscriptCheck(transcriptUrl, source.transcript_sha256);
+  const read = useTranscriptText(transcriptUrl, source.transcript_sha256, (status) => t('meetingText.theTextCouldNotBe', { status }));
+  const text = React.useMemo(() => {
+    const parts = read.loaded ? transcriptParts(read.loaded.text) ?? [] : [];
+    const verified = Boolean(read.loaded?.verified);
+    // First words and where to listen only from the verified transcript: never quotes of another text.
+    return { verified, labels: parts.flatMap((p) => (p.speaker ? [p.speaker] : [])), evidence: verified ? speakerEvidence(parts) : new Map<string, SpeakerEvidence>() };
+  }, [read.loaded]);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [asking, setAsking] = React.useState<SpeakerRow | null>(null);
@@ -142,7 +151,7 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   };
 
   const state: NamingState = {
-    options, rows, pending, busy, error, opened, voicesEnabled: Boolean(voices?.enabled),
+    options, rows, pending, busy, error, opened, voicesEnabled: Boolean(voices?.enabled), transcript: { ...read, url: transcriptUrl },
     naming: { labels, editable, verified: text.verified },
     rowProps: (row, onRemember) => ({
       row, evidence: text.evidence.get(row.label), editable, busy,
@@ -164,6 +173,10 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   };
 
   const openRow = opened ? rows.find((r) => r.label === opened.label) : undefined;
+  // A consent is for the person shown and while this speaker's voice may still be remembered here: a refresh that puts
+  // the meeting in a digest, turns recognition off or names someone else dismisses it, and nothing is sent.
+  const consentAllowed = Boolean(asking && voices && consentStillAllowed(asking, rows));
+  React.useEffect(() => { if (asking && voices && !consentAllowed) closeConsent(); });
   return (
     <NamingContext.Provider value={state}>
       {children}
@@ -177,14 +190,13 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
               consentReturn.current = opened.anchor;
               setOpened(null);
             })} layout="stacked" />
-            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('speakerNaming.everyLineOfThisSpeaker')}</p>
           </div>
         </Popover>
       )}
-      {asking && voices && (
+      {asking && voices && consentAllowed && (
         <RememberVoiceDialog error={error} row={asking} evidence={text.evidence.get(asking.label)} consentText={voices.consent_text} busy={busy} minSeconds={voices.min_seconds}
           onCancel={closeConsent}
-          onConfirm={() => void run(async () => { await apiPost('/api/voiceprints', { source, label: asking.label, consent: true, consent_ref: asking.named!.ref }); closeConsent(); })} />
+          onConfirm={() => { if (consentStillAllowed(asking, rows)) void run(async () => { await apiPost('/api/voiceprints', { source, label: asking.label, consent: true, consent_ref: asking.named!.ref }); closeConsent(); }); }} />
       )}
     </NamingContext.Provider>
   );
@@ -253,6 +265,15 @@ export function SpeakerLabel({ label, name }: { label: string; name?: string | u
   );
 }
 
+/**
+ * The transcript a naming provider read for `url`, for the reader that shows it: the same response, so the lines and
+ * the labels that name are of one text. Null outside a provider for that URL; the reader then reads it itself.
+ */
+export function useNamingTranscript(url: string): TranscriptText | null {
+  const state = React.useContext(NamingContext);
+  return state && state.transcript.url === url ? state.transcript : null;
+}
+
 /** How a speaker label looks: the name (with the label after it), or the label; a button when it can be named. */
 export function SpeakerLabelView({ label, name, nameable, expanded = false, onOpen }: {
   label: string; name?: string | undefined; nameable: boolean; expanded?: boolean; onOpen?: (anchor: HTMLElement) => void;
@@ -315,11 +336,14 @@ export function SpeakerRowControls({ row, evidence, editable, busy, invitee, onU
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', alignItems: 'stretch' } : {}) }}>
       <div style={{ flex: stacked ? '0 0 auto' : '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
-          <span className="gtd-chip">{row.label}</span>
-          <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: name ? 'var(--color-text)' : 'var(--color-text-muted)' }}>{name ?? t('speakerNaming.notNamedYet')}</span>
-          {row.remembered && <Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge>}
-        </div>
+        {/* In a popover its title says which speaker, and the picker who it is: only what adds to them. */}
+        {stacked ? row.remembered && <span><Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge></span> : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
+            <span className="gtd-chip">{row.label}</span>
+            <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: name ? 'var(--color-text)' : 'var(--color-text-muted)' }}>{name ?? t('speakerNaming.notNamedYet')}</span>
+            {row.remembered && <Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge>}
+          </div>
+        )}
         {evidence && (
           <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
             <span className="truncate" title={evidence.first.text} style={{ flex: '1 1 200px', minWidth: 0 }}>&ldquo;{evidence.first.text}&rdquo;</span>
@@ -368,30 +392,6 @@ export function SpeakerRowControls({ row, evidence, editable, busy, invitee, onU
       </div>
     </div>
   );
-}
-
-/**
- * The transcript at `url` as the page reads it: each speaker's first words, its labels, and whether it is the transcript
- * with `sha256` (names are saved for that hash only, so only that text may be named line by line). Empty while it
- * loads or when it cannot be read.
- */
-function useTranscriptCheck(url: string | undefined, sha256: string): { evidence: Map<string, SpeakerEvidence>; labels: string[]; verified: boolean } {
-  const [read, setRead] = React.useState<{ evidence: Map<string, SpeakerEvidence>; labels: string[]; verified: boolean }>({ evidence: new Map(), labels: [], verified: false });
-  React.useEffect(() => {
-    if (!url) return undefined;
-    const abort = new AbortController();
-    fetch(url, { signal: abort.signal })
-      .then((res) => (res.ok ? res.text() : null))
-      .then(async (text) => {
-        if (text === null) return;
-        const parts = transcriptParts(text) ?? [];
-        const verified = (await textSha256(text)) === sha256;
-        if (!abort.signal.aborted) setRead({ evidence: speakerEvidence(parts), labels: parts.flatMap((p) => (p.speaker ? [p.speaker] : [])), verified });
-      })
-      .catch(() => {});
-    return () => abort.abort();
-  }, [url, sha256]);
-  return read;
 }
 
 /** One short clip at a time from the recording: a speaker's first words, to recognise the voice. */

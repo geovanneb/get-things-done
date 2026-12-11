@@ -4,7 +4,12 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { heldNaming, labelTarget, namingLabels, namingSourceKey, queueNaming, textSha256 } from './speakerLabels';
+import { consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourceKey, queueNaming, readTranscript } from './speakerLabels';
+import { speakerEvidence } from './voiceprints';
+import { transcriptParts, transcriptTurns } from './transcriptReading';
+import { placeBy } from '../components/common/Popover';
+import { loadCatalog, translator } from '../../../server/src/i18n/messages';
+import type { Locale } from '../../../server/src/i18n/locale';
 import type { OriginalSpeakers, QueuedMeeting, VersionSpeakers } from '@/types';
 
 const files = (f: unknown[]) => f as QueuedMeeting['files'];
@@ -63,9 +68,66 @@ assert.deepEqual(heldNaming({ meeting: 'M-1', deleted: false, version: null, ori
 assert.equal(heldNaming({ meeting: 'M-1', deleted: true, version: null, original })?.editable, false, 'a deleted meeting: only read');
 assert.equal(heldNaming({ meeting: 'M-1', deleted: false, version: null, original: null }), null, 'no folder (an older layout): only read');
 
-// ---- The hash a source is bound to -------------------------------------------------------------------------------
-const text = '```text\n[00:00:01 → 00:00:04] Speaker 1\n  Fictional words, é.\n```\n';
-void textSha256(text).then((hex) => {
-  assert.equal(hex, createHash('sha256').update(text, 'utf8').digest('hex'), 'the SHA-256 of the text as UTF-8');
-  console.log('speaker labels: all checks passed');
+// ---- A consent stays for the person shown, while their voice may still be remembered ------------------------------
+const kim = { label: 'Speaker 1', named: { label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0001' } };
+assert.equal(consentStillAllowed(kim, [{ ...kim, canRemember: true }]), true, 'still the same person, still allowed');
+assert.equal(consentStillAllowed(kim, [{ ...kim, canRemember: false }]), false, 'a refresh put the meeting in a digest (or recognition is off): no request');
+assert.equal(consentStillAllowed(kim, [{ label: 'Speaker 1', named: { label: 'Speaker 1', name: 'Lee', ref: 'STK-0002' }, canRemember: true }]), false, 'the speaker was named someone else meanwhile');
+assert.equal(consentStillAllowed(kim, [{ label: 'Speaker 1', named: undefined, canRemember: false }]), false, 'the name was cleared');
+assert.equal(consentStillAllowed(kim, []), false, 'the speaker is gone (another transcript)');
+
+// ---- Where the popover goes: never past an edge ------------------------------------------------------------------
+const view = { width: 1280, height: 600 };
+assert.deepEqual(placeBy({ top: 100, bottom: 120, left: 40 }, { width: 400, height: 300 }, view), { top: 126, left: 40, maxHeight: 466 }, 'under the label when it fits');
+assert.deepEqual(placeBy({ top: 500, bottom: 520, left: 40 }, { width: 400, height: 300 }, view), { top: 194, left: 40, maxHeight: 486 }, 'above it when only that fits');
+const squeezed = placeBy({ top: 300, bottom: 320, left: 40 }, { width: 400, height: 400 }, view);
+assert.ok(squeezed.top >= 8 && squeezed.top + Math.min(400, squeezed.maxHeight) <= 592, `neither fits: inside the window, its body scrolls (${JSON.stringify(squeezed)})`);
+assert.equal(placeBy({ top: 100, bottom: 120, left: 1200 }, { width: 400, height: 100 }, view).left, 872, 'kept off the right edge');
+
+// ---- The text a source is checked against: bytes before decoding ------------------------------------------------
+const writer = '# Transcript: a.wav\n\n```text\n[00:00:01 → 00:00:04] Speaker 1\n  Fictional words, é.\n\n[00:00:05 → 00:00:07] Speaker 2\n  Other words.\n```\n';
+const bytes = (b: Buffer) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+const hex = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const fixtures: [string, Buffer][] = [
+  ['UTF-8 with LF (what the app writes)', Buffer.from(writer, 'utf8')],
+  ['UTF-8 with a byte order mark', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(writer, 'utf8')])],
+  ['UTF-8 with CRLF', Buffer.from(writer.replace(/\n/g, '\r\n'), 'utf8')],
+];
+const stale = hex(Buffer.from('an older transcript'));
+const checks: Promise<void>[] = fixtures.map(async ([what, file]) => {
+  // The queue sends the file as it is.
+  const read = await readTranscript(bytes(file), hex(file), null);
+  assert.equal(read.verified, true, `${what}: the queue's file is its transcript`);
+  assert.deepEqual(transcriptParts(read.text)?.map((p) => p.speaker), ['Speaker 1', 'Speaker 2'], `${what}: its labels are read`);
+  assert.deepEqual(transcriptTurns(read.text)?.map((p) => p.text), ['Fictional words, é.', 'Other words.'], `${what}: its lines are read`);
+  assert.equal(speakerEvidence(transcriptParts(read.text)!).get('Speaker 1')?.first.text, 'Fictional words, é.');
+  assert.equal((await readTranscript(bytes(file), stale, null)).verified, false, `${what}: against an older saved hash, read-only`);
 });
+// A reviewed meeting's text is decoded by the server: it sends the hash of the file it read.
+const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(writer, 'utf16le')]);
+checks.push((async () => {
+  const served = Buffer.from(writer, 'utf8');
+  const read = await readTranscript(bytes(served), hex(utf16), hex(utf16));
+  assert.equal(read.verified, true, 'UTF-16 decoded by the server: verified by the hash it sends');
+  assert.equal(transcriptParts(read.text)?.length, 2);
+  assert.equal((await readTranscript(bytes(served), stale, hex(utf16))).verified, false, 'a file changed since: read-only');
+  assert.equal((await readTranscript(bytes(served), null, hex(utf16))).verified, false, 'nothing to check against: read-only');
+})());
+
+// ---- The summary line, in every language --------------------------------------------------------------------------
+const locales: Locale[] = ['en', 'ja', 'es-419', 'pt-BR'];
+const expected: Record<string, string[]> = {
+  en: ['0 of 1 speaker named', '1 of 1 speaker named', '1 of 2 speakers named', '2 of 2 speakers named', '0 of 0 speakers named'],
+  ja: ['1 人中 0 人命名済み', '1 人中 1 人命名済み', '2 人中 1 人命名済み', '2 人中 2 人命名済み', '0 人中 0 人命名済み'],
+  'es-419': ['Hablantes nombrados: 0 de 1', 'Hablantes nombrados: 1 de 1', 'Hablantes nombrados: 1 de 2', 'Hablantes nombrados: 2 de 2', 'Hablantes nombrados: 0 de 0'],
+  'pt-BR': ['Falantes nomeados: 0 de 1', 'Falantes nomeados: 1 de 1', 'Falantes nomeados: 1 de 2', 'Falantes nomeados: 2 de 2', 'Falantes nomeados: 0 de 0'],
+};
+for (const locale of locales) {
+  checks.push(loadCatalog(locale).then((catalog) => {
+    const t = translator(catalog, locale);
+    const got = [[0, 1], [1, 1], [1, 2], [2, 2], [0, 0]].map(([named, count]) => t('voiceprints.namedOfSpeakers', { count: count!, named: named! }));
+    assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
+  }));
+}
+
+void Promise.all(checks).then(() => console.log('speaker labels: all checks passed'), (err) => { console.error(err); process.exit(1); });

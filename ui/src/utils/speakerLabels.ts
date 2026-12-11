@@ -1,4 +1,5 @@
 import { readableTranscript, type Readable } from './transcriptReading';
+import type { SpeakerRow } from './voiceprints';
 import type { OriginalSpeakers, QueuedMeeting, VersionSpeakers, VoiceSource } from '@/types';
 
 /**
@@ -81,8 +82,32 @@ export function heldNaming(input: {
   return null;
 }
 
-/** The SHA-256 of a text as UTF-8, in hex: what a source's `transcript_sha256` is. */
-export async function textSha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+/** The header the server sends a reviewed meeting's text with: the SHA-256 of the file the text was decoded from. */
+export const SOURCE_DIGEST_HEADER = 'X-Source-SHA256';
+
+/** The SHA-256 of bytes, in hex: what a source's `transcript_sha256` is. */
+export async function bytesSha256(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * A transcript as the page received it: its text (UTF-8, a byte order mark dropped) and whether it is the transcript
+ * with `expected`. The hash is taken of the bytes before decoding, so a mark or line endings do not change it; a text
+ * the server decoded first (UTF-16, a mark) counts by the hash the server sends of the file it read (`served`). Any
+ * other text, such as a file changed since its names were saved, is not the source's: its labels stay read-only.
+ */
+export async function readTranscript(bytes: ArrayBuffer, expected: string | null, served: string | null): Promise<{ text: string; verified: boolean }> {
+  const text = new TextDecoder('utf-8').decode(bytes);
+  if (!expected) return { text, verified: false };
+  return { text, verified: served === expected || (await bytesSha256(bytes)) === expected };
+}
+
+/**
+ * Whether a consent asked for `asking` may still be given: its speaker can still have their voice remembered here (the
+ * source is still writable, recognition is on, there is clear speech) and is still named as the person the dialog shows.
+ */
+export function consentStillAllowed(asking: Pick<SpeakerRow, 'label' | 'named'>, rows: readonly Pick<SpeakerRow, 'label' | 'named' | 'canRemember'>[]): boolean {
+  const row = rows.find((r) => r.label === asking.label);
+  return Boolean(row?.canRemember && asking.named && row.named?.ref === asking.named.ref && row.named?.name === asking.named.name);
 }

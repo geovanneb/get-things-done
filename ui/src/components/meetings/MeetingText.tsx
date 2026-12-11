@@ -6,7 +6,8 @@ import Notice from '@/components/common/Notice';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import { SearchInput } from '@/components/common/Input';
 import { copyText } from '@/components/context-updates/shared';
-import { SpeakerLabel } from './SpeakerNaming';
+import { SpeakerLabel, useNamingTranscript } from './SpeakerNaming';
+import { useTranscriptText } from '@/hooks/useTranscriptText';
 import { clockLine, transcriptTurns, type TranscriptPart } from '@/utils/transcriptReading';
 
 /** `00:12:30` in seconds. */
@@ -27,27 +28,13 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
   initialFind?: string;
 }) {
   const { t } = useLanguage();
-  const [loaded, setLoaded] = React.useState<{ text: string; turns: TranscriptPart[] | null } | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  // Inside the naming of this very transcript, the text it read and checked; else read here.
+  const shared = useNamingTranscript(url);
+  const own = useTranscriptText(shared ? undefined : url, null, (status) => t('meetingText.theTextCouldNotBe', { status }));
+  const { loaded: read, error, retry } = shared ?? own;
+  const loaded = React.useMemo(() => (read ? { text: read.text, turns: transcriptTurns(read.text) } : null), [read]);
   const [find, setFind] = React.useState(initialFind);
   const [copied, setCopied] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    const abort = new AbortController();
-    setLoaded(null);
-    setError(null);
-    fetch(url, { signal: abort.signal })
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => null) as { message?: string } | null;
-          throw new Error(body?.message ?? t('meetingText.theTextCouldNotBe', { status: res.status }));
-        }
-        return res.text();
-      })
-      .then((text) => { if (!abort.signal.aborted) setLoaded({ text, turns: transcriptTurns(text) }); })
-      .catch((err: Error) => { if (!abort.signal.aborted) setError(err.message); });
-    return () => abort.abort();
-  }, [url, attempt]);
 
   const player = React.useRef<HTMLAudioElement>(null);
   const [heard, setHeard] = React.useState<TranscriptPart | null>(null);
@@ -90,7 +77,7 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
           {audioError && <Notice tone="warning" title={t('meetingText.theRecordingCouldNotBe')}>{t('meetingText.openItFromTheFiles')}</Notice>}
         </div>
       )}
-      {error && <Notice tone="critical" title={t('meetingText.couldNotReadThisFile')} action={<Button size="sm" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>{t('retry')}</Button>}>{error}</Notice>}
+      {error && <Notice tone="critical" title={t('meetingText.couldNotReadThisFile')} action={<Button size="sm" variant="secondary" onClick={retry}>{t('retry')}</Button>}>{error}</Notice>}
       {!loaded && !error && <LoadingSpinner text={t('meetingText.readingTheTranscript')} />}
       {loaded && (
         <div aria-label={t('meetingText.transcriptText')} tabIndex={0} className="gtd-reading-box">

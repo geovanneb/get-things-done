@@ -49,6 +49,9 @@ check('the row has Listen for this speaker', stacked.includes('aria-label="Liste
 check('the row has the suggestion with Use and Not them', stacked.includes('aria-label="Name Speaker 3 Kim Park"') && stacked.includes('aria-label="Speaker 3 is not Kim Park"'), stacked);
 check('stacked puts its parts under each other (for a popover)', stacked.includes('flex-direction:column'), stacked);
 check('the row is not a list item: its frame is the caller\'s', !stacked.startsWith('<li'), stacked);
+check('in a popover the row does not repeat the speaker its title names', !stacked.includes('gtd-chip') && !stacked.includes('Not named yet'), stacked);
+const inList = renderToStaticMarkup(<SpeakerRowControls {...row} />);
+check('in the list the row says which speaker and who it is', inList.includes('gtd-chip">Speaker 3<') && inList.includes('Not named yet'), inList);
 const readRow = renderToStaticMarkup(<SpeakerRowControls {...row} editable={false} />);
 check('a read-only row has no picker and no suggestion actions', !readRow.includes('<select') && !readRow.includes('Not them'), readRow);
 

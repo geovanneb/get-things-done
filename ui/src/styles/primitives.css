@@ -440,7 +440,7 @@ select.gtd-control { padding-right: 6px; cursor: pointer; }
   left: var(--popover-left, 0);
   z-index: var(--z-popover);
   width: min(400px, calc(100vw - var(--space-4)));
-  max-height: min(70vh, 560px);
+  max-height: min(70vh, 560px, var(--popover-max-height, 70vh));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -589,6 +589,10 @@ mark.gtd-mark {
   text-decoration: underline dotted var(--color-text-muted);
   text-underline-offset: 3px;
   vertical-align: baseline;
+  /* A long name and its label wrap with the line instead of running out of the box. */
+  white-space: normal;
+  text-align: left;
+  display: inline;
 }
 .gtd-reading-box .gtd-btn.gtd-reading-box__speaker[aria-expanded="true"] { background: var(--color-accent-subtle); }
 .gtd-reading-box__heard {
