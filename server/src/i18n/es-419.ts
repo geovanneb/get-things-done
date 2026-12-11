@@ -2631,6 +2631,7 @@ export default {
   "meetingDetail.speakersOfNumberedAnewBy": "Hablantes de {version}, numerados de nuevo por su transcripción. Los nombres dados aquí son para esta versión; el registro conserva los suyos.",
   "meetingDetail.namesOnThisTranscript": "Nombres en esta transcripción",
   "meetingDetail.theseNamesAreForReading": "Estos nombres sirven para leer esta transcripción y recordar voces. El registro confirmado es aparte y conserva los nombres con los que se confirmó.",
+  "meetingDetail.confirmedNamesAreFilledIn": "Los hablantes que nombraste en el registro confirmado ya tienen nombre aquí, así que no hace falta nombrarlos otra vez.",
   "meetingDetail.seeTheConfirmedRecord": "Ver el registro confirmado",
   "meetingDetail.onlyTheTranscriptIsKept": "Solo se conserva la transcripción de esta grabación, así que no se puede recordar ninguna voz a partir de ella.",
   "meetingDetail.toRememberAVoiceHere": "Los tiempos de voz de esta transcripción no se conservaron, así que no se puede recordar ninguna voz a partir de ella. Transcribir de nuevo puede crearlos mientras la grabación se conserve.",

@@ -3,7 +3,7 @@ import { promises as fsp } from 'fs';
 import { atomicWrite } from '../utils/atomicWrite';
 import { workspaceEntry } from '../utils/files';
 import { isMeetingId } from './meetingLibrary';
-import { parseSpeakerNames, parseSpeakerVoices, type SpeakerName, type SpeakerVoices } from './speakerData';
+import { parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, type SpeakerName, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
 
 /**
  * The speakers of a digest's recordings, handed from the meeting queue to the meetings' own folders (issue #517).
@@ -17,7 +17,9 @@ import { parseSpeakerNames, parseSpeakerVoices, type SpeakerName, type SpeakerVo
  *
  * - Not update.md and not materials/: agents read those, and the names are already in update.md for them. This holds
  *   only what the folder needs, for the recordings the digest took: names and stretch times, keyed by meeting, the
- *   recording as queued, its file names in the digest and both hashes. Never a voice (embedding), a consent or a score.
+ *   recording as queued, its file names in the digest and both hashes. Never a voice (embedding) or a consent.
+ * - Also the "sounds like" suggestions still open in the queue (not dismissed, not for a named speaker), each bound to
+ *   the transcript and the speaker model it was made with: hints the reviewed meeting shows again, never names.
  * - Written by the digest from the copy it pinned when it chose the meetings, before they leave the queue: a retry
  *   keeps what matches that copy and replaces only what differs from it or is missing.
  * - Read when a meeting's folder is written, and checked there against the files actually copied (meetingFolder.ts).
@@ -45,6 +47,8 @@ export interface HandoffRecording {
   voices: SpeakerVoices['voices'];
   /** How long the recording is, in seconds, as its transcription measured it: no stretch may end after it. */
   seconds?: number;
+  /** Remembered voices its speakers sound like, still open in the queue: for this transcript and that speaker model only. */
+  suggestions?: Omit<SpeakerSuggestions, 'transcript_sha256'>;
 }
 export interface HandoffMeeting { meeting: string; recordings: HandoffRecording[] }
 export interface Handoff { schema: 1; update_id: string; meetings: HandoffMeeting[] }
@@ -85,7 +89,12 @@ export function parseHandoffMeetings(raw: unknown): HandoffMeeting[] | null {
       if (!voices) return [];
       sources.add(source.name);
       const seconds = typeof x['seconds'] === 'number' && Number.isFinite(x['seconds']) && x['seconds'] > 0 ? x['seconds'] : undefined;
-      return [{ source, audio, transcript, names: parseSpeakerNames(x['names']), voices: audio ? voices.voices : [], ...(seconds !== undefined ? { seconds } : {}) }];
+      // Bound to this transcript: suggestions made for another one are never read as this one's.
+      const hints = x['suggestions'] && typeof x['suggestions'] === 'object' ? parseSpeakerSuggestions({ ...obj(x['suggestions']), transcript_sha256: transcript.sha256 }) : undefined;
+      return [{
+        source, audio, transcript, names: parseSpeakerNames(x['names']), voices: audio ? voices.voices : [], ...(seconds !== undefined ? { seconds } : {}),
+        ...(hints?.items.length ? { suggestions: { model_sha256: hints.model_sha256, items: hints.items } } : {}),
+      }];
     });
     if (recordings.length) meetings.push({ meeting: m['meeting'], recordings });
   }
@@ -93,7 +102,7 @@ export function parseHandoffMeetings(raw: unknown): HandoffMeeting[] | null {
 }
 
 /** A recording's evidence in one canonical form: what two copies must agree on, field by field. */
-const evidence = (r: HandoffRecording) => JSON.stringify([r.source, r.audio, r.transcript, r.names, r.voices, r.seconds ?? null]);
+const evidence = (r: HandoffRecording) => JSON.stringify([r.source, r.audio, r.transcript, r.names, r.voices, r.seconds ?? null, r.suggestions ?? null]);
 
 /** Whether `have` holds every recording `want` hands over for the same meeting, exactly as pinned (hashes, names, length, stretches). */
 const covers = (have: HandoffMeeting | undefined, want: HandoffMeeting) => Boolean(have && want.recordings.every((r) => have.recordings.some((h) => evidence(h) === evidence(r))));
@@ -142,7 +151,7 @@ export async function readHandoff(ws: string, updateId: string): Promise<Handoff
  */
 export async function writeHandoff(ws: string, updateId: string, meetings: HandoffMeeting[]): Promise<void> {
   // In the form a read gives, so a copy read back compares equal to what was meant.
-  const want = (parseHandoffMeetings(meetings) ?? []).map((m) => ({ ...m, recordings: m.recordings.filter((r) => r.names.length || r.voices.length) })).filter((m) => m.recordings.length);
+  const want = (parseHandoffMeetings(meetings) ?? []).map((m) => ({ ...m, recordings: m.recordings.filter((r) => r.names.length || r.voices.length || r.suggestions) })).filter((m) => m.recordings.length);
   if (!want.length) return;
   const found = await handoffState(ws, updateId);
   const have = found.state === 'ok' ? found.handoff.meetings : [];

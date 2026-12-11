@@ -18,15 +18,16 @@ import { decodeText, MAX_CONVERT_BYTES, parseWebVtt, sha256, transcriptMarkdown 
 import { TaskService } from './taskService';
 import { readManifest } from './scaffold';
 import { heldMeetings, isMeetingId, meetingLinks, meetingTextToKeep, ownFiles } from './meetingLibrary';
-import { folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, trashFoldersOf } from './meetingFolder';
+import { folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, originalSeeds, sharedTranscripts, trashFoldersOf } from './meetingFolder';
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
-import { parseSpeakerNames } from './speakerData';
+import { parseSpeakerNames, type ConfirmedSpeakers } from './speakerData';
 import { retireHandoff } from './speakerHandoff';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
-import { writeCorrectedVersion } from './meetingVersions';
+import { fillOriginalNames, writeCorrectedVersion } from './meetingVersions';
+import { StakeholderService } from './stakeholderService';
 import { effectiveSensitivity } from './contextService';
 import { orgChartService } from './orgChartService';
 import { BUILTIN_CATEGORIES, categoryIds } from './contextCategories';
@@ -2910,9 +2911,13 @@ export class ContextUpdateService {
       // Reviewed meeting text (and kept recordings) go to each meeting's own folder, also when the update keeps its
       // files: without the folder its meeting cannot be named or transcribed again. Kept files stay here as they were
       // (the folder gets copies). Otherwise what moved, and is still in its folder as listed, leaves materials/ below.
-      const moved = await moveMeetingText(workspaceService.getWorkspacePath(), update, heldMeetings(update).filter((m) => !gone.has(m.key)), keep, undefined, { keepMaterials });
+      const names = this.recordSpeakers();
+      const moved = await moveMeetingText(workspaceService.getWorkspacePath(), update, heldMeetings(update).filter((m) => !gone.has(m.key)), keep, undefined,
+        { keepMaterials, confirmed: (m) => names(update.id, m.id) });
       for (const name of moved) keep.delete(name);
     }
+    // Names the user gave once, in the confirmed record, for meeting folders written before or corrected since.
+    if (update.status === 'done') await this.fillFolderNames(update).catch((err: Error) => console.error(`[context-updates] Speaker names of ${update.id}: ${err.message}`));
     if (!keepMaterials) {
       if (keep.size === 0) await fsp.rm(materials, { recursive: true, force: true });
       else {
@@ -2925,6 +2930,72 @@ export class ContextUpdateService {
     }
     await fsp.rm(path.join(dir, 'proposals'), { recursive: true, force: true });
     if (update.status === 'done') await this.retireSpeakerHandoff(update).catch(() => {});
+  }
+
+  /**
+   * Who a meeting's confirmed record says its speakers are, for its folder (F2: the user names each speaker once): the
+   * record that counts now (the original, or the correction that finished last; never one still in review, closed, or
+   * disputed), with its saved evidence, and only people who are still stakeholders (or `me`). Null when the meeting has
+   * no such record. Reads every update once per call of the returned function's first use.
+   */
+  private recordSpeakers(): (rootUpdateId: string, meetingId: string) => Promise<ConfirmedSpeakers | null> {
+    let known: Promise<{ all: ContextUpdate[]; people: Set<string> }> | null = null;
+    return async (rootUpdateId, meetingId) => {
+      known ??= (async () => ({
+        all: await this.list(),
+        people: new Set((await new StakeholderService().listStakeholders('people').catch(() => [])).map((p) => p.id)),
+      }))();
+      const { all, people } = await known;
+      const root = all.find((u) => u.id === rootUpdateId);
+      const m = root ? heldMeetings(root).find((x) => x.id === meetingId) : undefined;
+      if (!root || !m?.record) return null;
+      const chain = correctionChain(meetingId, { update_id: root.id, record_id: m.record.id }, all);
+      if ((chain.state !== 'original' && chain.state !== 'corrected') || !chain.head || !chain.head_record || chain.head_record.confirmation !== 'confirmed') return null;
+      const key = `${chain.head.update_id}/${chain.head.record_id}@${chain.head.revision}`;
+      // A record that cannot be read now gives nothing yet (tried again later); one confirmed without evidence ties no
+      // speaker to a transcript, so its key is taken with no names and it is not looked at again.
+      const evidence = await this.confirmedSpeakerEvidence(chain.head.update_id, chain.head.record_id).catch(() => undefined);
+      if (evidence === undefined) return null;
+      const speakers = evidence ? chain.head_record.speakers.flatMap((sp) => {
+        const ref = sp.person?.ref;
+        return ref && (ref === 'me' || people.has(ref)) ? [{ label: sp.label, source: sp.source, name: sp.person!.name, ref }] : [];
+      }) : [];
+      return { key, speakers, evidence: evidence ?? {} };
+    };
+  }
+
+  /**
+   * Fills the names of meeting folders that already exist from the confirmed record (see fillOriginalNames): for a
+   * correction, its meeting once it is finished; for an update, its meetings whose folder has taken no record yet (one
+   * written before this was done). Replayable: a record version is taken once, under the folder's lock.
+   */
+  private async fillFolderNames(update: ContextUpdate): Promise<void> {
+    const ws = workspaceService.getWorkspacePath();
+    const targets: { root: string; meeting: string }[] = [];
+    if (update.kind === CORRECTION_KIND) {
+      if (update.correction && update.meeting_records[0]?.confirmation === 'confirmed') targets.push({ root: update.correction.root.update_id, meeting: update.correction.meeting });
+    } else if (update.meeting_folders) {
+      const gone = new Set(update.deleted_meetings.map((d) => d.meeting));
+      for (const m of heldMeetings(update)) {
+        if (gone.has(m.key) || !m.linkable || m.record?.confirmation !== 'confirmed' || !m.record.speakers.some((sp) => sp.person?.ref)) continue;
+        const folder = await folderOf(ws, update, m);
+        const v1 = folder?.state === 'ok' ? folder.manifest.versions.find((v) => v.made_from === 'review') : undefined;
+        if (v1 && !v1.record_fills?.length) targets.push({ root: update.id, meeting: m.id });
+      }
+    }
+    if (!targets.length) return;
+    const names = this.recordSpeakers();
+    for (const t of targets) {
+      const confirmed = await names(t.root, t.meeting);
+      if (!confirmed) continue;
+      const folder = await readFolder(ws, t.meeting).catch(() => null);
+      const v1 = folder?.state === 'ok' ? folder.manifest.versions.find((v) => v.made_from === 'review') : undefined;
+      if (folder?.state !== 'ok' || folder.manifest.update_id !== t.root || !v1 || v1.record_fills?.includes(confirmed.key)) continue;
+      const root = (await this.list()).find((u) => u.id === t.root);
+      const m = root ? heldMeetings(root).find((x) => x.id === t.meeting) : undefined;
+      if (!root || !m) continue;
+      await fillOriginalNames(ws, t.meeting, t.root, confirmed, originalSeeds(root, m), sharedTranscripts(root));
+    }
   }
 
   /**

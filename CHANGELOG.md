@@ -8,6 +8,16 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Name each speaker once.** When you confirm who the speakers are in a meeting record, the reviewed meeting's
+  **Names on this transcript** now shows those names too, so you do not name them a second time. It only fills
+  speakers with no name yet (a name you gave or removed there stays as you left it), only from a confirmed record or
+  a finished correction, and never remembers a voice by itself.
+- **Voice suggestions go with the digest.** "Sounds like …" hints from remembered voices that were still open in the
+  queue now travel with the meeting, whether the digest was made automatically or by hand: the analysis sees them as
+  evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**.
+
 ### Fixed
 
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked

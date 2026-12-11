@@ -2629,6 +2629,7 @@ export default {
   "meetingDetail.speakersOfNumberedAnewBy": "{version} の話者です。文字起こしで番号が振り直されています。ここで付けた名前はこのバージョン用で、記録には独自の名前が残ります。",
   "meetingDetail.namesOnThisTranscript": "この文字起こしの名前",
   "meetingDetail.theseNamesAreForReading": "これらの名前は、この文字起こしを読むためと声を記憶するためのものです。確定した記録は別で、確定時の名前のまま残ります。",
+  "meetingDetail.confirmedNamesAreFilledIn": "確定した記録で名前を付けた話者は、ここでもすでに名前が付いています。もう一度付ける必要はありません。",
   "meetingDetail.seeTheConfirmedRecord": "確定した記録を見る",
   "meetingDetail.onlyTheTranscriptIsKept": "この録音は文字起こしのみ保持されているため、ここから声を記憶できません。",
   "meetingDetail.toRememberAVoiceHere": "この文字起こしの声のタイミングは保持されていないため、ここから声を記憶できません。録音が保持されている間は、「もう一度文字起こし」でタイミングを作成できます。",

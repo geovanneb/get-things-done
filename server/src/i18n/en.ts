@@ -2630,6 +2630,7 @@ export const en = {
   "meetingDetail.speakersOfNumberedAnewBy": "Speakers of {version}, numbered anew by its transcription. Names given here are for this version; the record keeps its own.",
   "meetingDetail.namesOnThisTranscript": "Names on this transcript",
   "meetingDetail.theseNamesAreForReading": "These names are for reading this transcript and remembering voices. The confirmed record is separate and keeps the names it was confirmed with.",
+  "meetingDetail.confirmedNamesAreFilledIn": "Speakers you named in the confirmed record are already named here, so you do not need to name them again.",
   "meetingDetail.seeTheConfirmedRecord": "See the confirmed record",
   "meetingDetail.onlyTheTranscriptIsKept": "Only the transcript of this recording is kept, so no voice can be remembered from it.",
   "meetingDetail.toRememberAVoiceHere": "The voice timings of this transcript were not kept, so no voice can be remembered from it. Transcribe again can make them while the recording is kept.",
