@@ -26,6 +26,7 @@ import { parseSpeakerNames, type ConfirmedSpeakers } from './speakerData';
 import { retireHandoff } from './speakerHandoff';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
+import { lapsedFiles, readRetention, temporaryFiles } from './voiceRetention';
 import { fillOriginalNames, writeCorrectedVersion } from './meetingVersions';
 import { StakeholderService } from './stakeholderService';
 import { effectiveSensitivity } from './contextService';
@@ -443,6 +444,14 @@ export interface DigestRecording {
   file: string | null;
   /** Who its speakers are, as the user named them after the meeting. */
   speaker_names?: { label: string; name: string; ref?: string }[];
+  /**
+   * The recording (`file`) is kept only for a while, to remember voices after review (voiceRetention.ts): until when,
+   * and since when. Both or neither; never with Keep recordings, which keeps it for good.
+   */
+  audio_until?: string;
+  audio_since?: string;
+  /** It would have been kept for voices, but there was no room: its transcript went into the digest alone. */
+  audio_not_kept?: 'no_room';
 }
 
 /**
@@ -1152,6 +1161,10 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
           source: o['source'], source_sha256: str(o['source_sha256']), transcript: o['transcript'], transcript_sha256: str(o['transcript_sha256']), complete: o['complete'] === true, file: typeof o['file'] === 'string' ? o['file'] : null,
           // The names the user gave in the queue: what naming on the reviewed meeting starts from (meetingFolder.ts).
           ...(parseSpeakerNames(o['speaker_names']).length ? { speaker_names: parseSpeakerNames(o['speaker_names']) } : {}),
+          // Kept for voices: a deadline that cannot be read is kept as written, so the recording counts as no longer kept.
+          ...(typeof o['file'] === 'string' && (o['audio_until'] !== undefined || o['audio_since'] !== undefined)
+            ? { audio_until: str(o['audio_until']), audio_since: str(o['audio_since']) } : {}),
+          ...(o['audio_not_kept'] === 'no_room' ? { audio_not_kept: 'no_room' as const } : {}),
         }]
         : [];
     }) : [];
@@ -2348,7 +2361,9 @@ export class ContextUpdateService {
   }
 
   async materialPath(id: string, name: string): Promise<string> {
-    await this.read(id);
+    const { update } = await this.read(id);
+    // A recording kept for voices whose time is up is not opened, before or after its file is removed.
+    if (lapsedFiles(update, await readRetention()).has(name)) throw httpError(410, 'This recording is no longer kept');
     return fileInside(path.join(this.updateDir(id), 'materials'), name);
   }
 
@@ -2907,6 +2922,13 @@ export class ContextUpdateService {
     const keep = update.keep_meeting_text ? meetingTextToKeep(update, gone) : new Set<string>();
     // With Keep recordings, the recordings of its meetings stay too, and go to their folders with the text.
     if (update.keep_recordings) for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (AUDIO_EXTENSIONS.has(path.extname(f).toLowerCase())) keep.add(f);
+    // A recording kept for voices goes to its meeting's folder too, while its time lasts, and only with the meeting's
+    // text (naming after review needs the transcript). It is never one of the update's kept files: see below.
+    const temporary = temporaryFiles(update);
+    if (temporary.size && update.keep_meeting_text && update.meeting_folders && update.status === 'done') {
+      const over = lapsedFiles(update, await readRetention());
+      for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (temporary.has(f) && !over.has(f)) keep.add(f);
+    }
     if (keep.size && update.meeting_folders && update.status === 'done') {
       // Reviewed meeting text (and kept recordings) go to each meeting's own folder, also when the update keeps its
       // files: without the folder its meeting cannot be named or transcribed again. Kept files stay here as they were
@@ -2918,6 +2940,11 @@ export class ContextUpdateService {
     }
     // Names the user gave once, in the confirmed record, for meeting folders written before or corrected since.
     if (update.status === 'done') await this.fillFolderNames(update).catch((err: Error) => console.error(`[context-updates] Speaker names of ${update.id}: ${err.message}`));
+    // Kept files keep everything but a recording kept for voices: once done, its folder has its own copy, or it has no
+    // use any more (its time is up, or the meeting's text is not kept). One still waiting for its folder stays.
+    if (keepMaterials && update.status === 'done') {
+      for (const name of temporary.keys()) if (!keep.has(name) && path.basename(name) === name) await fsp.rm(path.join(materials, name), { force: true });
+    }
     if (!keepMaterials) {
       if (keep.size === 0) await fsp.rm(materials, { recursive: true, force: true });
       else {

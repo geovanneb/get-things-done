@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, suggestedName, voiceTag } from './voiceprints';
+import { asksToKeepForVoices, consentFor, speakerRows, speechLength, suggestedName, voiceRecordingLine, voiceTag } from './voiceprints';
 import { translator } from '../../../server/src/i18n/messages';
 import { en } from '../../../server/src/i18n/en';
 import ja from '../../../server/src/i18n/ja';
@@ -136,3 +136,18 @@ for (const [catalog, locale, you] of [[en, 'en', 'you'], [catalogOf(ja), 'ja', '
   assert.equal(suggestedName(row.suggestion!, t('speakerNaming.you')), you, locale);
   assert.equal(suggestedName({ ref: 'STK-0002', name: 'Kim Park' }, t('speakerNaming.you')), 'Kim Park');
 }
+
+// Recordings kept for a while to remember voices: the earliest deadline while one is kept, else the last removal.
+assert.equal(voiceRecordingLine([]), null);
+assert.equal(voiceRecordingLine(undefined), null);
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: '2026-11-17T00:00:00.000Z', removed_at: null }]), { kind: 'kept', until: '2026-11-17T00:00:00.000Z' });
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: null, removed_at: '2026-11-10T00:00:00.000Z' }]), { kind: 'kept', until: '2026-11-20T00:00:00.000Z' }, 'one still kept: the line says so');
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-10T00:00:00.000Z' }, { until: null, removed_at: '2026-11-12T00:00:00.000Z' }]), { kind: 'removed', at: '2026-11-12T00:00:00.000Z' });
+// Asked once: recognition on, Keep recordings off, not answered. A no (0) or a yes is an answer; older settings ask too.
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: null }), true);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 0 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 14 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: true, keep_recordings_for_voices: null }), false, 'kept for good already');
+assert.equal(asksToKeepForVoices({ recognize_voices: false, keep_recordings: false, keep_recordings_for_voices: null }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false }), false, 'a dashboard that does not know the choice never asks');
+console.log('recordings kept for voices: ok');

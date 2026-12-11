@@ -12,6 +12,7 @@ import { readHandoff, type Handoff, type HandoffMeeting } from './speakerHandoff
 import type { OriginalSeed } from './meetingVersions';
 import { decodeText } from '../utils/transcript';
 import { readWavFormat, WavError } from './transcription/wav';
+import { lapsed, lapsedFiles, parseTemporary, readRetention, voiceClock, type Retention } from './voiceRetention';
 
 /**
  * A meeting's own folder: where its text lives once its update is done, instead of the update's materials/.
@@ -19,7 +20,8 @@ import { readWavFormat, WavError } from './transcription/wav';
  *
  *   meetings/<meeting id>/meeting.json   which update it belongs to, its versions and the current one
  *   meetings/<meeting id>/v1/            the text as the review saw it: transcripts, readable copies, notes
- *   meetings/<meeting id>/audio/         its recordings, with Keep recordings on: evidence every version comes from
+ *   meetings/<meeting id>/audio/         its recordings, with Keep recordings on (or for a while, to remember voices:
+ *                                        voiceRetention.ts): evidence every version comes from
  *
  * The folder is private: git-ignored, never task input unless a task's pinned sources name a file in it, and never
  * part of anything shared. Its file names are the names the update records, so `heldMeetings` and the history's
@@ -203,6 +205,18 @@ export interface TranscribeRequest {
   error?: string;
 }
 
+/**
+ * A recording of the folder. `until` and `since` (both or neither) mark one kept for a while to remember voices
+ * (voiceRetention.ts); without them it is kept for good (Keep recordings).
+ */
+export interface FolderAudio { name: string; sha256: string; until?: string; since?: string }
+
+/**
+ * A recording kept for voices that is no longer kept: the record that it goes, written before its file is removed, so
+ * a removal cut short is finished later (voiceRecordings.ts). `pending` until the file is gone.
+ */
+export interface RemovedAudio { name: string; sha256: string; at: string; why: 'expired' | 'revoked' | 'removed'; pending?: true }
+
 export interface FolderManifest {
   schema: 1;
   id: string;
@@ -210,8 +224,13 @@ export interface FolderManifest {
   update_id: string;
   current: string;
   versions: FolderVersion[];
-  /** Its recordings, kept with Keep recordings on. Not versioned: a new version is new text from the same audio. */
-  audio: { name: string; sha256: string }[];
+  /**
+   * Its recordings, kept with Keep recordings on, or for a while (`until`). Not versioned: a new version is new text
+   * from the same audio. A recording kept for voices whose time is up is never listed here, as read (see parseManifest).
+   */
+  audio: FolderAudio[];
+  /** Recordings kept for voices that are no longer kept (see RemovedAudio); absent when there are none. */
+  audio_removed?: RemovedAudio[];
   /** A Transcribe again under way or failed; absent otherwise. */
   transcribe?: TranscribeRequest;
 }
@@ -230,7 +249,12 @@ function folderPath(ws: string, id: string): string {
   return path.join(meetingsRoot(ws), id);
 }
 
-function parseManifest(raw: string, id: string): FolderManifest | string {
+/**
+ * Reads meeting.json. A recording kept for voices whose time is up (`retention`, at `now`), or whose deadline cannot
+ * be read, is moved from `audio` to `audio_removed` as it is read: nothing can use it from here on, before its file
+ * is removed, and the next write of meeting.json records that it goes.
+ */
+export function parseManifest(raw: string, id: string, retention: Pick<Retention, 'revoked_at'> = { revoked_at: null }, now: Date = voiceClock.now()): FolderManifest | string {
   let data: unknown;
   try { data = JSON.parse(raw); } catch { return 'meeting.json is not valid JSON'; }
   const m = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
@@ -258,8 +282,16 @@ function parseManifest(raw: string, id: string): FolderManifest | string {
       versions.push({ id: v['id'], at: v['at'], made_from: 'review', files, ...(v['originals'] !== undefined ? { originals: v['originals'] as OriginalSpeakers[] } : {}), ...(fills.length ? { record_fills: fills } : {}) });
     }
   }
-  const audio = m['audio'] === undefined ? [] : fileList(m['audio']);
-  if (!audio) return 'a recording in meeting.json is damaged';
+  const listed = m['audio'] === undefined ? [] : audioList(m['audio']);
+  if (!listed) return 'a recording in meeting.json is damaged';
+  const removed = parseRemoved(m['audio_removed']);
+  const audio: FolderAudio[] = [];
+  for (const a of listed) {
+    if (a.temporary === undefined) { audio.push({ name: a.name, sha256: a.sha256 }); continue; }
+    const gone = a.temporary ? lapsed(a.temporary, retention, now) : { why: 'expired' as const, at: now.toISOString() };
+    if (!gone) { audio.push({ name: a.name, sha256: a.sha256, until: a.temporary!.until, since: a.temporary!.since }); continue; }
+    if (!removed.some((r) => r.name === a.name && r.sha256 === a.sha256)) removed.push({ name: a.name, sha256: a.sha256, at: gone.at, why: gone.why, pending: true });
+  }
   // Read once the recordings are known: an original's stretches count only with its audio kept here.
   for (const v of versions) {
     if (v.made_from !== 'review' || v.originals === undefined) continue;
@@ -269,7 +301,35 @@ function parseManifest(raw: string, id: string): FolderManifest | string {
   if (new Set(versions.map((v) => v.id)).size !== versions.length) return 'meeting.json lists a version twice';
   if (typeof m['current'] !== 'string' || !versions.some((v) => v.id === m['current'])) return 'meeting.json names no current version it lists';
   const transcribe = parseRequest(m['transcribe'], audio);
-  return { schema: 1, id, update_id: m['update_id'], current: m['current'], versions, audio, ...(transcribe ? { transcribe } : {}) };
+  return { schema: 1, id, update_id: m['update_id'], current: m['current'], versions, audio, ...(removed.length ? { audio_removed: removed } : {}), ...(transcribe ? { transcribe } : {}) };
+}
+
+/**
+ * The recordings as stored, each with its deadline when it is kept for voices: `temporary` undefined for one kept for
+ * good, null for one whose deadline cannot be read (taken as no longer kept). Null when the list is damaged.
+ */
+function audioList(raw: unknown): ({ name: string; sha256: string; temporary?: { until: string; since: string } | null })[] | null {
+  const files = fileList(raw);
+  if (!files || !Array.isArray(raw)) return null;
+  return files.map((f, i) => {
+    const o = raw[i] as Record<string, unknown>;
+    if (o['until'] === undefined && o['since'] === undefined) return f;
+    return { ...f, temporary: parseTemporary(o['until'], o['since']) ?? null };
+  });
+}
+
+const MAX_REMOVED = 50;
+
+/** The recordings kept for voices that are no longer kept, as stored; anything else is left out. */
+function parseRemoved(raw: unknown): RemovedAudio[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(-MAX_REMOVED).flatMap((entry): RemovedAudio[] => {
+    const o = (entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}) as Record<string, unknown>;
+    const file = fileList([{ name: o['name'], sha256: o['sha256'] }])?.[0];
+    const why = o['why'];
+    if (!file || typeof o['at'] !== 'string' || Number.isNaN(Date.parse(o['at'])) || (why !== 'expired' && why !== 'revoked' && why !== 'removed')) return [];
+    return [{ ...file, at: o['at'], why, ...(o['pending'] === true ? { pending: true as const } : {}) }];
+  });
 }
 
 /** A request that cannot be read is left out: it is only work to do, never the meeting's text. */
@@ -321,7 +381,7 @@ export async function readFolder(ws: string, id: string): Promise<FolderState> {
   if (!(await fsp.lstat(dir)).isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
   const raw = await fsp.lstat(path.join(dir, MANIFEST)).then((st) => (st.isFile() ? fsp.readFile(path.join(dir, MANIFEST), 'utf-8') : null), () => null);
   if (raw === null) return { state: 'damaged', reason: 'meeting.json is missing' };
-  const manifest = parseManifest(raw, id);
+  const manifest = parseManifest(raw, id, await readRetention().catch(() => ({ revoked_at: null })));
   if (typeof manifest === 'string') return { state: 'damaged', reason: manifest };
   // Every folder it lists is checked, not only the meeting's own: a version or audio folder that is a link (to anywhere,
   // inside the workspace or out) would have its files read as this meeting's, wherever the link points.
@@ -376,7 +436,7 @@ export interface MeetingFiles {
   relative(name: string): string;
 }
 
-export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { material_files?: { name: string }[] }, m: Pick<HeldMeeting, 'id' | 'files'>, materialNames?: Set<string>): Promise<MeetingFiles> {
+export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { material_files?: { name: string }[]; digest_meetings?: ContextUpdate['digest_meetings'] }, m: Pick<HeldMeeting, 'id' | 'files'>, materialNames?: Set<string>): Promise<MeetingFiles> {
   const materials = path.join(ws, 'context-updates', u.id, 'materials');
   const found = await folderOf(ws, u, m);
   const folder = found && found.state === 'ok' ? found : null;
@@ -384,13 +444,17 @@ export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { 
   const inFolder = folder ? await folderFiles(folder) : new Set<string>();
   const listed = new Set(folder ? [...folder.version.files, ...folder.manifest.audio].map((f) => f.name) : []);
   const inMaterials = materialNames ?? new Set((u.material_files ?? []).map((f) => f.name));
+  // A recording kept for voices whose time is up is not there, wherever its file still is (voiceRetention.ts).
+  const gone = new Set(u.digest_meetings?.length ? lapsedFiles({ digest_meetings: u.digest_meetings }, await readRetention().catch(() => ({ revoked_at: null }))).keys() : []);
+  // Nor one its folder removed (Remove now), even while a copy of it is still left in materials/.
+  for (const r of folder?.manifest.audio_removed ?? []) gone.add(r.name);
   const present = new Set<string>();
-  for (const f of m.files) if (inFolder.has(f) || (!listed.has(f) && inMaterials.has(f))) present.add(f);
+  for (const f of m.files) if (!gone.has(f) && (inFolder.has(f) || (!listed.has(f) && inMaterials.has(f)))) present.add(f);
   // A file the folder lists belongs to the folder: one of the same name left in materials/ is not read instead.
   const where = (name: string) => (folder && listed.has(name) ? placeOf(folder, name)! : materials);
   return {
     folder, problem, present,
-    path: (name) => (m.files.includes(name) ? fileInside(where(name), name).catch(() => null) : Promise.resolve(null)),
+    path: (name) => (m.files.includes(name) && !gone.has(name) ? fileInside(where(name), name).catch(() => null) : Promise.resolve(null)),
     relative: (name) => path.relative(ws, path.join(where(name), name)).split(path.sep).join('/'),
   };
 }
@@ -466,6 +530,11 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
     await fsp.mkdir(path.join(draft, 'audio'), { recursive: true });
     const listed: FolderVersion['files'] = [];
     const audio: FolderManifest['audio'] = [];
+    // A recording the digest kept for voices keeps its deadline here (voiceRetention.ts).
+    const deadlines = new Map((u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? []).flatMap((r) => {
+      const t = r.file ? parseTemporary(r.audio_until, r.audio_since) : undefined;
+      return t ? [[r.file!, t] as const] : [];
+    }));
     for (const name of files) {
       const from = path.join(materials, name);
       // Only a plain file of materials/, never a link or a folder with a kept name. One the handoff has speakers for
@@ -477,7 +546,8 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
       const text = isMeetingText(name);
       const sha256 = await place(from, path.join(draft, text ? FIRST_VERSION : 'audio', name), recorded(name), text ? 'copy' : audioMode);
       if (!sha256) return null;
-      (text ? listed : audio).push({ name, sha256 });
+      if (text) listed.push({ name, sha256 });
+      else audio.push({ name, sha256, ...deadlines.get(name) });
     }
     if (!listed.length && !audio.length) return null;
     const originals = await originalsOf(u, m, speakers, listed, audio, path.join(draft, FIRST_VERSION), path.join(draft, 'audio'), confirmed);

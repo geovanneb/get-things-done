@@ -19,6 +19,13 @@ minor versions may include breaking changes.
   evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**. A
   hint for a voice you forgot, someone who is no longer a stakeholder, or with Recognize known voices off goes
   nowhere. Settings and the Remember voice dialog say that a digest's assistant sees these hints.
+- **Keep recordings for a while to remember voices after review.** With Recognize known voices on, you can choose to
+  keep each recording for 14 days after it leaves the queue (asked when you turn recognition on, and once on the
+  Meetings page if it was on already). Automatic and manual digests alike then keep the recording with the meeting,
+  so **Listen**, **Remember voice** and **Transcribe again** work on the reviewed meeting until the date its page
+  shows, with **Remove now**. Afterwards the page says when it was removed; names stay. Turning recognition or the
+  choice off removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough
+  disk space goes on with the transcript and says which recording was not kept.
 
 ### Fixed
 

@@ -239,3 +239,28 @@ export function recordParticipants(record: { confirmation?: string | null; atten
   if (!record || record.confirmation !== 'confirmed') return [];
   return record.attendees.filter((a) => a.name.trim()).map((a) => ({ name: a.name, ...(a.ref && a.ref_found !== false ? { ref: a.ref } : {}) }));
 }
+
+/** A recording of a meeting kept for a while to remember voices, as the meeting page gets it. */
+export interface VoiceRecordingState { until: string | null; removed_at: string | null }
+
+/**
+ * The meeting page's line about recordings kept to remember voices: kept until the earliest deadline while one is still
+ * kept, else removed on the last removal. Null when none was kept that way.
+ */
+export function voiceRecordingLine(list: readonly VoiceRecordingState[] | undefined): { kind: 'kept'; until: string } | { kind: 'removed'; at: string } | null {
+  const kept = (list ?? []).flatMap((v) => (v.until ? [v.until] : [])).sort();
+  if (kept.length) return { kind: 'kept', until: kept[0]! };
+  const removed = (list ?? []).flatMap((v) => (v.removed_at ? [v.removed_at] : [])).sort();
+  return removed.length ? { kind: 'removed', at: removed[removed.length - 1]! } : null;
+}
+
+/** Days a recording is kept to remember voices when the user says yes. */
+export const VOICE_RECORDING_DAYS = 14;
+
+/**
+ * Whether to ask once whether recordings are kept for a while to remember voices: Recognize known voices is on, Keep
+ * recordings (for good) is off, and the user has not answered yet.
+ */
+export function asksToKeepForVoices(s: { recognize_voices?: boolean; keep_recordings: boolean; keep_recordings_for_voices?: number | null } | null | undefined): boolean {
+  return Boolean(s && s.recognize_voices && !s.keep_recordings && s.keep_recordings_for_voices === null);
+}

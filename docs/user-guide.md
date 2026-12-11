@@ -1006,6 +1006,19 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   **Voice** section: the consent, each sample with the meeting it came from (remove any), and
   **Forget voice**. Settings > Transcription lists every voice; deleting a stakeholder forgets it too.
   Details and privacy notes: [Recognize known voices](voiceprints.md).
+- **Keep each recording for 14 days to remember voices after review** (asked when you turn on Recognize known
+  voices, and once on the Meetings page if it was on already; change it in Settings > Transcription): with **Keep
+  recordings after transcription** off, a recording normally leaves with the queue, so its voices could only be
+  remembered there. Say yes and each recording whose transcript goes into a digest, made automatically or by hand,
+  is kept for 14 days from that moment: with its digest while it waits for review (the record's speakers say until
+  when), then on the meeting's page, which says "Recording kept until <date> so you can remember voices" with
+  **Remove now**. Until then you can listen, **Remember voice** and **Transcribe again** there. Naming everyone does
+  not end it early. Afterwards the page says when the recording was removed; names, transcripts and remembered
+  voices stay. Turning this or Recognize known voices off removes every recording kept this way at once, and turning
+  it on again does not bring them back. It needs **Keep meeting transcripts and notes** (naming after review needs
+  the transcript), never keeps a recording with an update's kept files, and when there is not enough disk space the
+  digest goes on with the transcript and says which recording was not kept. The recordings stay in your workspace on
+  this computer; if that folder is synchronized elsewhere, they go with it.
 - Downloads show their progress, can be cancelled and continue where they stopped. Press
   Download on a second model while one runs and it waits its turn;
   every file is checked against its pinned checksum before it is used. On a computer
@@ -1124,7 +1137,7 @@ A meeting's recording and text are ordinary files on your computer. **Open folde
 
 - In the desktop app, Finder or File Explorer shows the folder from inside, with its first file selected (never a link). When the folder is an update's `materials/`, which also holds that digest's other meetings, the meeting's own first file is selected instead. The app only ever shows files and folders; it never opens or runs one.
 - In a browser, which cannot open folders, you see the folder's full path with **Copy path**.
-- After review, when **Keep recordings after transcription** was off, the folder holds only the transcript and notes, and the app says the recording was not kept.
+- After review, when **Keep recordings after transcription** was off, the folder holds only the transcript and notes, and the app says the recording was not kept. A recording kept for 14 days to remember voices is in the folder's `audio/` until then.
 
 A meeting in the trash has no folder to open: restore it first. Opening a folder changes nothing, and no path leaves your computer.
 

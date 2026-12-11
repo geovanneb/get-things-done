@@ -87,6 +87,14 @@ router.delete('/:id/transcriptions', async (req: Request, res: Response) => {
   res.status(204).send();
 });
 
+// DELETE /api/meetings/:id/voice-recordings  Remove now: the recordings kept for a while to remember voices go now;
+// names, text and remembered voices stay
+router.delete('/:id/voice-recordings', async (req: Request, res: Response) => {
+  const id = meetingId(req);
+  await service.removeVoiceRecordings(id);
+  res.json(await service.detail(id));
+});
+
 // PUT /api/meetings/:id/version  { version }  makes a version of its text the current one
 router.put('/:id/version', async (req: Request, res: Response) => {
   const id = meetingId(req);

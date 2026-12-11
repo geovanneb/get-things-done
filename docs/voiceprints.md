@@ -175,6 +175,36 @@ when it is a WAV; for other formats it is the length the transcription measured,
   **Not them** send the folder source with `recording`, and are refused when the transcript, the suggestion or the
   model changed.
 
+### Recordings kept for a while to remember voices
+
+With Keep recordings off, a recording used to leave with the queue once its transcript was in a digest, so on the
+automatic path there was hardly a moment to remember a voice. With Recognize known voices on, the user can choose to
+keep each recording for a limited time instead (`keep_recordings_for_voices` in the transcription settings: days, 14
+when the user says yes; 0 for no; null until asked). It is a separate choice from Keep recordings (for good) and from an
+update's kept files (`voiceRetention.ts`, `voiceRecordings.ts`):
+
+- **Decided per recording when the digest is made**, the same way for scheduled, after-meeting, Make digest now and
+  one-meeting digests: a complete recording whose transcript goes into the digest, and that would otherwise leave
+  with the queue, goes into the digest's `materials/` as a recording only (`recordings[].file`, never one of its kept
+  `files`), with its deadline (`audio_until`) and the moment it left the queue (`audio_since`). Its clean stretches go
+  with the speaker handoff as for a kept recording. Only with meeting text kept: naming after review needs the
+  transcript. Each needs room within a total limit for such recordings (20 GB) and free disk for two copies; without
+  it the recording leaves with the queue as before (`audio_not_kept: no_room`), and the digest's result says which.
+- **Carried with its deadline**: when the review is done, the meeting's folder lists it in `audio` with `until` and
+  `since`; it never stays among the update's kept files. The deadline goes with the folder through versions, the
+  trash and a restore.
+- **Unusable once its time is up** (or once temporary keeping was stopped after it was kept:
+  `voice_recordings_revoked_at`, set when Recognize known voices or the choice is turned off), before its file is
+  removed: as `meeting.json` is read, such a recording moves from `audio` to `audio_removed` (marked `pending`), so
+  Listen, opening the file, Remember voice (also an extraction in flight, which checks again before saving) and
+  Transcribe again stop, and a waiting Transcribe again of it is dropped. Its update's materials are gated the same way.
+- **Removed** at start and every ten minutes after (with the routines check), at once after turning it off, and with
+  **Remove now** on the meeting's page: under the meeting's lock, `meeting.json` first records the recording as going,
+  then its file is removed, then the record is marked done; a removal cut short is finished on the next check. In an
+  update's materials and in the trash the deadline in `update.md` or `meeting.json` is that record. Naming every
+  speaker or remembering every voice does not end the time early. Names, transcripts and remembered voices stay, and
+  turning it on again never brings a removed recording back.
+
 ## The lifecycle, and what is checked when
 
 Remembering a voice is bound to what the user confirmed: the person comes from the name on the label, never from

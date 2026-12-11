@@ -5,6 +5,8 @@ import { TranscriptionEngine } from '../services/transcription/engine';
 
 import { runSpeedTest } from '../services/transcription/speedTest';
 import { dictate, MAX_DICTATION_BYTES } from '../services/transcription/dictation';
+import { sweepVoiceRecordings } from '../services/voiceRecordings';
+import { WorkspaceService } from '../services/workspace';
 
 const router = Router();
 const service = new TranscriptionModelService();
@@ -15,9 +17,16 @@ router.get('/', async (_req: Request, res: Response) => {
   res.json(await service.view());
 });
 
-// PUT /api/transcription/settings  { model?, language?, keep_recordings?, live_model?, speakers? }  how recordings are transcribed and kept
+// PUT /api/transcription/settings  { model?, language?, keep_recordings?, live_model?, speakers?, recognize_voices?,
+// keep_recordings_for_voices? }  how recordings are transcribed and kept
 router.put('/settings', async (req: Request, res: Response) => {
-  res.json(await service.updateSettings(req.body));
+  const before = (await service.readSettings()).voice_recordings_revoked_at;
+  const view = await service.updateSettings(req.body);
+  // Keeping recordings for voices just stopped: those kept so far are no longer usable already; their files go now.
+  if (view.settings.voice_recordings_revoked_at !== before) {
+    void Promise.resolve().then(() => sweepVoiceRecordings(new WorkspaceService().getWorkspacePath())).catch(() => {});
+  }
+  res.json(view);
 });
 
 // POST /api/transcription/models/:id/download  starts the download; progress arrives as "transcription" events

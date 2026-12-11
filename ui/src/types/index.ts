@@ -870,6 +870,8 @@ export interface DigestMeeting {
   title: string;
   meeting_date: string;
   files: { source: string; file: string; sha256: string }[];
+  /** Its recordings; `audio_until` when one is kept for a while to remember voices after review. */
+  recordings?: { source: string; file: string | null; audio_until?: string }[];
 }
 
 /** Where a recording's transcription stands; `partial` waits for "Use this transcript" or "Try again". */
@@ -1136,7 +1138,7 @@ export interface TranscriptionModel {
   gpu_ready?: boolean;
 }
 
-export interface TranscriptionSettings { model: string; language: TranscriptionLanguage; keep_recordings: boolean; live_model: string | null; live_model_source?: 'unset' | 'user' | 'automatic'; speakers: boolean; recognize_voices?: boolean; updated_at: string | null }
+export interface TranscriptionSettings { model: string; language: TranscriptionLanguage; keep_recordings: boolean; live_model: string | null; live_model_source?: 'unset' | 'user' | 'automatic'; speakers: boolean; recognize_voices?: boolean; keep_recordings_for_voices?: number | null; voice_recordings_revoked_at?: string | null; updated_at: string | null }
 
 export interface Transcription {
   models: TranscriptionModel[];
@@ -1232,6 +1234,10 @@ export interface MeetingDetail {
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */
   transcription_progress?: TranscriptionProgress | null;
+  /** Its recordings kept for a while to remember voices: until when, or when one was removed. Absent from older dashboards. */
+  voice_recordings?: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | null }[];
+  /** Remove now can remove the ones still kept. */
+  voice_recordings_removable?: boolean;
 }
 
 /** For a task made from a meeting action item: what the record says about it now, versus when the task was made. */

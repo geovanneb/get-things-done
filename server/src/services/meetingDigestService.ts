@@ -19,6 +19,9 @@ import { reserveIds, reservedSequence } from './idReservations';
 import { processAlive } from './runState';
 import { AgentRunnerService, accountFingerprint, type RunnerStatus } from './agentRunner';
 import { readWavFormat, WavError } from './transcription/wav';
+import { readRetention, temporaryFrom, voiceRecordingLimits } from './voiceRetention';
+import { temporaryBytes } from './voiceRecordings';
+import { meetingTextKept } from './meetingTextSetting';
 import { parseHandoffMeetings, writeHandoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
 import { knownLanguage, parseLanguageChanges, type LanguageChange } from './transcription/languages';
 import { MAX_SPEAKER_NAMES, parseSpeakerNames, suggestionStrength, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers, type SpeakerName, type SpeakerNames, type SpeakerSuggestion, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
@@ -1787,6 +1790,8 @@ export class MeetingDigestService {
     for (const r of want.recordings ?? []) {
       const link = (entry.recordings ?? []).find((e) => e.source === r.source && e.source_sha256 === r.source_sha256);
       if (!link || link.transcript !== r.transcript || link.transcript_sha256 !== r.transcript_sha256 || link.file !== r.file || link.complete !== r.complete) return false;
+      // A recording kept for voices keeps the very deadline the batch gave it.
+      if (link.audio_until !== r.audio_until || link.audio_since !== r.audio_since) return false;
       const copy = update.transcripts.find((t) => t.kind === 'audio' && t.file === r.transcript && t.source_sha256 === r.source_sha256);
       if (!copy || copy.sha256 !== r.transcript_sha256 || copy.complete !== r.complete || copy.source !== (r.file ?? r.source) || Boolean(copy.source_removed) !== (r.file === null)) return false;
       if (!await savedAs(r.transcript, r.transcript_sha256)) return false;
@@ -1879,6 +1884,29 @@ export class MeetingDigestService {
           chosen.push({ meeting, files, characters: size });
           characters += size;
         }
+        // Recordings that would leave with the queue, kept for a while instead so voices can be remembered after review
+        // (voiceRetention.ts): only with that choice, only while Keep recordings is off (on, they are kept for good), and
+        // only with meeting text kept (naming after review needs the transcript). Each needs room: within the limit for
+        // such recordings, and free disk for the digest's copy and the folder's. Without room, the transcript goes alone.
+        const forVoices = new Set<string>();
+        const noRoom: string[] = [];
+        const days = keepRecordings ? 0 : await readRetention().then((r) => r.days, () => 0);
+        if (days > 0 && await meetingTextKept()) {
+          let used = await temporaryBytes(workspaceService.getWorkspacePath()).catch(() => Infinity);
+          let free = await fsp.statfs(workspaceService.getWorkspacePath()).then((d) => d.bavail * d.bsize, () => 0);
+          for (const { meeting, files: own } of chosen) {
+            for (const { from, file } of own) {
+              const r = file.recording;
+              if (r?.status !== 'done' || !own.some((o) => o.file.name === r.transcript && o.file.sha256 === r.transcript_sha256)) continue;
+              const size = await fsp.stat(from).then((st) => st.size, () => Infinity);
+              if (used + size > voiceRecordingLimits.maxBytes || free - 2 * size < voiceRecordingLimits.spareBytes) { noRoom.push(`${meeting.id}/${file.name}`); continue; }
+              used += size;
+              free -= 2 * size;
+              forVoices.add(`${meeting.id}\0${file.name}`);
+            }
+          }
+        }
+        const deadline = temporaryFrom(now, days);
         if (only && broken.length) {
           throw new DigestRefusal(409, `${only} was not put into a digest: a file is missing or changed since it was queued. It stays in the queue.`, { code: 'meeting_changed', meeting: only });
         }
@@ -1900,18 +1928,23 @@ export class MeetingDigestService {
           };
           const transcriptOf = (file: QueuedFile) => own.find((o) => o.file.name === file.recording?.transcript && o.file.sha256 === file.recording?.transcript_sha256);
           // A recording leaves with the queue only when its complete transcript is right here. Any doubt keeps the audio.
-          const leavesOut = (file: QueuedFile) => !keepRecordings && file.recording?.status === 'done' && Boolean(transcriptOf(file));
-          const kept = own.filter(({ file }) => !leavesOut(file));
+          // One kept for voices goes into the digest with its deadline, as a recording only: never one of its kept files.
+          const voices = (file: QueuedFile) => forVoices.has(`${meeting.id}\0${file.name}`);
+          const leavesOut = (file: QueuedFile) => !keepRecordings && file.recording?.status === 'done' && Boolean(transcriptOf(file)) && !voices(file);
+          const kept = own.filter(({ file }) => !leavesOut(file) && !voices(file));
           const entries = kept.map(({ from, file }) => ({ source: file.name, file: place(meeting.id, from, file), sha256: file.sha256 }));
-          const recordings: DigestRecording[] = own.flatMap(({ file }) => {
+          const recordings: DigestRecording[] = own.flatMap(({ from, file }) => {
             const transcript = transcriptOf(file);
             if (!file.recording || !transcript) return [];
             return [{
               source: file.name, source_sha256: file.sha256,
               transcript: place(meeting.id, transcript.from, transcript.file), transcript_sha256: transcript.file.sha256,
               complete: file.recording.status === 'done',
-              file: leavesOut(file) ? null : place(meeting.id, '', file),
+              // Kept with the meeting's files, it is saved already; kept for voices, it is saved here.
+              file: leavesOut(file) ? null : place(meeting.id, voices(file) ? from : '', file),
               ...(namesFor(file.recording).length ? { speaker_names: namesFor(file.recording) } : {}),
+              ...(voices(file) ? { audio_until: deadline.until, audio_since: deadline.since } : {}),
+              ...(noRoom.includes(`${meeting.id}/${file.name}`) ? { audio_not_kept: 'no_room' as const } : {}),
             }];
           });
           return { id: meeting.id, title: meeting.title, meeting_date: meeting.meeting_date, files: entries, ...(recordings.length ? { recordings } : {}) };
@@ -1943,7 +1976,8 @@ export class MeetingDigestService {
           owner: { pid: process.pid, token },
         };
         await this.writeJson('meeting-digest-batch.json', batch);
-        return { batch, digestMeetings, files, chosen, queued, broken, brokenNote, problems, unreadable, characters, keepsRecordings: keepRecordings && digestMeetings.some((m) => m.recordings?.length) };
+        const roomNote = noRoom.length ? ` ${noRoom.join(', ')} ${noRoom.length === 1 ? 'was' : 'were'} not kept to remember voices: there was not enough room. ${noRoom.length === 1 ? 'Its transcript is' : 'Their transcripts are'} in the digest.` : '';
+        return { batch, digestMeetings, files, chosen, queued, broken, brokenNote: brokenNote + roomNote, problems, unreadable, characters, keepsRecordings: keepRecordings && digestMeetings.some((m) => m.recordings?.length) };
       });
       if ('status' in plan) return plan;
       const { batch, digestMeetings, files, chosen, queued, broken, brokenNote, problems, unreadable, characters, keepsRecordings } = plan;
@@ -1987,7 +2021,7 @@ export class MeetingDigestService {
         if (only) {
           return {
             status: kept.length || changed.length ? 'error' : 'ok',
-            message: `Made digest ${updateId} from ${only} alone. Run the analyze command to get proposals.${keptNote(kept)}${changedNote(changed, updateId)}`,
+            message: `Made digest ${updateId} from ${only} alone. Run the analyze command to get proposals.${brokenNote}${keptNote(kept)}${changedNote(changed, updateId)}`,
             context_update: updateId,
             did_something: true,
           };

@@ -133,6 +133,17 @@ function SpeakerRow({ speaker, reviewing, people, onSet }: {
   );
 }
 
+/**
+ * Until when a digest keeps the recordings of a record's meeting to remember voices (the earliest deadline), while it
+ * waits for review: naming and Remember voice open on the meeting's page once the update is approved. Null otherwise.
+ */
+function voicesUntilOf(u: { digest_meetings?: { id: string; recordings?: { audio_until?: string }[] }[] }, r: MeetingRecord): string | null {
+  const meetings = (u.digest_meetings ?? []).filter((m) => !r.meeting || m.id === r.meeting);
+  if (!r.meeting && meetings.length !== 1) return null;
+  const until = meetings.flatMap((m) => (m.recordings ?? []).flatMap((x) => (x.audio_until ? [x.audio_until] : []))).sort();
+  return until.find((d) => Date.parse(d) > Date.now()) ?? null;
+}
+
 /** The voices of one meeting. The stakeholders to choose from load only where there are voices to name. */
 function SpeakerList({ speakers, title, reviewing, onSet }: {
   speakers: MeetingSpeaker[];
@@ -156,9 +167,11 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   );
 }
 
-export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker }: {
+export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker, voicesUntil }: {
   record: MeetingRecord;
   reviewing: boolean;
+  /** Before approval: until when its recordings are kept to remember voices, once the meeting's page opens. */
+  voicesUntil?: string | null;
   confirmation: MeetingRecord['confirmation'];
   onChoose: (value: MeetingRecord['confirmation']) => void;
   /** Set when the record's action items can become tasks: it is confirmed and the update is done. */
@@ -190,6 +203,11 @@ export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, o
       )}
       {record.speakers.length > 0 && (
         <SpeakerList speakers={record.speakers} title={t('updateDetail.speakers', { value: confirmed ? '' : ' (proposed, until you confirm this record)' })} reviewing={reviewing} onSet={onSpeaker} />
+      )}
+      {voicesUntil && (
+        <p role="note" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+          {t('updateDetail.voicesAfterApprove', { date: new Date(voicesUntil).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })}
+        </p>
       )}
       <RecordList label={t('updateDetail.decisions')} items={record.decisions.map((d) => <>{d}<NotSure doubts={doubtsAbout(record.unsure, 'decisions', d)} /></>)} />
       <RecordList label={t('updateDetail.openQuestions')} items={record.open_questions.map((q) => <>{q}<NotSure doubts={doubtsAbout(record.unsure, 'open_questions', q)} /></>)} />
@@ -850,7 +868,8 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
       <MeetingRecordCard record={r} reviewing={reviewing} confirmation={recordChoice(r)}
         onChoose={(value) => void chooseRecord(r, value)}
         onSpeaker={(speaker, person) => void setSpeaker(r, speaker, person)}
-        onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined} />
+        onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined}
+        voicesUntil={u.status === 'done' ? null : voicesUntilOf(u, r)} />
     </div>
   );
   const approve = () => {
