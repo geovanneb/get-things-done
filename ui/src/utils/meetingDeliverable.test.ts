@@ -1,7 +1,7 @@
 /**
  * Unit tests for making a task from meetings. Run with `npm run test:meeting-deliverable --workspace=ui`.
  */
-import { audienceSuggestions, canMakeDeliverable, canTaskFromAction, deliverableDraft, hasConfirmedRecord, meetingMention, recordProblem, templateFor, withMeetingMention } from './meetingDeliverable';
+import { actionTaskState, audienceSuggestions, canMakeDeliverable, canTaskFromAction, deliverableDraft, hasConfirmedRecord, meetingMention, recordProblem, templateFor, withMeetingMention } from './meetingDeliverable';
 import { meetingActionDraft } from './meetingAction';
 import type { HistoryMeeting, MeetingDetail, MeetingRecord, QueuedMeeting, Stakeholder } from '@/types';
 
@@ -144,6 +144,13 @@ check('an action becomes a task once the review is done and versions agree',
   canTaskFromAction(meeting('done'), record) && canTaskFromAction(meeting('done', 'corrected'), record)
   && !canTaskFromAction(meeting('in_review'), record) && !canTaskFromAction(meeting('done', 'conflict'), record)
   && !canTaskFromAction(meeting('done'), { confirmation: 'rejected' }));
+check('an action whose task was deleted is never offered as a task; one with no task or a task that exists is',
+  !canTaskFromAction(meeting('done'), record, { task_ref: 'TASK-2026-0009', task_found: false })
+  && canTaskFromAction(meeting('done'), record, { task_ref: 'TASK-2026-0009', task_found: true })
+  && canTaskFromAction(meeting('done'), record, { task_ref: null }));
+check('the task of an action item: none, linked (also when not checked), or gone',
+  actionTaskState(null) === 'none' && actionTaskState({ task_ref: 'TASK-2026-0009', task_found: undefined }) === 'linked'
+  && actionTaskState({ task_ref: 'TASK-2026-0009', task_found: false }) === 'gone');
 const asTask = withMeetingMention(meetingActionDraft({ id: 'CU-2026-0001' }, record, 0, ana), weekly);
 check('the action-to-task draft keeps the meeting mention, so its sources are pinned', asTask.objective!.endsWith(`From this meeting:\n\n- ${meetingMention(weekly)}`) && asTask.meeting_action?.item === 0);
 check('a mention already there is not added twice', withMeetingMention(asTask, weekly).objective === asTask.objective);

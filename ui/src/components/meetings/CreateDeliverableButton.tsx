@@ -5,7 +5,7 @@ import Modal from '@/components/common/Modal';
 import { useAppDispatch } from '@/store';
 import { apiGet } from '@/utils/api';
 import { meetingActionDraft } from '@/utils/meetingAction';
-import { canTaskFromAction, deliverableDraft, hasConfirmedRecord, recordProblem, withMeetingMention, type RecordProblem } from '@/utils/meetingDeliverable';
+import { actionTaskState, canTaskFromAction, deliverableDraft, hasConfirmedRecord, recordProblem, withMeetingMention, type RecordProblem } from '@/utils/meetingDeliverable';
 import { useNotify } from '@/hooks/useNotify';
 import type { MeetingRow } from '@/utils/meetingHistory';
 import type { MeetingDetail, NewTaskDraft, OutputTemplate, Stakeholder } from '@/types';
@@ -70,7 +70,8 @@ export function CreateDeliverableButton({ rows, onDone, variant = 'primary' }: {
 
   const record = loaded?.detail.record ?? null;
   const action = record && item !== null ? record.action_items[item] : undefined;
-  const asTask = Boolean(loaded && record && action && canTaskFromAction(loaded.detail.meeting, record));
+  const asTask = Boolean(loaded && record && action && canTaskFromAction(loaded.detail.meeting, record, action));
+  const taskGone = actionTaskState(action) === 'gone';
 
   /** The meeting read again when the choice is accepted: its record as it is now, or null after a notice and the plain draft. */
   const fresh = async (): Promise<MeetingDetail | null> => {
@@ -100,6 +101,12 @@ export function CreateDeliverableButton({ rows, onDone, variant = 'primary' }: {
     const now = await fresh();
     const a = now?.record?.action_items[item];
     if (!loaded || !now?.record || !a) return;
+    // Checked again on the meeting as it is now: a task deleted since the choice opened is never opened as "its task".
+    if (!canTaskFromAction(now.meeting, now.record, a)) {
+      notify.warning(actionTaskState(a) === 'gone' ? t('meetingDeliverable.taskGoneSince', { task: a.task_ref ?? '' }) : t('meetingDeliverable.noTaskYet'));
+      setLoaded({ ...loaded, detail: now });
+      return;
+    }
     const h = now.meeting;
     // The owner is filled in the same way as on the meeting's Tasks tab: only a linked stakeholder that exists.
     const ref = a.owner?.ref;
@@ -125,7 +132,7 @@ export function CreateDeliverableButton({ rows, onDone, variant = 'primary' }: {
               const a = i === null ? null : record.action_items[i]!;
               const chosen = item === i;
               const owner = a?.owner ? (a.owner.ref === 'me' ? t('meetingDeliverable.you') : a.owner.name || a.owner.ref || '') : '';
-              const facts = a ? [owner, a.due_date, a.task_ref ? t('meetingDeliverable.hasTask', { task: a.task_ref }) : ''].filter(Boolean).join(' · ') : t('meetingDeliverable.decisionsAndPeople');
+              const facts = a ? [owner, a.due_date, a.task_ref ? (actionTaskState(a) === 'gone' ? t('meetingDeliverable.taskGone', { task: a.task_ref }) : t('meetingDeliverable.hasTask', { task: a.task_ref })) : ''].filter(Boolean).join(' · ') : t('meetingDeliverable.decisionsAndPeople');
               return (
                 <label key={i ?? 'all'} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 10px', cursor: 'pointer',
                   border: `1px solid ${chosen ? 'var(--color-accent)' : 'var(--color-border)'}`, borderRadius: 'var(--radius-md)',
@@ -141,7 +148,7 @@ export function CreateDeliverableButton({ rows, onDone, variant = 'primary' }: {
           </div>
           {action && (
             <p style={{ margin: 'var(--space-3) 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
-              {asTask ? t('meetingDeliverable.oneActionOneTask') : t('meetingDeliverable.noTaskYet')}
+              {asTask ? t('meetingDeliverable.oneActionOneTask') : taskGone ? t('meetingDeliverable.taskGoneNoTask', { task: action.task_ref ?? '' }) : t('meetingDeliverable.noTaskYet')}
             </p>
           )}
         </Modal>
