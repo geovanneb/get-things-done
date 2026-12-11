@@ -16,6 +16,45 @@ export interface Readable {
   rememberable?: string[];
 }
 
+/**
+ * One text that can be read of a meeting in the queue, named by its own file (`key`): a recording's final transcript,
+ * its live draft, or a transcript or notes added as a file. A recording whose accurate pass stopped part way keeps both
+ * its partial transcript and its live draft, each its own source, so the user can read both before choosing.
+ */
+export interface QueuedSource {
+  key: string; kind: 'final' | 'draft' | 'file'; recording: string | null;
+  /** Where its reader loads it from: that very file. */
+  url: string;
+}
+
+const TEXT_FILE = /\.(vtt|txt|md|docx)$/i;
+
+/** What can be read of a meeting in the queue, in order: each recording's final transcript, then its live draft. */
+export function queuedSources(meeting: QueuedMeeting): QueuedSource[] {
+  const transcriptUrl = (file: string) => `/api/meeting-queue/${meeting.id}/transcripts/${encodeURIComponent(file)}`;
+  return meeting.files.flatMap((f): QueuedSource[] => {
+    const r = f.recording;
+    if (r) {
+      return [
+        ...(r.transcript && r.transcript_sha256 ? [{ key: r.transcript, kind: 'final' as const, recording: f.name, url: transcriptUrl(r.transcript) }] : []),
+        ...(r.draft ? [{ key: r.draft.transcript, kind: 'draft' as const, recording: f.name, url: transcriptUrl(r.draft.transcript) }] : []),
+      ];
+    }
+    const transcriptOfRecording = meeting.files.some((o) => o.recording?.transcript === f.name || o.recording?.draft?.transcript === f.name);
+    return TEXT_FILE.test(f.name) && !transcriptOfRecording
+      ? [{ key: f.name, kind: 'file', recording: null, url: `/api/meetings/${meeting.id}/text/${encodeURIComponent(f.name)}` }] : [];
+  });
+}
+
+/**
+ * The source to open for `file` (a search hit's or a Read it button's): that very transcript, or else the first one
+ * of a recording named so (a link from before sources were named by their file).
+ */
+export function queuedSourceFor<S extends QueuedSource>(sources: S[], file: string | null | undefined): S | undefined {
+  if (!file) return undefined;
+  return sources.find((s) => s.key === file) ?? sources.find((s) => s.recording === file);
+}
+
 /** What can be read of a meeting: of `file`, or of its first recording with something to read. */
 export function readableTranscript(meeting: QueuedMeeting, file?: string): Readable | null {
   for (const f of meeting.files) {
