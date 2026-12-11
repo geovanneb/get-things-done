@@ -20,7 +20,11 @@ name is worse than none, because it would land quietly in records, tasks and del
    learned from it). A hint still open when the meeting goes into a digest (automatic or made by hand) goes with
    it: the analysis reads it as evidence in `materials/meetings.md` ("Speaker 2 sounds like Kim Park (STK-0002),
    strong match"; strong from a score of 0.85, likely below) and may propose that person in the record, and the
-   reviewed meeting's **Names on this transcript** shows it again with Use and Not them.
+   reviewed meeting's **Names on this transcript** shows it again with Use and Not them. Only while it can still
+   name someone: Recognize known voices is on, the person's voice is still remembered and they are still a
+   stakeholder; a hint for a voice forgotten (or with the setting off) is not handed to the analysis, not shown and
+   not used. Recordings that share one transcript file give the analysis no hints (it could not tell whose Speaker 1
+   is meant); each still shows its own on its panel.
 4. Each later confirmation of a remembered person (naming them, or Use) adds that recording's speech to their
    voice, only the stretches that sound like them (each scoring 0.5 or more against the voice), so a speaker
    diarization merged with someone else does not mix that person in. Correcting or removing a name takes back
@@ -161,7 +165,9 @@ when it is a WAV; for other formats it is the length the transcription measured,
   record's saved evidence (`speakers_evidence`) is the very transcript `v1` lists with that hash, the label is in
   its text, and no other recording shares that transcript file; never a name without a stakeholder, nor someone who
   is no longer one. It happens when the folder is written, and for a folder that exists already (one written
-  before, or a correction that finished later) under the meeting's lock. Each record version is taken once
+  before, or a correction that finished later) under the meeting's lock, which record counts being decided again
+  under that lock. Nothing is taken while anything it needs cannot be read (an update, the stakeholders, a
+  transcript the record names): a later try takes it then. Each record version is taken once
   (`versions[0].record_fills`), so a name removed afterwards is not given back. A correction counts only once it is
   finished, never while it is in review. Taking a name never remembers a voice: Remember voice still asks for consent.
 - **Suggestions**: the open ones handed over are kept per recording (`originals[].suggestions`, with the speaker

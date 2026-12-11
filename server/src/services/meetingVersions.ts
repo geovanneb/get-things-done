@@ -603,11 +603,18 @@ function originalTarget(folder: Folder, target: OriginalSpeakersTarget): { versi
   return { version, original };
 }
 
-/** "Not them" on a reviewed recording's original: hides one suggestion. Nothing about the voice is kept or learned. */
-export async function dismissOriginalSuggestion(ws: string, id: string, target: OriginalSpeakersTarget, label: unknown): Promise<FolderManifest> {
+/**
+ * "Not them" on a reviewed recording's original: hides one suggestion. Nothing about the voice is kept or learned.
+ * Only the very suggestion the page showed: still open (its label not named meanwhile), for that person, made with that
+ * speaker model, on the transcript as the version lists it; otherwise refused, and nothing changes.
+ */
+export async function dismissOriginalSuggestion(ws: string, id: string, target: OriginalSpeakersTarget, label: unknown,
+  shown: { ref: unknown; model_sha256: unknown }): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
     const { version, original } = originalTarget(folder, target);
-    if (!original.suggestions?.items.some((i) => i.label === label)) throw httpError(409, 'This suggestion is no longer there; look again');
+    const open = openOriginalSuggestions(original).some((i) => i.label === label && i.ref === shown.ref) && original.suggestions?.model_sha256 === shown.model_sha256;
+    if (!open || !original.suggestions) throw httpError(409, 'This suggestion is no longer there; look again');
+    if (await versionReader(folder, version)(original.transcript) === null) throw httpError(409, 'This transcript is not part of the reviewed version any more; look again');
     const items = original.suggestions.items.filter((i) => i.label !== label);
     const { suggestions: _s, ...rest } = original;
     const next: OriginalSpeakers = items.length ? { ...rest, suggestions: { model_sha256: original.suggestions.model_sha256, items } } : rest;
@@ -633,14 +640,20 @@ export function openOriginalSuggestions(original: OriginalSpeakers | undefined):
  * Only for a folder of `updateId`, only for a transcript the reviewed version lists with the hash the record was
  * confirmed on, only labels its verified text has, never for a transcript in `shared` (several recordings name it).
  * A recording without an entry yet starts from its seed (the names its update recorded), as naming does. Never
- * remembers a voice. Returns the labels filled, by recording; null when the folder was not this update's or had
- * taken this record version already.
+ * remembers a voice. Returns the labels filled, by recording; null when the folder was not this update's, had taken
+ * this record version already, or nothing could be decided now.
+ *
+ * `current` says which record counts, read again **under the lock**: a correction finishing meanwhile (which writes
+ * its version under the same lock) is never overtaken by a fill decided before it.
  */
-export async function fillOriginalNames(ws: string, id: string, updateId: string, confirmed: ConfirmedSpeakers, seeds: OriginalSeed[], shared: ReadonlySet<string>): Promise<Record<string, string[]> | null> {
+export async function fillOriginalNames(ws: string, id: string, updateId: string,
+  current: () => Promise<{ confirmed: ConfirmedSpeakers; seeds: OriginalSeed[]; shared: ReadonlySet<string> } | null>): Promise<Record<string, string[]> | null> {
   return withFolder(ws, id, async (folder) => {
     if (folder.manifest.update_id !== updateId) return null;
     const version = folder.manifest.versions.find((v) => v.made_from === 'review');
-    if (!version || version.record_fills?.includes(confirmed.key)) return null;
+    const now = version ? await current() : null;
+    if (!version || !now || version.record_fills?.includes(now.confirmed.key)) return null;
+    const { confirmed, seeds, shared } = now;
     const stored = version.originals ?? [];
     const seeded = seeds.filter((s) => !stored.some((o) => o.source.name === s.source.name)).map((s): OriginalSpeakers => ({
       source: s.source, from: s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null,
@@ -652,6 +665,9 @@ export async function fillOriginalNames(ws: string, id: string, updateId: string
     for (const o of [...stored, ...seeded]) {
       if (shared.has(o.transcript) || !version.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256)) continue;
       const text = await read(o.transcript).catch(() => null);
+      // A transcript the record names speakers of that cannot be read now (moved, being restored): nothing is taken
+      // yet, so a later try still can, and the record version stays untaken.
+      if (text === null && confirmed.evidence[o.transcript] === o.transcript_sha256 && confirmed.speakers.some((sp) => sp.source === o.transcript)) return null;
       if (text === null) continue;
       const labels = transcriptSpeakers(text);
       const add = confirmedNames(confirmed, o.transcript, o.transcript_sha256, labels);

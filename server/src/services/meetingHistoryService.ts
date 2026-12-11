@@ -11,6 +11,7 @@ import { chooseVersion, dismissOriginalSuggestion, nameOriginalSpeakers, openOri
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
+import { suggestibleRefs } from './voiceprints/eligible';
 import { WorkspaceService } from './workspace';
 import { MAX_QUERY, MIN_QUERY, queryWords, searchMeeting, type SearchHit } from './meetingSearch';
 
@@ -209,6 +210,8 @@ async function originalsView(ws: string, folder: Extract<FolderState, { state: '
     transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}),
   }));
   const out: OriginalSpeakersView[] = [];
+  // Only people a suggestion may still name (recognition on, voice remembered, still a stakeholder); read once.
+  const suggestible = stored.some((o) => o.suggestions?.items.length) ? await suggestibleRefs(ws) : new Set<string>();
   for (const o of [...stored, ...seeded]) {
     if (!v1.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256)) continue;
     const text = await readVersionFile(ws, folder.manifest.id, v1.id, o.transcript).catch(() => null);
@@ -218,7 +221,7 @@ async function originalsView(ws: string, folder: Extract<FolderState, { state: '
     const audioKept = Boolean(o.from && folder.manifest.audio.some((a) => a.name === o.from!.name && a.sha256 === o.from!.sha256));
     // A suggestion made with another speaker model is stale: not shown (Use would be refused anyway).
     const fresh = o.suggestions?.model_sha256 === SPEAKER_MODEL.files[1]!.sha256;
-    const suggestions = fresh ? openOriginalSuggestions(o).filter((i) => labels.includes(i.label)) : [];
+    const suggestions = fresh ? openOriginalSuggestions(o).filter((i) => labels.includes(i.label) && suggestible.has(i.ref)) : [];
     out.push({
       // The page lists a recording by the audio name its digest gave it, kept here or not; without one, by its transcript.
       recording: o.source.name, file: seeds.find((x) => x.source.name === o.source.name)?.audio ?? o.from?.name ?? o.transcript, audio: o.from?.name ?? null, transcript: o.transcript, transcript_sha256: o.transcript_sha256,
@@ -435,10 +438,10 @@ export class MeetingHistoryService {
   }
 
   /** "Not them" on a suggestion of one recording's original transcript in the reviewed version. Nothing is learned. */
-  async dismissOriginalSuggestion(id: string, version: string, body: Record<string, unknown>, label: unknown): Promise<void> {
+  async dismissOriginalSuggestion(id: string, version: string, body: Record<string, unknown>, label: unknown, shown: { ref: unknown; model_sha256: unknown }): Promise<void> {
     const { update, meeting } = await this.held(id);
     if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
-    await dismissOriginalSuggestion(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, label);
+    await dismissOriginalSuggestion(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, label, shown);
   }
 
   /**

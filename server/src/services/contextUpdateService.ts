@@ -2939,13 +2939,18 @@ export class ContextUpdateService {
    * no such record. Reads every update once per call of the returned function's first use.
    */
   private recordSpeakers(): (rootUpdateId: string, meetingId: string) => Promise<ConfirmedSpeakers | null> {
-    let known: Promise<{ all: ContextUpdate[]; people: Set<string> }> | null = null;
+    // Every update, or nothing: an update that cannot be read now may be the correction that counts, and stakeholders
+    // that cannot be listed now are not "no stakeholders". Either way nothing is taken yet; a later cleanup tries again.
+    let known: Promise<{ all: ContextUpdate[]; people: Set<string> } | null> | null = null;
     return async (rootUpdateId, meetingId) => {
-      known ??= (async () => ({
-        all: await this.list(),
-        people: new Set((await new StakeholderService().listStakeholders('people').catch(() => [])).map((p) => p.id)),
-      }))();
-      const { all, people } = await known;
+      known ??= (async () => {
+        const { updates, unreadable } = await this.listStrict();
+        const people = await new StakeholderService().listStakeholders('people').catch(() => null);
+        return unreadable.length || !people ? null : { all: updates, people: new Set(people.map((p) => p.id)) };
+      })().catch(() => null);
+      const snapshot = await known;
+      if (!snapshot) return null;
+      const { all, people } = snapshot;
       const root = all.find((u) => u.id === rootUpdateId);
       const m = root ? heldMeetings(root).find((x) => x.id === meetingId) : undefined;
       if (!root || !m?.record) return null;
@@ -2991,10 +2996,13 @@ export class ContextUpdateService {
       const folder = await readFolder(ws, t.meeting).catch(() => null);
       const v1 = folder?.state === 'ok' ? folder.manifest.versions.find((v) => v.made_from === 'review') : undefined;
       if (folder?.state !== 'ok' || folder.manifest.update_id !== t.root || !v1 || v1.record_fills?.includes(confirmed.key)) continue;
-      const root = (await this.list()).find((u) => u.id === t.root);
-      const m = root ? heldMeetings(root).find((x) => x.id === t.meeting) : undefined;
-      if (!root || !m) continue;
-      await fillOriginalNames(ws, t.meeting, t.root, confirmed, originalSeeds(root, m), sharedTranscripts(root));
+      // Decided again under the folder's lock, from a fresh read of every update.
+      await fillOriginalNames(ws, t.meeting, t.root, async () => {
+        const now = await this.recordSpeakers()(t.root, t.meeting);
+        const root = now ? (await this.read(t.root).catch(() => null))?.update : undefined;
+        const m = root ? heldMeetings(root).find((x) => x.id === t.meeting) : undefined;
+        return now && root && m ? { confirmed: now, seeds: originalSeeds(root, m), shared: sharedTranscripts(root) } : null;
+      });
     }
   }
 

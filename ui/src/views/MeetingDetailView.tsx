@@ -676,7 +676,7 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
         transcriptUrl={transcriptUrl} {...(clipUrl ? { audioUrl: clipUrl } : {})}
         hint={<>
           {t('meetingDetail.theseNamesAreForReading')}
-          {record?.confirmed && <>{' '}{t('meetingDetail.confirmedNamesAreFilledIn')}</>}
+          {record?.confirmed && <>{' '}{t('meetingDetail.namesCarryOver')}</>}
           {record && <>{' '}<Button size="sm" variant="ghost" onClick={record.open}>{record.confirmed ? t('meetingDetail.seeTheConfirmedRecord') : t('meetingDetail.readTheRecord')}</Button></>}
         </>}
         {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
