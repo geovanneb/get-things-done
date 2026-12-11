@@ -23,6 +23,8 @@ minor versions may include breaking changes.
   apply did not record as applied, or proposals from an analysis that ended with an error, with a way to check them.
 - A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
   correction itself does, instead of linking to the missing task. The recorded link is kept.
+- Create deliverable no longer offers to open or make a task for an action item whose task was deleted: it says the
+  task no longer exists, and a deliverable can still be made for it.
 - Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
   replaced, when it suggests remembered voices. A correction still open changes nothing.
 

@@ -21,10 +21,19 @@ export function hasConfirmedRecord(row: Pick<MeetingRow, 'held'>): boolean {
  * Whether an action item of this meeting's record can become a task now: the same rule as on the meeting's Tasks tab
  * (record confirmed, review done, and its versions agree).
  */
-export function canTaskFromAction(meeting: Pick<HistoryMeeting, 'update' | 'correction'>, record: Pick<MeetingRecord, 'confirmation'>): boolean {
+export function canTaskFromAction(meeting: Pick<HistoryMeeting, 'update' | 'correction'>, record: Pick<MeetingRecord, 'confirmation'>, action?: ActionTask): boolean {
   const versions = meeting.correction;
   const holds = !versions || versions.state === 'original' || versions.state === 'corrected';
-  return record.confirmation === 'confirmed' && meeting.update.status === 'done' && holds;
+  // An item whose task was deleted: opening "its task" would be refused, and a second task is never made for it.
+  return record.confirmation === 'confirmed' && meeting.update.status === 'done' && holds && actionTaskState(action) !== 'gone';
+}
+
+type ActionTask = Pick<MeetingRecord['action_items'][number], 'task_ref' | 'task_found'> | null | undefined;
+
+/** An action item's task: none yet, linked, or `gone` (the link stays, the task was deleted). Unknown counts as linked. */
+export function actionTaskState(action: ActionTask): 'none' | 'linked' | 'gone' {
+  if (!action?.task_ref) return 'none';
+  return action.task_found === false ? 'gone' : 'linked';
 }
 
 /** A meeting mention as the picker writes it: `[@Title · 2026-10-30](/meetings/MQ-2026-0012)`. */
