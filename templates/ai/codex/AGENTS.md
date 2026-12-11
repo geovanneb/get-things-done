@@ -199,7 +199,8 @@ differ, the skill is right.
    tasks from action items: the executive does that from the confirmed record.
    When a transcript marks `Speaker 1`, `Speaker 2`, add `speakers` to the record, once per recording: `label`,
    `source` (the transcript), `reason` (what points to the person), and `person` (`ref` and `name`, as for attendees)
-   only when the transcript shows who it is. Participants are expected, not proof, and a voice is never matched
+   only when the transcript shows who it is, or a `voice_suggestions` hint names them (below). Participants are
+   expected, not proof, and you never match a voice yourself
    between recordings. Speakers in `speakers_named_by_user` were named by the executive after the meeting: take them
    as they are, with the reason "Named by you after the meeting", and propose only for the others. Speakers in
    `voice_suggestions` sound like someone whose voice the executive remembered in the dashboard: evidence, not a name;

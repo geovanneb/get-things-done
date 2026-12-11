@@ -8,6 +8,7 @@ import { WorkspaceService } from './workspace';
 import { ContextUpdateService, DigestMeeting, DigestRecording, readableSizeOf } from './contextUpdateService';
 import { SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
 import { StakeholderService } from './stakeholderService';
+import { suggestibleRefs } from './voiceprints/eligible';
 import { hashFile } from '../utils/fileHash';
 import { lock, unlock } from '../utils/fileLock';
 import { parseMarkdown, stringifyMarkdown } from '../utils/markdown';
@@ -313,10 +314,11 @@ export function suggestionsFor(r: RecordingState | undefined): SpeakerSuggestion
 
 /**
  * The suggestions a recording hands on to its digest: still open (not dismissed, not for a named speaker), for its
- * transcript, made with the speaker model in use now. Nothing when there are none.
+ * transcript, made with the speaker model in use now, for someone a suggestion may still name (`suggestible`: the
+ * setting is on, their voice is still remembered, they are still a stakeholder). Nothing when there are none.
  */
-function openHints(r: RecordingState): Pick<HandoffRecording, 'suggestions'> {
-  const items = suggestionsFor(r);
+function openHints(r: RecordingState, suggestible: ReadonlySet<string>): Pick<HandoffRecording, 'suggestions'> {
+  const items = suggestionsFor(r).filter((i) => suggestible.has(i.ref));
   const model = r.speaker_suggestions?.model_sha256;
   return items.length && model === VOICE_MODEL_SHA256 ? { suggestions: { model_sha256: model, items } } : {};
 }
@@ -667,18 +669,25 @@ function parseParticipants(value: unknown): MeetingParticipant[] {
  */
 const VOICE_MODEL_SHA256 = SPEAKER_MODEL.files[1]!.sha256;
 
-/** One line per open suggestion of a meeting's recordings, for meetings.md: a hint, with the person's name when known. */
-function suggestionLines(m: DigestMeeting, speakers: HandoffMeeting[] | undefined, people: Map<string, string>): string[] {
+/**
+ * One line per open suggestion of a meeting's recordings, for meetings.md: a hint, with the person's name. None for a
+ * transcript file several recordings share (the digest saves equal files once): "Speaker 1 sounds like" could not say
+ * which recording's Speaker 1, so the analysis gets none of them (each still shows on its own recording's panel).
+ */
+function suggestionLines(m: DigestMeeting, speakers: HandoffMeeting[] | undefined, people: Map<string, string>, shared: ReadonlySet<string>): string[] {
   const handed = speakers?.find((h) => h.meeting === m.id)?.recordings ?? [];
-  return handed.flatMap((r) => (r.suggestions?.model_sha256 === VOICE_MODEL_SHA256 ? r.suggestions.items : []).map((i) => {
-    const who = i.ref === 'me' ? 'you (me)' : people.has(i.ref) ? `${people.get(i.ref)} (${i.ref})` : i.ref;
-    return `${r.transcript.name}: ${i.label} sounds like ${who}, ${suggestionStrength(i.score)} match`;
+  return handed.flatMap((r) => (r.suggestions?.model_sha256 === VOICE_MODEL_SHA256 && !shared.has(r.transcript.name) ? r.suggestions.items : []).flatMap((i) => {
+    const who = i.ref === 'me' ? 'you (me)' : people.has(i.ref) ? `${people.get(i.ref)} (${i.ref})` : null;
+    return who ? [`${r.transcript.name}: ${i.label} sounds like ${who}, ${suggestionStrength(i.score)} match`] : [];
   }));
 }
 
 /** The list of meetings in a digest, as material: data for the agent, never instructions. */
 function meetingsMarkdown(meetings: DigestMeeting[], characters: Map<string, number>, participants: Map<string, MeetingParticipant[]>,
   speakers?: HandoffMeeting[], people: Map<string, string> = new Map()): string {
+  const count = new Map<string, number>();
+  for (const m of meetings) for (const r of m.recordings ?? []) count.set(r.transcript, (count.get(r.transcript) ?? 0) + 1);
+  const shared = new Set([...count].filter(([, n]) => n > 1).map(([name]) => name));
   const lines = meetings.flatMap((m, i) => [
     `- meeting: M-${String(i + 1).padStart(2, '0')}`,
     `  queued_as: ${m.id}`,
@@ -690,7 +699,7 @@ function meetingsMarkdown(meetings: DigestMeeting[], characters: Map<string, num
     ...((m.recordings ?? []).some((r) => r.speaker_names?.length)
       ? [`  speakers_named_by_user: [${(m.recordings ?? []).flatMap((r) => (r.speaker_names ?? []).map((s) => literal(`${r.transcript}: ${s.label} = ${s.ref ? `${s.name} (${s.ref})` : s.name}`))).join(', ')}]`]
       : []),
-    ...(suggestionLines(m, speakers, people).length ? [`  voice_suggestions: [${suggestionLines(m, speakers, people).map(literal).join(', ')}]`] : []),
+    ...(suggestionLines(m, speakers, people, shared).length ? [`  voice_suggestions: [${suggestionLines(m, speakers, people, shared).map(literal).join(', ')}]`] : []),
     `  text_characters: ${characters.get(m.id) ?? 0}`,
   ]);
   const body = lines.join('\n');
@@ -1817,6 +1826,7 @@ export class MeetingDigestService {
         const removed = only ? 0 : await this.removeAbandoned(now);
         const open = await this.admissionOpenDigest(only);
         const keepRecordings = await new TranscriptionModelService().keepRecordings();
+        const suggestible = await suggestibleRefs(workspaceService.getWorkspacePath());
         const { meetings, problems } = await this.readQueue();
         // One chosen meeting: refused, before anything is written, unless it alone can go into a digest now.
         if (only) refuseUnlessReady(only, meetings, problems, open);
@@ -1918,7 +1928,7 @@ export class MeetingDigestService {
               source: { name: r.source, sha256: r.source_sha256 }, audio: r.file ? { name: r.file, sha256: r.source_sha256 } : null,
               transcript: { name: r.transcript, sha256: r.transcript_sha256 }, names: namesFor(state), voices: r.file ? voicesFor(state) : [],
               ...(typeof state.seconds === 'number' && state.seconds > 0 ? { seconds: state.seconds } : {}),
-              ...openHints(state),
+              ...openHints(state, suggestible),
             }];
           }).filter((r) => r.names.length || r.voices.length || r.suggestions);
           return recordings.length ? [{ meeting: m.id, recordings }] : [];

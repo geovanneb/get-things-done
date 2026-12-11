@@ -14,6 +14,9 @@ import { readFolder, type FolderVersion } from '../src/services/meetingFolder';
 import { readHandoff } from '../src/services/speakerHandoff';
 import { startCorrection } from '../src/services/meetingCorrectionService';
 import { VOICE_MODEL } from '../src/services/voiceprints/service';
+import { VoiceprintStore } from '../src/services/voiceprints/store';
+import { moveMeetingText } from '../src/services/meetingFolder';
+import { heldMeetings } from '../src/services/meetingLibrary';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
 
 /**
@@ -23,7 +26,7 @@ import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
  * meeting's panel with Use and Not them. Fictional data only.
  */
 
-async function workspace(t: { after: (fn: () => Promise<void> | void) => void }): Promise<string> {
+async function workspace(t: { after: (fn: () => Promise<void> | void) => void }, keepRecordings = true): Promise<string> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-voices-across-'));
   const previous = { ws: process.env.ESB_WORKSPACE_PATH, models: process.env.ESB_MODELS_PATH, prints: process.env.ESB_VOICEPRINTS_PATH };
   process.env.ESB_WORKSPACE_PATH = dir;
@@ -38,12 +41,24 @@ async function workspace(t: { after: (fn: () => Promise<void> | void) => void })
   for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models', 'stakeholders/people']) {
     await fsp.mkdir(path.join(dir, d), { recursive: true });
   }
-  await fsp.writeFile(path.join(dir, '.models', 'settings.json'), JSON.stringify({ keep_recordings: true }));
+  await fsp.writeFile(path.join(dir, '.models', 'settings.json'), JSON.stringify({ keep_recordings: keepRecordings, speakers: true, recognize_voices: true }));
   for (const [id, name] of [['STK-0002', 'Kim Park'], ['STK-0003', 'Jo Lin']]) {
     await fsp.writeFile(path.join(dir, 'stakeholders', 'people', `${id}.md`), stringifyMarkdown('', { id, name, type: 'person', role: 'Fictional role', organization: 'Fictional Co' }));
   }
   await new SystemCleanupService().update({ meetings: { keep_text: true } });
+  // Both people's voices are remembered (fictional embeddings), so their suggestions may name them.
+  for (const [ref, name] of [['STK-0002', 'Kim Park'], ['STK-0003', 'Jo Lin']]) await remember(dir, ref, name);
   return dir;
+}
+
+async function remember(ws: string, ref: string, name: string): Promise<void> {
+  const store = new VoiceprintStore();
+  const embedding = Array.from({ length: 64 }, (_, i) => (i === (ref === 'STK-0002' ? 1 : 2) ? 1 : 0));
+  await store.addSample(ws, {
+    ref, name, model: VOICE_MODEL, consent: { version: 1, person: name, recorded_by: 'Fictional tester', at: '2026-11-01T09:00:00.000Z' },
+    sample: { embedding, seconds: 12, source: { kind: 'queue', meeting: 'MQ-2026-0099', file: 'old.wav', audio_sha256: 'b'.repeat(64), transcript_sha256: 'a'.repeat(64), label: 'Speaker 1' }, at: new Date().toISOString() },
+    expect: await store.snapshot(ws, ref), stillConfirmed: async () => true,
+  });
 }
 
 function silentWav(seconds: number): Buffer {
@@ -68,13 +83,13 @@ type RecordSpeaker = { label: string; source: 'a' | 'b'; person: { name: string;
  * confirmed with `speakers`, and its review done. `names` and `hints` are what the queue held for each recording.
  */
 async function reviewed(t: { after: (fn: () => Promise<void> | void) => void }, options: {
-  same?: boolean;
+  same?: boolean; keepRecordings?: boolean; beforeDigest?: (ws: string, id: string) => Promise<void>;
   names?: Partial<Record<'a' | 'b', { label: string; name: string; ref?: string }[]>>;
   hints?: Partial<Record<'a' | 'b', { model: string; items: Hint }>>;
   speakers?: RecordSpeaker[];
   beforeDone?: (ws: string, update: string, id: string) => Promise<void>;
 } = {}) {
-  const ws = await workspace(t);
+  const ws = await workspace(t, options.keepRecordings ?? true);
   const queue = new MeetingDigestService();
   const m = await queue.createMeeting({ title: 'Fictional design review', meeting_date: '2026-11-03' });
   const a = transcript('Fictional words.');
@@ -101,6 +116,7 @@ async function reviewed(t: { after: (fn: () => Promise<void> | void) => void }, 
     await queue.saveMeeting(meeting);
   });
   await queue.queue(m.id);
+  if (options.beforeDigest) await options.beforeDigest(ws, m.id);
   const run = await queue.runNow(new Date('2026-11-03T18:00:00'));
   assert.equal(run.status, 'ok', run.message);
   const updateId = run.context_update!;
@@ -282,12 +298,31 @@ test('open suggestions travel with the digest: evidence in meetings.md, and Use 
   assert.equal((await post('/suggestions/use', { source: source('a.wav', a), label: 'Speaker 2', ref: 'STK-0003', model_sha256: VOICE_MODEL.sha256 })).status, 204);
   assert.deepEqual(namesOf(await v1Of(ws, id), 'a.wav'), ['Speaker 1=Kim Park (STK-0002)', 'Speaker 2=Jo Lin (STK-0003)']);
   assert.deepEqual(namesOf(await v1Of(ws, id), 'b.wav'), []);
-  // Not them hides it, and only it.
-  assert.equal((await post('/suggestions/dismiss', { source: source('b.wav', b), label: 'Speaker 1' })).status, 204);
-  assert.equal((await post('/suggestions/dismiss', { source: source('b.wav', b), label: 'Speaker 1' })).status, 409, 'already gone');
+  // Not them hides only the suggestion the page showed: another person, another model or a stale transcript is refused.
+  const dismiss = (body: Record<string, unknown>) => post('/suggestions/dismiss', { source: source('b.wav', b), label: 'Speaker 1', ref: 'STK-0002', model_sha256: VOICE_MODEL.sha256, ...body });
+  assert.equal((await dismiss({ ref: 'STK-0003' })).status, 409);
+  assert.equal((await dismiss({ model_sha256: 'c'.repeat(64) })).status, 409);
+  assert.equal((await dismiss({ ref: undefined })).status, 409, 'a page that did not say which suggestion');
+  assert.equal((await dismiss({ source: source('b.wav', a) })).status, 409);
+  assert.equal((await history.detail(id)).originals[1]!.suggestions.length, 1, 'refused clicks change nothing');
+  assert.equal((await dismiss({})).status, 204);
+  assert.equal((await dismiss({})).status, 409, 'already gone');
   const after = await history.detail(id);
   assert.deepEqual(after.originals.map((o) => o.suggestions.length), [0, 0]);
   assert.deepEqual(namesOf(await v1Of(ws, id), 'b.wav'), [], 'Not them names no one');
+});
+
+test('Not them from a stale page: a label named meanwhile in another window keeps its hidden suggestion', async (t) => {
+  const { ws, id, a } = await reviewed(t, { hints: { a: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 2', ref: 'STK-0003', score: 0.91 }] } } });
+  const post = await voiceRoutes(t);
+  // Another window names Speaker 2 someone else; this one still shows the suggestion and clicks Not them.
+  await history.nameOriginalSpeakers(id, 'v1', { recording: 'a.wav', transcript_sha256: a }, { 'Speaker 2': { name: 'Sam Rot' } });
+  const source = { kind: 'folder', meeting: id, version: 'v1', recording: 'a.wav', transcript_sha256: a };
+  assert.equal((await post('/suggestions/dismiss', { source, label: 'Speaker 2', ref: 'STK-0003', model_sha256: VOICE_MODEL.sha256 })).status, 409);
+  // The name is taken back: the suggestion is there again, as it was never dismissed.
+  await history.nameOriginalSpeakers(id, 'v1', { recording: 'a.wav', transcript_sha256: a }, { 'Speaker 2': null });
+  assert.deepEqual((await history.detail(id)).originals[0]!.suggestions.map((i) => i.ref), ['STK-0003']);
+  assert.ok((await v1Of(ws, id)).originals![0]!.suggestions);
 });
 
 test('a suggestion made with another speaker model is not handed on, and one stored with it is not shown', async (t) => {
@@ -305,4 +340,155 @@ test('a suggestion made with another speaker model is not handed on, and one sto
   await fsp.writeFile(file, JSON.stringify(raw));
   assert.deepEqual((await history.detail(id)).originals.map((o) => o.suggestions.length), [0, 1]);
   await assert.rejects(history.nameOriginalSpeakers(id, 'v1', { recording: 'a.wav', transcript_sha256: a }, { 'Speaker 2': { name: 'Jo Lin', ref: 'STK-0003' } }, { label: 'Speaker 2', ref: 'STK-0003', model_sha256: VOICE_MODEL.sha256 }), /no longer there/);
+});
+
+test('a suggestion for a voice forgotten, a deleted stakeholder, or with recognition off goes nowhere', async (t) => {
+  let listed = '';
+  let handed: Awaited<ReturnType<typeof readHandoff>> = null;
+  const { ws, id, a, b } = await reviewed(t, {
+    hints: {
+      a: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 1', ref: 'STK-0002', score: 0.91 }, { label: 'Speaker 2', ref: 'STK-0003', score: 0.91 }] },
+      b: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 2', ref: 'STK-0003', score: 0.91 }] },
+    },
+    // Before the digest: Kim's voice is forgotten.
+    beforeDigest: async (w) => { await new VoiceprintStore().forget(w, 'STK-0002'); },
+    beforeDone: async (w, u) => {
+      handed = await readHandoff(w, u);
+      listed = await fsp.readFile(path.join(w, 'context-updates', u, 'materials', 'meetings.md'), 'utf-8');
+    },
+  });
+  assert.doesNotMatch(listed, /STK-0002|Kim Park\b.*match/, 'a forgotten voice is not handed to the analysis');
+  assert.match(listed, /Speaker 2 sounds like Jo Lin/);
+  assert.deepEqual(handed!.meetings[0]!.recordings[0]!.suggestions!.items.map((i) => i.ref), ['STK-0003']);
+
+  // After the digest: the stakeholder is deleted; the panel no longer shows the suggestion, and Use is refused.
+  await fsp.rm(path.join(ws, 'stakeholders', 'people', 'STK-0003.md'));
+  assert.deepEqual((await history.detail(id)).originals.map((o) => o.suggestions.length), [0, 0]);
+  const post = await voiceRoutes(t);
+  const use = () => post('/suggestions/use', { source: { kind: 'folder', meeting: id, version: 'v1', recording: 'b.wav', transcript_sha256: b }, label: 'Speaker 2', ref: 'STK-0003', model_sha256: VOICE_MODEL.sha256 });
+  assert.equal((await use()).status, 409);
+  // Back as a stakeholder, but Recognize known voices turned off: still nothing shown, nothing used.
+  await fsp.writeFile(path.join(ws, 'stakeholders', 'people', 'STK-0003.md'), stringifyMarkdown('', { id: 'STK-0003', name: 'Jo Lin', type: 'person', role: 'Fictional role', organization: 'Fictional Co' }));
+  assert.deepEqual((await history.detail(id)).originals.map((o) => o.suggestions.length), [1, 1]);
+  await fsp.writeFile(path.join(ws, '.models', 'settings.json'), JSON.stringify({ keep_recordings: true, speakers: true, recognize_voices: false }));
+  assert.deepEqual((await history.detail(id)).originals.map((o) => o.suggestions.length), [0, 0]);
+  assert.equal((await use()).status, 409);
+  assert.deepEqual(namesOf(await v1Of(ws, id), 'b.wav'), []);
+  void a;
+});
+
+test('with recognition off when the digest is made, no suggestion goes to the analysis', async (t) => {
+  let listed = '';
+  await reviewed(t, {
+    hints: { a: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 2', ref: 'STK-0003', score: 0.91 }] } },
+    beforeDigest: async (w) => { await fsp.writeFile(path.join(w, '.models', 'settings.json'), JSON.stringify({ keep_recordings: true, speakers: true, recognize_voices: false })); },
+    beforeDone: async (w, u) => { listed = await fsp.readFile(path.join(w, 'context-updates', u, 'materials', 'meetings.md'), 'utf-8'); },
+  });
+  assert.doesNotMatch(listed, /^ {2}voice_suggestions:/m);
+});
+
+test('recordings sharing one transcript: their conflicting suggestions stay on their own panels, never in meetings.md', async (t) => {
+  let listed = '';
+  const { id } = await reviewed(t, {
+    same: true,
+    hints: {
+      a: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 1', ref: 'STK-0002', score: 0.91 }] },
+      b: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 1', ref: 'STK-0003', score: 0.91 }] },
+    },
+    beforeDone: async (w, u) => { listed = await fsp.readFile(path.join(w, 'context-updates', u, 'materials', 'meetings.md'), 'utf-8'); },
+  });
+  assert.doesNotMatch(listed, /^ {2}voice_suggestions:/m);
+  assert.deepEqual((await history.detail(id)).originals.map((o) => [o.recording, o.suggestions.map((i) => i.ref)]), [['a.wav', ['STK-0002']], ['b.wav', ['STK-0003']]]);
+});
+
+test('a transcript that cannot be read now takes nothing yet: once it is back, the record fills it, keeping edits made meanwhile', async (t) => {
+  const { ws, id, updateId, a } = await reviewed(t, {
+    speakers: [
+      { label: 'Speaker 2', source: 'a', person: { name: 'Jo Lin', ref: 'STK-0003' } },
+      { label: 'Speaker 1', source: 'b', person: { name: 'Kim Park', ref: 'STK-0002' } },
+    ],
+  });
+  await asOlderFolder(ws, id);
+  const moved = path.join(ws, 'meetings', id, 'v1', `${id}-b.transcript.md`);
+  const aside = path.join(ws, 'aside.md');
+  await fsp.rename(moved, aside);
+  await updates.get(updateId);
+  let v1 = await v1Of(ws, id);
+  assert.deepEqual([namesOf(v1, 'a.wav'), namesOf(v1, 'b.wav'), v1.record_fills ?? []], [[], [], []], 'nothing taken while b cannot be read');
+  // Meanwhile the user names a's Speaker 1 by hand.
+  await history.nameOriginalSpeakers(id, 'v1', { recording: 'a.wav', transcript_sha256: a }, { 'Speaker 1': { name: 'Sam Rot' } });
+  await fsp.rename(aside, moved);
+  await updates.get(updateId);
+  v1 = await v1Of(ws, id);
+  assert.deepEqual(namesOf(v1, 'a.wav'), ['Speaker 1=Sam Rot', 'Speaker 2=Jo Lin (STK-0003)']);
+  assert.deepEqual(namesOf(v1, 'b.wav'), ['Speaker 1=Kim Park (STK-0002)']);
+  assert.equal(v1.record_fills?.length, 1);
+});
+
+test('a finished correction that cannot be read now: the original is not taken in its place', async (t) => {
+  const { ws, id, updateId } = await reviewed(t, { speakers: [{ label: 'Speaker 2', source: 'a', person: { name: 'Kim Park', ref: 'STK-0002' } }] });
+  const correction = await startCorrection(id);
+  const env = correction.correction!;
+  const base = (await updates.get(updateId)).meeting_records[0]!;
+  const file = path.join(ws, 'context-updates', correction.id, 'update.md');
+  const parsed = parseMarkdown(await fsp.readFile(file, 'utf-8'));
+  Object.assign(parsed.data as Record<string, unknown>, {
+    status: 'in_review', analyzed_at: new Date().toISOString(),
+    meeting_records: [{
+      id: base.id, title: base.title, meeting_date: base.meeting_date, meeting: env.meeting, source: base.source, amends: env.base,
+      attendees: base.attendees, decisions: base.decisions, open_questions: [], action_items: [],
+      speakers: [{ label: 'Speaker 2', source: `${id}-a.transcript.md`, person: { name: 'Jo Lin', ref: 'STK-0003' }, reason: 'Named in the call.' }],
+      corrections: [{ field: 'speakers', before: 'Kim Park', after: 'Jo Lin', reason: 'Jo Lin answers to her name.', sure: true }],
+    }],
+  });
+  await fsp.writeFile(file, stringifyMarkdown(parsed.content, parsed.data));
+  await updates.saveMeetingRecords(correction.id, { 'M-01': { confirmation: 'confirmed', revision: (await updates.get(correction.id)).meeting_records[0]!.revision } });
+  assert.equal((await updates.approve(correction.id)).status, 'done');
+  // As a folder written before; the finished correction's update.md cannot be read for a moment.
+  await asOlderFolder(ws, id);
+  const saved = await fsp.readFile(file, 'utf-8');
+  await fsp.writeFile(file, '---\n: [unreadable\n---\n');
+  await updates.get(updateId);
+  assert.deepEqual(namesOf(await v1Of(ws, id), 'a.wav'), [], 'not Kim Park from the superseded original');
+  await fsp.writeFile(file, saved);
+  await updates.get(correction.id);
+  assert.deepEqual(namesOf(await v1Of(ws, id), 'a.wav'), ['Speaker 2=Jo Lin (STK-0003)']);
+});
+
+test('the folder is written with the record\'s names itself, before any later cleanup could add them', async (t) => {
+  const { ws, id, updateId } = await reviewed(t, {
+    speakers: [{ label: 'Speaker 2', source: 'a', person: { name: 'Jo Lin', ref: 'STK-0003' } }],
+    beforeDone: async (_w, u) => { await updates.keepMaterials(u, true); },
+  });
+  // Written again from the kept files, by the install step alone (no cleanup runs after it here).
+  await fsp.rm(path.join(ws, 'meetings', id), { recursive: true });
+  const update = (await updates.list()).find((u) => u.id === updateId)!;
+  const m = heldMeetings(update).find((x) => x.id === id)!;
+  const revision = update.meeting_records[0]!.revision;
+  const evidence = (parseMarkdown(await fsp.readFile(path.join(ws, 'context-updates', updateId, 'update.md'), 'utf-8')).data['meeting_records'] as { speakers_evidence: Record<string, string> }[])[0]!.speakers_evidence;
+  await moveMeetingText(ws, update, [m], new Set(m.files), new Date(), {
+    keepMaterials: true,
+    confirmed: async () => ({ key: `${updateId}/M-01@${revision}`, speakers: [{ label: 'Speaker 2', source: `${id}-a.transcript.md`, name: 'Jo Lin', ref: 'STK-0003' }], evidence }),
+  });
+  const v1 = await v1Of(ws, id);
+  assert.deepEqual(namesOf(v1, 'a.wav'), ['Speaker 2=Jo Lin (STK-0003)']);
+  assert.deepEqual(v1.record_fills, [`${updateId}/M-01@${revision}`]);
+});
+
+test('an automatic-path digest without kept audio: a suggestion alone is handed over, a dismissed one is not', async (t) => {
+  let handed: Awaited<ReturnType<typeof readHandoff>> = null;
+  const { id } = await reviewed(t, {
+    keepRecordings: false,
+    hints: { a: { model: VOICE_MODEL.sha256, items: [{ label: 'Speaker 1', ref: 'STK-0002', score: 0.91 }, { label: 'Speaker 2', ref: 'STK-0003', score: 0.91 }] } },
+    beforeDigest: async (_w, meeting) => {
+      const { MeetingTranscriptionService } = await import('../src/services/meetingTranscription');
+      const q = await new MeetingDigestService().loadMeeting(meeting);
+      await new MeetingTranscriptionService().dismissSuggestion(meeting, 'a.wav', q.files.find((f) => f.name === 'a.wav')!.recording!.transcript_sha256, 'Speaker 1');
+    },
+    beforeDone: async (w, u) => { handed = await readHandoff(w, u); },
+  });
+  const a = handed!.meetings[0]!.recordings.find((r) => r.source.name === 'a.wav')!;
+  assert.equal(a.audio, null, 'the audio left with the queue');
+  assert.deepEqual(a.suggestions!.items.map((i) => i.label), ['Speaker 2']);
+  assert.deepEqual((await history.detail(id)).originals.find((o) => o.recording === 'a.wav')!.suggestions.map((i) => i.label), ['Speaker 2']);
 });

@@ -15,7 +15,7 @@ import { compactRowGate, consentStillAllowed, labelTarget, namingLabels, namingS
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
-  consentWording, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
+  consentWording, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
   type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
@@ -200,7 +200,7 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
       onPick: (person) => void run(() => onName(row.label, person)),
       onPickValue: (value) => personOf(value, choices, names),
       onUse: () => void run(() => use(row)),
-      onDismiss: () => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label })),
+      onDismiss: () => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label, ref: row.suggestion?.ref, model_sha256: modelSha })),
       onRemember: () => { setError(null); onRemember?.(); setAsking(row); },
     }),
     acceptAll: () => void run(async () => { for (const row of pending) await use(row); }),
@@ -404,6 +404,8 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
   const name = row.named?.ref === 'me' ? t('updateDetail.you2') : row.named?.name;
   // A compact row shows the person, not the speaker number: its controls are named after who is shown.
   const heard = compact && name ? name : row.label;
+  // Your own voice, in the reader's language: never the English word inside a translated sentence.
+  const suggested = row.suggestion ? suggestedName(row.suggestion, t('speakerNaming.you')) : null;
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', alignItems: 'stretch' } : {}) }}>
       <div style={{ flex: stacked ? '0 0 auto' : '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
@@ -430,11 +432,11 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
         )}
       </div>
       <div style={{ flex: stacked ? '0 0 auto' : '0 1 300px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-        {editable && row.suggestion && (
+        {editable && row.suggestion && suggested && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', background: 'var(--color-accent-subtle)', fontSize: 'var(--text-sm)' }}>
-            <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{row.suggestion.name}</strong> })}</span>
-            <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: row.suggestion.name })} onClick={onUse}>{t('speakerNaming.use')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: row.suggestion.name })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
+            <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{suggested}</strong> })}</span>
+            <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: suggested })} onClick={onUse}>{t('speakerNaming.use')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: suggested })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
           </div>
         )}
         {editable && invitee && (
@@ -523,6 +525,7 @@ function RememberVoiceDialog({ row, evidence, consentText, consentVersion, busy,
         <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>
           {rich(t, 'speakerNaming.itStaysOnThisComputer', { value: me ? t('speakerNaming.inSettingsTranscription') : t('speakerNaming.onSPage', { name: row.named!.name }) })}
         </p>
+        <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>{t('rememberedVoices.suggestionsGoWithTheDigest')}</p>
       </div>
     </Modal>
   );
