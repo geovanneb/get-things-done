@@ -7,7 +7,8 @@ import Button from '@/components/common/Button';
 import { useRecorder } from '@/components/recording/RecordingProvider';
 import { apiDelete, apiPost } from '@/utils/api';
 import { formatRelativeTime } from '@/utils/format';
-import { missingModel, recordingElsewhere, recordingModel } from '@/utils/meetingQueue';
+import { missingModel, recordingElsewhere, recordingModel, switchModel } from '@/utils/meetingQueue';
+import { readKey } from '@/utils/transcriptReading';
 import { duration as minutes, transcriptionView } from '@/utils/transcriptionProgress';
 import { TranscriptionBar } from '@/components/meetings/TranscriptionBar';
 import type { MeetingDigest, QueuedMeeting, RecordingState, TranscriptionProgress } from '@/types';
@@ -20,7 +21,8 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
   /** The model each model really runs as here: a GPU model not verified here runs as its CPU counterpart. */
   runnable: Record<string, string>;
   onAction: (action: 'stop' | 'retry' | 'accept' | 'use-live', message: string, body?: Record<string, string>, stopFirst?: boolean) => void;
-  onRead: () => void;
+  /** Opens that very transcript (by its file name) to read. */
+  onRead: (file: string) => void;
 }) {
   const { t } = useLanguage();
   const confirm = useConfirm();
@@ -32,7 +34,8 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
   const target = recordingModel(state, runnable, chosen);
   // Fixed to a model that is not downloaded: it can switch to the one chosen now, when that one is.
   const missing = missingModel(state, installed, runnable, chosen) !== null;
-  const switchTo = missing && chosen && chosen !== target && installed!.includes(chosen) ? chosen : null;
+  // Only a model the server would take for it (see switchModel).
+  const switchTo = switchModel(state, installed, runnable, chosen);
   // The same wording as the Meetings list (see transcriptionProgress.ts).
   const view = state.status === 'running' ? transcriptionView(progress, Date.now()) : null;
   if (view) {
@@ -75,7 +78,7 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
           onClick={() => onAction('retry', `${file} will be transcribed with ${name(switchTo)}.`, { model: switchTo })}>{rich(t, 'queuedMeetingActions.use', { name: name(switchTo) })}</Button>
       )}
       {draft && (
-        <Button size="sm" variant="ghost" onClick={onRead}>{t('queuedMeetingActions.readIt')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => onRead(readKey(file, state, 'draft'))}>{t('queuedMeetingActions.readIt')}</Button>
       )}
       {draft && (
         <Button size="sm" variant="ghost" disabled={disabled}
@@ -84,6 +87,9 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
             if (running && !(await confirm({ title: 'Use the live transcript instead?', message: 'The more accurate transcript that is running now is stopped.', confirmLabel: 'Use the live transcript' }))) return;
             onAction('use-live', `${meeting.title} uses its live transcript and can go into a digest.`, { draft_sha256: draft.transcript_sha256, ...(state.generation ? { generation: state.generation } : {}) }, running);
           }}>{t('queuedMeetingActions.useTheLiveTranscript')}</Button>
+      )}
+      {state.status === 'partial' && state.transcript && (
+        <Button size="sm" variant="ghost" onClick={() => onRead(readKey(file, state, 'final'))}>{draft ? t('queuedMeetingActions.readPartial') : t('queuedMeetingActions.readIt')}</Button>
       )}
       {state.status === 'partial' && !state.accepted && (
         <Button size="sm" variant="ghost" disabled={disabled}
@@ -104,7 +110,7 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
  * partial transcript), and removing it from the queue.
  */
 export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRemoved }: {
-  meeting: QueuedMeeting; job: MeetingDigest; onChanged: () => void; onRead: (file: string) => void; onRemoved: () => void;
+  meeting: QueuedMeeting; job: MeetingDigest; onChanged: () => void; /** Opens that very transcript (by its file name) to read. */ onRead: (file: string) => void; onRemoved: () => void;
 }) {
   const { t } = useLanguage();
   const recorder = useRecorder();
@@ -168,11 +174,11 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
             {f.recording?.status === 'done' && f.recording.transcript && (
               <div style={{ ...line, flexBasis: '100%', color: 'var(--color-text-secondary)' }}>
                 {t('queuedMeetingActions.transcriptReady')}{f.recording.accepted_live ? ' (the live one)' : ''}.
-                <Button size="sm" variant="ghost" onClick={() => onRead(f.name)}>{t('queuedMeetingActions.readIt')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => onRead(readKey(f.name, f.recording, 'final'))}>{t('queuedMeetingActions.readIt')}</Button>
               </div>
             )}
             {m.status === 'queued' && f.recording && f.recording.status !== 'done' && (
-              <RecordingLine meeting={m} file={f.name} state={f.recording} onRead={() => onRead(f.name)}
+              <RecordingLine meeting={m} file={f.name} state={f.recording} onRead={onRead}
                 progress={job.transcription?.meeting === m.id && job.transcription.file === f.name ? job.transcription : null}
                 installed={job.installed_models} speeds={job.model_speeds} names={job.model_names ?? {}} chosen={job.chosen_model ?? null} runnable={job.runnable_models ?? {}}
                 disabled={busy !== null || m.in_digest}

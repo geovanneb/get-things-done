@@ -79,11 +79,14 @@ router.post('/:id/transcriptions', async (req: Request, res: Response) => {
   res.status(202).json(await service.detail(id));
 });
 
-// DELETE /api/meetings/:id/transcriptions  stops a transcription that waits or runs, or clears one that failed
+// DELETE /api/meetings/:id/transcriptions?request=<identity>  stops a transcription that waits or runs, or clears one
+// that failed. With `request` (the detail's transcription.request), only that very one: a stale one is refused (409).
 router.delete('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
+  const request = req.query['request'];
+  if (request !== undefined && typeof request !== 'string') { res.status(400).json({ error: 'Bad Request', message: 'Invalid request: use the one the meeting shows' }); return; }
   await service.detail(id);
-  await transcription.stopFolder(id);
+  await transcription.stopFolder(id, request);
   res.status(204).send();
 });
 

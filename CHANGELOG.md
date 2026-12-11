@@ -15,6 +15,16 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
+  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
+- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart.** When a GPU model is not
+  verified on this computer, the recording waits for its CPU counterpart; switching to the downloaded model offered
+  for it was refused. It now waits with the new model and keeps its spoken language, and the switch is offered only
+  for a model that can really be used here.
+- **A live transcript can be read beside a partial one.** When the accurate transcript stopped part way and the live
+  one was kept, the meeting's Transcript tab now lists both, the partial one named as such. Each has its own **Read
+  it** button, and a search hit opens that very text, so you can compare them before choosing.
 
 ## [1.1.0] - 2026-12-11
 

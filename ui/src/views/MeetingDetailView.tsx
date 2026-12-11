@@ -34,7 +34,7 @@ import { MeetingNextStep } from '@/components/meetings/MeetingNextStep';
 import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
-import { readableTranscript, speakerLabelsOf, transcriptOnItsWay } from '@/utils/transcriptReading';
+import { pickSource, queuedSources, readableTranscript, shownSource, speakerLabelsOf, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
@@ -47,7 +47,6 @@ export interface MeetingsOutlet {
 
 type MeetingTab = 'transcript' | 'record' | 'tasks' | 'files';
 const BADGE: Record<StatusTone, string> = { critical: 'error', info: 'info', warning: 'warning', accent: 'accent-subtle', muted: 'muted', success: 'success' };
-const TEXT = /\.(vtt|txt|md|docx)$/i;
 /** A recording of a meeting, to play: the server sends only audio files of that meeting. */
 const audioUrl = (meeting: string, file: string) => `/api/meetings/${encodeURIComponent(meeting)}/audio/${encodeURIComponent(file)}`;
 /** A file of the meeting as it is, wherever it is kept now: in its own folder or still in its update. */
@@ -203,37 +202,38 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
   };
   const processing = queueProcessing(m, facts);
   const next = meetingNextStep({ queued: m }, { ...facts, digest: digestFacts(job), queue: job.queue });
-  // What can be read: each recording's transcript (or its live draft), and transcripts or notes added as files.
-  const sources = m.files.flatMap((f): { key: string; label: string; url: string; text: string; names: Record<string, string>; audio?: { url: string; label: string } }[] => {
+  // What can be read: each recording's transcript and its live draft (both, when the accurate one stopped part way),
+  // and transcripts or notes added as files. Each is named by its own file, so a search hit or Read it opens that one.
+  const sources = queuedSources(m).map((s): QueuedSource & { label: string; names: Record<string, string>; audio?: { url: string; label: string } } => {
+    const f = m.files.find((x) => x.name === (s.recording ?? s.key))!;
     const r = f.recording;
+    if (!s.recording || !r) return { ...s, label: s.key, names: {} };
     // The recording is in the queue until its digest takes it, so it can always be played with its transcript.
     const audio = { url: audioUrl(m.id, f.name), label: t('meetingDetail.recording', { name: f.name }) };
-    if (r?.transcript && r.transcript_sha256) {
-      const names = r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
-      return [{ key: f.name, label: t('meetingDetail.transcript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.transcript)}`, text: r.transcript, names: Object.fromEntries(names.map((n) => [n.label, n.name])), audio }];
-    }
-    if (r?.draft) return [{ key: f.name, label: t('meetingDetail.liveTranscript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.draft.transcript)}`, text: r.draft.transcript, names: {}, audio }];
-    if (!r && TEXT.test(f.name) && !m.files.some((o) => o.recording?.transcript === f.name || o.recording?.draft?.transcript === f.name)) {
-      return [{ key: f.name, label: f.name, url: `/api/meetings/${m.id}/text/${encodeURIComponent(f.name)}`, text: f.name, names: {} }];
-    }
-    return [];
+    const named = s.kind === 'final' && r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
+    return {
+      ...s, audio, names: Object.fromEntries(named.map((n) => [n.label, n.name])),
+      // A final transcript that stopped part way says so: it is what the user compares with the live one.
+      label: s.kind === 'draft' ? t('meetingDetail.liveTranscript', { name: f.name })
+        : r.status === 'partial' ? t('meetingDetail.partialTranscript', { name: f.name }) : t('meetingDetail.transcript', { name: f.name }),
+    };
   });
   // Found by a search: open the file it was found in, with the words to find.
   const [params] = useSearchParams();
   const found = params.get('find') ?? '';
-  const [picked, setPicked] = useState<string>(() => sources.find((s) => s.text === params.get('file'))?.key ?? '');
-  const shown = sources.find((s) => s.key === picked) ?? sources[0];
+  const [picked, setPicked] = useState<PickedSource | null>(() => pickSource(sources, params.get('file')));
+  const shown = shownSource(sources, picked);
   const recorded = m.files.some((f) => f.recording);
   const transcribed = m.files.filter((f) => f.recording).every((f) => f.recording!.status === 'done' || (f.recording!.status === 'partial' && f.recording!.accepted));
   const period = meetingPeriod(m);
 
   // The speakers of the recording's final transcript: named here, with suggestions from remembered voices.
-  const readable = shown ? readableTranscript(m, shown.key) : null;
+  const readable = shown?.kind === 'final' && shown.recording ? readableTranscript(m, shown.recording) : null;
   const speakerLabels = readable?.final ? speakerLabelsOf(m, readable.file, readable.sha256) : [];
 
   const main = tab === 'transcript' ? (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
-      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={setPicked} />
+      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={(key) => setPicked(pickSource(sources, key))} />
       {readable?.final && speakerLabels.length > 0 && (
         <div>
           <SpeakerNaming source={{ kind: 'queue', meeting: m.id, file: readable.file, transcript_sha256: readable.sha256 }}
@@ -258,7 +258,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
     </div>
   ) : (
     <QueuedMeetingActions meeting={m} job={job} onChanged={onChanged} onRemoved={() => { onChanged(); onClose(); }}
-      onRead={(file) => { setPicked(file); setTab('transcript'); }} />
+      onRead={(file) => { setPicked(pickSource(sources, file)); setTab('transcript'); }} />
   );
 
   const aside = (
@@ -343,6 +343,23 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     setBusy(true);
     try { await fn(); notify.success(done); changed(); } catch (err) { notify.error(err, failed); } finally { setBusy(false); }
   };
+  // Stop or Dismiss only the request this page shows: one stopped and asked for again in another window meanwhile is
+  // left alone, and the page looks again.
+  const stopTranscription = async () => {
+    const shownRequest = data.transcription?.request;
+    const said = data.transcription?.status === 'failed' ? t('meetingVersions.dismissed') : t('meetingVersions.stoppedNothingKept');
+    setBusy(true);
+    try {
+      await apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions${shownRequest ? `?request=${encodeURIComponent(shownRequest)}` : ''}`);
+      notify.success(said);
+      changed();
+    } catch (err) {
+      if ((err as { code?: string }).code === 'stale_request') notify.warning(t('meetingVersions.changedInAnotherWindow'));
+      else notify.error(err, t('meetingVersions.couldNotStop'));
+      // Whatever changed meanwhile (another window stopped it, or it ended), the page looks again.
+      if ((err as { status?: number }).status === 409) changed();
+    } finally { setBusy(false); }
+  };
   const done = h.update.status === 'done';
   const canDelete = done && h.has_text && !h.deleted;
   const readable = sources.filter((s) => s.readable && s.present);
@@ -423,7 +440,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
-        onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
+        onStop={() => void stopTranscription()} />
       {tab === 'transcript' && (shown ? (
         <>
           <SourcePicker sources={readable.map((s) => ({ key: s.file, label: s.kind === 'recording' ? t('meetingDetail.transcript', { name: s.name }) : s.name }))} value={shown.file} onChange={setPicked} />

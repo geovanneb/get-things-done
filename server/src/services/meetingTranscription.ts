@@ -564,7 +564,9 @@ export class MeetingTranscriptionService {
     if (!await this.models.installedPath(use)) throw httpError(409, model ? 'That model is not downloaded' : 'The model chosen in Settings > Transcription is not downloaded yet: download it there first');
     const speakers = settings.speakers === true && Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
     const meeting = await this.change(meetingId, file, async (r, m) => {
-      const waitsForModel = r.status === 'pending' && Boolean(r.target) && !await this.models.installedPath(r.target!.model);
+      // Waiting for the model it really runs as, the way the worker and the page tell it (a GPU model not verified
+      // here runs as its CPU counterpart): the very recording the page offered "Use <model>" for.
+      const waitsForModel = r.status === 'pending' && Boolean(r.target) && !await this.models.installedPath(await runnableModel(r.target!.model));
       if (!['stopped', 'failed', 'partial'].includes(r.status) && !waitsForModel) throw httpError(409, 'Only a stopped, failed or partial transcription can be tried again');
       // A partial transcript gives way to the new one, so a digest never gets both.
       if (r.transcript) { dropped = r.transcript; m.files = m.files.filter((f) => f.name !== r.transcript); }
@@ -813,12 +815,12 @@ export class MeetingTranscriptionService {
   }
 
   /** Stops a Transcribe again of a reviewed meeting, or clears one that failed. Nothing it made is kept. */
-  async stopFolder(meetingId: string): Promise<void> {
+  async stopFolder(meetingId: string, request?: string): Promise<void> {
     // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
-    // that started after.
+    // that started after. With `request`, only that very request (a stale one is refused before anything stops).
     const ws = new WorkspaceService().getWorkspacePath();
     const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId);
+    await cancelTranscription(ws, meetingId, request);
     if (job && active === job) job.abort.abort();
   }
 

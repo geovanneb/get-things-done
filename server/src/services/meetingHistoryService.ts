@@ -7,7 +7,7 @@ import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES } from '../utils/transcript';
 import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
-import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
+import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestIdentity, requestTranscription, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, TranscriptionModelService } from './transcriptionModels';
@@ -105,7 +105,7 @@ export interface MeetingDetail {
    */
   versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers: VersionSpeakersView | null }[];
   /** Transcribe again: waiting, running or failed; null when none. */
-  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null; /** Which request this is: sent back with Stop or Dismiss, so a stale page never stops a newer one. */ request: string } | null;
   /** The speakers of each recording's original transcript in the reviewed version, to name (see OriginalSpeakersView). */
   originals: OriginalSpeakersView[];
 }
@@ -410,7 +410,7 @@ export class MeetingHistoryService {
       sources,
       versions: folder ? folder.manifest.versions.map((v) => ({ id: v.id, at: v.at, made_from: v.made_from, model: v.model ?? null, correction: v.correction ?? null, current: v.id === folder.manifest.current, speakers: versionSpeakers(v, folder.manifest.audio) })) : [],
       transcription: folder?.manifest.transcribe
-        ? { file: folder.manifest.transcribe.file, model: folder.manifest.transcribe.model, status: folder.manifest.transcribe.status, error: folder.manifest.transcribe.error ?? null, started_at: folder.manifest.transcribe.started_at ?? null }
+        ? { file: folder.manifest.transcribe.file, model: folder.manifest.transcribe.model, status: folder.manifest.transcribe.status, error: folder.manifest.transcribe.error ?? null, started_at: folder.manifest.transcribe.started_at ?? null, request: requestIdentity(folder.manifest.transcribe) }
         : null,
       // Only while its text is here: a meeting in the trash names nothing.
       originals: folder && !deleted ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting) : [],

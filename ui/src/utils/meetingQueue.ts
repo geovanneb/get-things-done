@@ -78,6 +78,17 @@ export function missingModel(r: Pick<RecordingState, 'status' | 'target'>, insta
   return model && !installed.includes(model) ? model : null;
 }
 
+/**
+ * The model a recording that waits for a missing model can switch to ("Use <model>"), or null: the model chosen in
+ * Settings, only when it is downloaded, runs as itself here (a GPU model not verified here would run as its CPU
+ * counterpart, which the server refuses) and is not what it waits for already. The same rule as the server's retry.
+ */
+export function switchModel(r: Pick<RecordingState, 'status' | 'target'>, installed: string[] | null, runnable: Record<string, string> = {}, chosen: string | null = null): string | null {
+  if (!chosen || !installed || missingModel(r, installed, runnable, chosen) === null) return null;
+  const runs = runnable[chosen] ?? chosen;
+  return runs === chosen && chosen !== recordingModel(r, runnable, chosen) && installed.includes(chosen) ? chosen : null;
+}
+
 export function needsYou(m: QueuedMeeting, installed: string[] | null = null, runnable: Record<string, string> = {}, chosen: string | null = null): boolean {
   return Boolean(m.live || m.held || m.files.some((f) => {
     const r = f.recording;
