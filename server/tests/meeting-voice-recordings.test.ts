@@ -13,7 +13,7 @@ import { requestTranscription } from '../src/services/meetingVersions';
 import { TranscriptionModelService } from '../src/services/transcriptionModels';
 import { VoiceprintService } from '../src/services/voiceprints/service';
 import { VoiceprintStore } from '../src/services/voiceprints/store';
-import { markRevoked, roomFor, voiceClock, voiceRecordingLimits } from '../src/services/voiceRetention';
+import { diskReader, markRevoked, roomFor, voiceClock, voiceRecordingLimits } from '../src/services/voiceRetention';
 import { retiredAudio, sweepVoiceRecordings } from '../src/services/voiceRecordings';
 import { MentionService } from '../src/services/mentionService';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
@@ -50,6 +50,9 @@ async function workspace(t: T, settings: Record<string, unknown> = {}): Promise<
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-voice-keep-'));
   const previous = { ws: process.env.ESB_WORKSPACE_PATH, models: process.env.ESB_MODELS_PATH, prints: process.env.ESB_VOICEPRINTS_PATH };
   const limits = { ...voiceRecordingLimits };
+  // A roomy fictional disk, whatever the computer running the tests has free; the low-disk tests set their own.
+  const read = diskReader.read;
+  diskReader.read = async () => ({ free: 400 * 1024 ** 3, total: 1000 * 1024 ** 3 });
   const clock = { at: new Date('2026-11-04T09:00:00.000Z') };
   const now = voiceClock.now;
   voiceClock.now = () => clock.at;
@@ -58,6 +61,7 @@ async function workspace(t: T, settings: Record<string, unknown> = {}): Promise<
   process.env.ESB_VOICEPRINTS_PATH = path.join(dir, '.voiceprints');
   t.after(async () => {
     voiceClock.now = now;
+    diskReader.read = read;
     Object.assign(voiceRecordingLimits, limits);
     for (const [key, value] of [['ESB_WORKSPACE_PATH', previous.ws], ['ESB_MODELS_PATH', previous.models], ['ESB_VOICEPRINTS_PATH', previous.prints]] as const) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -311,6 +315,14 @@ test('no room: the digest goes on with the transcript, and says which recording 
   assert.match((await history.detail(id)).sources.find((s) => s.kind === 'recording')!.missing!, /not enough room/);
 });
 
+test('a small disk with little free space refuses it too, well below the total limit', async (t) => {
+  const { ws } = await workspace(t);
+  diskReader.read = async () => ({ free: 1.99 * 1024 ** 3, total: 32 * 1024 ** 3 });
+  const { id, updateId, message } = await digested(ws);
+  assert.match(message, new RegExp(`${id}/a.wav was not kept to remember voices`));
+  assert.equal((await updates.get(updateId)).digest_meetings[0]!.recordings![0]!.audio_not_kept, 'no_room');
+});
+
 test('an update that keeps its files: the folder has its own copy with the deadline, and the recording does not stay with the kept files', async (t) => {
   const { ws, clock } = await workspace(t);
   const { id, updateId, file } = await digested(ws);
@@ -531,7 +543,9 @@ test('room: a share of the free space and a spare that grows with the disk, not 
   const GB = 1024 ** 3;
   assert.equal(roomFor(1 * GB, { used: 0, free: 100 * GB, total: 500 * GB }), true);
   assert.equal(roomFor(1 * GB, { used: 0, free: 6 * GB, total: 64 * GB }), false, 'two copies would take a third of a small disk\'s free space');
-  assert.equal(roomFor(0.5 * GB, { used: 0, free: 12 * GB, total: 1000 * GB }), false, 'the spare is 5% of a large disk');
+  assert.equal(roomFor(0.5 * GB, { used: 0, free: 10.5 * GB, total: 200 * GB }), false, 'the spare is 5% of a mid-size disk (10 GB)');
+  assert.equal(roomFor(0.1 * GB, { used: 0, free: 20 * GB, total: 460 * GB }), true, 'but at most 10 GB: 5% of a large disk (23 GB) would refuse a small recording with 20 GB free');
+  assert.equal(roomFor(0.1 * GB, { used: 0, free: 2.1 * GB, total: 16 * GB }), false, 'at least 2 GB on a small disk');
   assert.equal(roomFor(1 * GB, { used: 19.5 * GB, free: 400 * GB, total: 1000 * GB }), false, 'the total limit');
   assert.equal(roomFor(Infinity, { used: 0, free: 400 * GB, total: 1000 * GB }), false);
 });
@@ -540,7 +554,8 @@ test('no room when the folder is written: the meeting is installed with its text
   const { ws } = await workspace(t);
   const { id, updateId, file } = await digested(ws);
   await updates.keepMaterials(updateId, true);
-  voiceRecordingLimits.spareBytes = Number.MAX_SAFE_INTEGER;
+  // The disk filled between the digest and the review: 1.5 GB free of 64 GB, under the 2 GB spare.
+  diskReader.read = async () => ({ free: 1.5 * 1024 ** 3, total: 64 * 1024 ** 3 });
   await reviewed(ws, updateId, id);
   const m = await manifest(ws, id);
   assert.deepEqual([m.audio, m.audio_removed!.map((r) => r.why)], [[], ['no_room']]);
