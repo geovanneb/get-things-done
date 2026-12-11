@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -102,6 +103,72 @@ test('once its review is done, each meeting\'s kept text moves to its own folder
   await assert.rejects(history.file('MQ-2026-0001', '../meeting.json'), /Invalid file name/);
   const found = await history.search('pilot');
   assert.deepEqual(found.results.map((r) => r.id), ['MQ-2026-0002']);
+});
+
+test('an update that keeps its files still gives its meetings their folders, and leaves its files as they were', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', { keep_materials: true });
+  const materials = path.join(ws, 'context-updates', 'CU-2026-0001', 'materials');
+  const before = (await fsp.readdir(materials)).sort();
+  const done = await updates.close('CU-2026-0001');
+  assert.deepEqual([done.keep_materials, done.meeting_folders], [true, true]);
+
+  // Without the folder its meeting could not be named or transcribed again: no first version to work on.
+  for (const id of ['MQ-2026-0001', 'MQ-2026-0002']) {
+    const folder = await readFolder(ws, id);
+    assert.equal(folder.state, 'ok', `${id} has its folder`);
+    if (folder.state === 'ok') assert.deepEqual([folder.manifest.current, folder.version.made_from], ['v1', 'review']);
+  }
+  assert.deepEqual((await fsp.readdir(materials)).sort(), before, 'every kept file stays, the photo and meetings.md too');
+  assert.equal(await fsp.readFile(path.join(materials, 'MQ-2026-0001-a.transcript.md'), 'utf-8'), 'copy a budget');
+  assert.match(await history.file('MQ-2026-0001', 'MQ-2026-0001-a.vtt'), /meetings[/\\]MQ-2026-0001[/\\]v1[/\\]/, 'read from its folder');
+  assert.equal((await history.detail('MQ-2026-0001')).versions.length, 1);
+  assert.deepEqual((await history.search('pilot')).results.map((r) => r.id), ['MQ-2026-0002'], 'found once, not once per copy');
+
+  // Opened again: nothing changes. Released later: the files go, the folders stay as they are.
+  await updates.get('CU-2026-0001');
+  assert.deepEqual((await fsp.readdir(materials)).sort(), before);
+  const folderBefore = await fsp.readFile(path.join(ws, 'meetings', 'MQ-2026-0001', 'meeting.json'), 'utf-8');
+  await updates.keepMaterials('CU-2026-0001', false);
+  assert.equal(await exists(materials), false, 'released: nothing of it is left in context-updates/');
+  assert.equal(await fsp.readFile(path.join(ws, 'meetings', 'MQ-2026-0001', 'meeting.json'), 'utf-8'), folderBefore);
+  assert.equal(await history.text('MQ-2026-0001', 'MQ-2026-0001-a.vtt'), 'copy a budget');
+});
+
+test('releasing kept files removes only what its folder still holds as listed; a deleted meeting shows none of them', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', { keep_materials: true });
+  await updates.close('CU-2026-0001');
+  const materials = path.join(ws, 'context-updates', 'CU-2026-0001', 'materials');
+  // Weeks later the folder's copy was edited, and the other one removed: the files in materials/ are the good copies.
+  await fsp.writeFile(path.join(v1(ws, 'MQ-2026-0001'), 'MQ-2026-0001-a.transcript.md'), 'edited by hand');
+  await fsp.rm(path.join(v1(ws, 'MQ-2026-0002'), 'MQ-2026-0002-b.vtt'));
+  await updates.keepMaterials('CU-2026-0001', false);
+  assert.deepEqual((await fsp.readdir(materials)).sort(), ['MQ-2026-0001-a.transcript.md', 'MQ-2026-0002-b.vtt'], 'only the copies the folders still hold as listed went');
+  assert.equal(await fsp.readFile(path.join(materials, 'MQ-2026-0001-a.transcript.md'), 'utf-8'), 'copy a budget');
+
+  // A meeting deleted while its update keeps its files: its page offers none of them, as opening one refuses.
+  const ws2 = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws2, 'CU-2026-0002', { keep_materials: true });
+  await updates.close('CU-2026-0002');
+  await updates.trashMeeting('CU-2026-0002', 'MQ-2026-0001');
+  assert.equal(await exists(path.join(ws2, 'context-updates', 'CU-2026-0002', 'materials', 'MQ-2026-0001-a.vtt')), true, 'the update keeps its original');
+  const detail = await history.detail('MQ-2026-0001');
+  assert.deepEqual(detail.sources.map((s) => s.state), ['unavailable']);
+  await assert.rejects(history.file('MQ-2026-0001', 'MQ-2026-0001-a.vtt'), (err: { statusCode?: number }) => err.statusCode === 410);
+});
+
+test('a done update that kept its files before meetings got folders gets them the next time it is opened', async (t) => {
+  const ws = await workspace(t);
+  await digest(ws, 'CU-2026-0001', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true, keep_meeting_text: true, meeting_folders: true });
+  assert.equal(await exists(path.join(ws, 'meetings', 'MQ-2026-0001')), false, 'as an earlier version left it');
+  await updates.get('CU-2026-0001');
+  assert.equal((await readFolder(ws, 'MQ-2026-0001')).state, 'ok');
+  assert.equal((await readFolder(ws, 'MQ-2026-0002')).state, 'ok');
+  assert.equal(await exists(path.join(ws, 'context-updates', 'CU-2026-0001', 'materials', 'MQ-2026-0002-board.png')), true, 'kept files stay');
 });
 
 test('a file is placed only with the bytes its update recorded, copied or linked alike', async (t) => {
@@ -432,6 +499,32 @@ test('with Keep recordings, a reviewed meeting\'s recording moves to its folder 
   assert.deepEqual([call.kind, call.state, call.playable, call.readable], ['recording', 'present', true, true]);
   assert.match(await history.audio('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /meetings[/\\]MQ-2026-0003[/\\]audio[/\\]MQ-2026-0003-call\.wav$/);
   assert.match(await history.text('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /Dual Lane/, 'read through its transcript');
+});
+
+test('only a recording its folder holds offers Transcribe again; one played from its update says why, and opening reads no audio', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  // Kept files but not Keep recordings: the audio plays from the update, its text has a folder.
+  await recordedDigest(ws, 'CU-2026-0001', { keep_recordings: false, keep_materials: true });
+  await updates.close('CU-2026-0001');
+  const only = (await history.detail('MQ-2026-0003')).sources.find((s) => s.name === 'call.wav')!;
+  assert.deepEqual([only.playable, only.retranscribable], [true, false]);
+  const listed = (await history.list()).find((m) => m.id === 'MQ-2026-0003')!;
+  assert.equal(listed.update.keeps_files, true, 'so deleting it can say its update keeps a copy');
+
+  const ws2 = await workspace(t);
+  await recordedDigest(ws2, 'CU-2026-0002');
+  await updates.close('CU-2026-0002');
+  const call = (await history.detail('MQ-2026-0003')).sources.find((s) => s.name === 'call.wav')!;
+  assert.deepEqual([call.playable, call.retranscribable], [true, true]);
+  // Released and moved: opening the meeting again reads none of its recording to check it.
+  const reads: string[] = [];
+  const original = fs.createReadStream;
+  const spy = t.mock.method(fs, 'createReadStream', (...args: Parameters<typeof fs.createReadStream>) => { reads.push(String(args[0])); return original(...args); });
+  await history.detail('MQ-2026-0003');
+  await history.detail('MQ-2026-0003');
+  spy.mock.restore();
+  assert.deepEqual(reads.filter((r) => r.endsWith('.wav')), []);
 });
 
 test('the Meetings rule removes a kept recording with its meeting; a digest kept before stays as it was', async (t) => {

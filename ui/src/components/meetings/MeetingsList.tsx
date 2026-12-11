@@ -269,7 +269,7 @@ export function MeetingsList({ job, history, error, retention, actions, onChange
                       onClick={() => act(`restore-${r.id}`, async () => { await apiPost(`/api/meetings/${r.id}/restore`); return `${r.title} is back.`; })}>{t('meetingsList.restore')}</Button>
                     <Button size="sm" variant="danger" disabled={busy !== null}
                       onClick={async () => {
-                        if (!(await confirm({ title: `Delete "${r.title}" for good?`, message: 'Its transcript and notes are deleted from this computer. This cannot be undone. Its confirmed record stays with its update.', confirmLabel: 'Delete for good', tone: 'danger' }))) return;
+                        if (!(await confirm({ title: `Delete "${r.title}" for good?`, message: [t('meetingDetail.purgeWhatGoes'), t('meetingsList.itsRecordStays'), r.held?.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: r.held.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: 'Delete for good', tone: 'danger' }))) return;
                         void act(`purge-${r.id}`, async () => { await apiDelete(`/api/meetings/${r.id}/trash`); return `${r.title} is deleted for good.`; });
                       }}>{t('meetingsList.deleteForGood')}</Button>
                   </li>

@@ -390,7 +390,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const remove = async () => {
     const ok = await confirm({
       title: t('meetingDetail.moveToTheTrash', { title: h.title }),
-      message: t('meetingDetail.itsTranscriptAndNotesGo', { update_id: h.update_id }),
+      message: [t('meetingDetail.itsTranscriptAndNotesGo', { update_id: h.update_id }), h.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: h.update_id }) : ''].filter(Boolean).join(' '),
       confirmLabel: t('systemCleanup.moveToTrash'), tone: 'danger',
     });
     if (ok) void run(() => apiDelete(`/api/meetings/${h.id}`), t('meetingDetail.isInTheTrash', { title: h.title }), t('meetingDetail.couldNotDeleteTheMeeting'));
@@ -402,7 +402,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
         <span style={{ display: 'inline-flex', gap: 'var(--space-2)' }}>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => apiPost(`/api/meetings/${h.id}/restore`), `${h.title} is back.`, 'Could not restore the meeting. Try again.')}>{t('meetingsList.restore')}</Button>
           <Button size="sm" variant="danger" disabled={busy} onClick={async () => {
-            if (!(await confirm({ title: `Delete "${h.title}" for good?`, message: 'Its transcript and notes are deleted from this computer. This cannot be undone.', confirmLabel: 'Delete for good', tone: 'danger' }))) return;
+            if (!(await confirm({ title: `Delete "${h.title}" for good?`, message: [t('meetingDetail.purgeWhatGoes'), h.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: h.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: 'Delete for good', tone: 'danger' }))) return;
             void run(() => apiDelete(`/api/meetings/${h.id}/trash`), `${h.title} is deleted for good.`, 'Could not delete the meeting. Try again.');
           }}>{t('meetingsList.deleteForGood')}</Button>
         </span>
@@ -547,8 +547,11 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
               <span className="mono truncate" style={{ flex: '1 1 200px', minWidth: 0 }}>{s.name}</span>
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{{ transcript: t('transcriptReader.transcript'), recording: t('queuedMeetingActions.recording'), notes: t('orgChartsPanel.notes'), file: t('queuedMeetingActions.file') }[s.kind]}</span>
               {s.playable && <Button size="sm" variant="secondary" onClick={() => { setPicked(s.file); setTab('transcript'); }}>{t('meetingDetail.play')}</Button>}
-              {s.playable && data.versions.length > 0 && !h.deleted && (
+              {s.retranscribable && data.versions.length > 0 && !h.deleted && (
                 <Button size="sm" variant="ghost" disabled={busy || Boolean(transcribing)} onClick={() => setAgain(s.file)}>{t('meetingDetail.transcribeAgain')}</Button>
+              )}
+              {s.playable && !s.retranscribable && !h.deleted && (
+                <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.playsFromItsUpdate')}</em>
               )}
               {s.present && (s.kind !== 'recording' || s.playable)
                 ? <a href={fileUrl(h.id, s.file)} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingDetail.open3')}</a>
