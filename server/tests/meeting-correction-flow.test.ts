@@ -605,6 +605,30 @@ test('task notices: an older task whose original has two items alike is ambiguou
   assert.equal((await actionNotice({ meeting_action: `CU-2026-0001/M-01/${key}`, meeting_action_source: { update_id: 'CU-2026-0001', record_id: 'M-01', revision, root_index: 1 } })).state, 'current');
 });
 
+test('a corrected record says, as its correction does, that an action item\'s task is gone, and keeps the link', async (t) => {
+  const ws = await workspace(t);
+  await reviewedMeeting(ws);
+  const c = await startCorrection('MQ-2026-0001');
+  // An attendee linked to a stakeholder that does not exist: said the same way too.
+  await analyzed(ws, c.id, (r) => { r['attendees'] = [{ name: 'Jane Doe', ref: 'STK-0099' }]; });
+  await confirm(c.id);
+  await service.approve(c.id);
+  const head = (await service.get(c.id)).meeting_records[0]!;
+  const made = await service.createActionItemTask(c.id, 'M-01', { item: 0, revision: head.revision, task: { title: 'Call', priority: 'medium' } });
+  assert.equal((await history.detail('MQ-2026-0001')).record?.action_items[0]?.task_found, true);
+
+  await fsp.rm(path.join(ws, 'tasks', 'active', made.task.id), { recursive: true, force: true });
+  const fromCorrection = (await service.get(c.id)).meeting_records[0]!;
+  const fromMeeting = (await history.detail('MQ-2026-0001')).record!;
+  assert.deepEqual([fromCorrection.action_items[0]!.task_ref, fromCorrection.action_items[0]!.task_found], [made.task.id, false]);
+  assert.deepEqual([fromMeeting.action_items[0]!.task_ref, fromMeeting.action_items[0]!.task_found], [made.task.id, false]);
+  assert.deepEqual([fromMeeting.attendees[0]!.ref, fromMeeting.attendees[0]!.ref_found], ['STK-0099', false]);
+  // Only shown: the recorded link stays on the correction.
+  const onDisk = parseMarkdown(await fsp.readFile(path.join(ws, 'context-updates', c.id, 'update.md'), 'utf-8')).data;
+  const item = ((onDisk['meeting_records'] as Record<string, unknown>[])[0]!['action_items'] as Record<string, unknown>[])[0]!;
+  assert.deepEqual([item['task_ref'], item['task_found']], [made.task.id, undefined]);
+});
+
 test('a task made first from a correction records that version and its slot\'s original place; requests never set either', async (t) => {
   const ws = await workspace(t);
   await reviewedMeeting(ws);

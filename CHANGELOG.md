@@ -17,6 +17,8 @@ minor versions may include breaking changes.
   the disk allows). Meetings already affected get their folders the next time their update is opened.
 - A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
   way: the failure is kept as a short note of what happened, with nothing to fix.
+- A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
+  correction itself does, instead of linking to the missing task. The recorded link is kept.
 
 ## [1.1.0] - 2026-12-11
 
