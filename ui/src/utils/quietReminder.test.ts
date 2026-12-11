@@ -2,7 +2,7 @@
  * Unit tests for the quiet reminder of a running recording. Run with `npm run test:quiet-reminder --workspace=ui`.
  */
 import {
-  DEFAULT_QUIET_MINUTES, QUIET_MINUTES_KEY, QuietTracker, quietMinutes, remindersDue, setQuietMinutes, SPEECH_LEVEL,
+  DEFAULT_QUIET_MINUTES, QUIET_MINUTES_KEY, QuietTracker, quietMinutes, quietNoticeTag, remindersDue, setQuietMinutes, SPEECH_LEVEL,
 } from './quietReminder';
 
 let failures = 0;
@@ -142,6 +142,36 @@ check('Off: never', remindersDue(0, 600 * MIN).length === 0);
   tracker.hear(0.2, now += 1000);
   check('readings a second apart: sustained sound is speech', tracker.check(now, 5) === null);
 }
+
+{
+  // A noisy microphone (steady 0.03) while the other side of a call talks (2 s of speech at 0.08, 1 s of silence).
+  let now = 0;
+  const tracker = new QuietTracker(now);
+  const call = (ms: number, remote: (i: number) => number) => {
+    for (let i = 0; i < ms / 200; i++) { now += 200; tracker.hear([0.03, remote(i)], now); }
+  };
+  call(10 * MIN, (i) => (i % 15 < 10 ? 0.08 : 0));
+  check('a noisy microphone does not hide the other side of a call', tracker.check(now, 5) === null);
+  call(5.1 * MIN, () => 0);
+  check('and once the other side stops, it asks', tracker.check(now, 5)?.minutes === 5);
+}
+{
+  const r = recording();
+  r.quiet(11 * MIN);
+  const five = r.ask(5);
+  const ten = r.ask(10);
+  check('the setting changed from 5 to 10 while asking: a new question that says 10 minutes',
+    five?.minutes === 5 && ten?.minutes === 10 && five.id !== ten.id, JSON.stringify([five, ten]));
+  check('a late answer to the 5-minute question is not taken', r.tracker.asks(five!.id, 1_000_000 + 11 * MIN, 10) === false);
+}
+{
+  const r = recording();
+  const asked = r.quiet(5.1 * MIN)!;
+  check('the question still asked is answered', r.tracker.asks(asked.id, 1_000_000 + 5.1 * MIN, 5));
+  r.play(SPEECH, 3000);
+  check('after speech resumed, a late Stop or Keep to that question is not taken', !r.tracker.asks(asked.id, 1_000_000 + 5.2 * MIN, 5));
+}
+check('each recording has its own notification tag', quietNoticeTag('MQ-1') !== quietNoticeTag('MQ-2') && quietNoticeTag('MQ-1') === quietNoticeTag('MQ-1'));
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

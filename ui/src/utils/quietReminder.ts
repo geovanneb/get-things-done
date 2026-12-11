@@ -42,6 +42,11 @@ export const READING_MAX_MS = 400;
 const LATER_REMINDERS = [15, 30];
 const REPEAT_MINUTES = 30;
 
+/** The tag of a recording's notification: a repeat replaces its own, never another recording's (another tab). */
+export function quietNoticeTag(meetingId: string): string {
+  return `gtd-recording-quiet-${meetingId}`;
+}
+
 /** The minutes of quiet at which the reminders so far were due, for `quietMs` of quiet. Empty when none yet. */
 export function remindersDue(minutes: number, quietMs: number): number[] {
   if (minutes <= 0) return [];
@@ -55,13 +60,17 @@ export function remindersDue(minutes: number, quietMs: number): number[] {
   return due;
 }
 
-/** The question to show now: `id` changes with each reminder, `minutes` is that reminder's minutes of quiet. */
+/**
+ * The question to show now: `minutes` is that reminder's minutes of quiet; `id` names the quiet stretch and that
+ * reminder, so it changes with each reminder and when the setting moves the reminder to other minutes.
+ */
 export interface QuietPrompt { id: string; minutes: number; reminder: number }
 
 export class QuietTracker {
   private lastSpeech: number;
   private lastReading: number | null = null;
-  private floor = 0;
+  /** The noise floor of each source: a noisy microphone must not hide the other side of a call. */
+  private floors: number[] = [];
   private score = 0;
   private speaking = false;
   /** Keep recording was chosen at this time: nothing is asked until speech comes after it. */
@@ -73,15 +82,24 @@ export class QuietTracker {
     this.lastSpeech = start;
   }
 
-  /** A reading of how loud the last moment was (RMS, 0 to 1), at `at`. */
-  hear(level: number, at: number): void {
+  /**
+   * How loud the last moment was (RMS, 0 to 1) at `at`, one reading per source (the microphone, then the computer's
+   * sound). Each source has its own noise floor; the moment is voiced when either source is.
+   */
+  hear(levels: number | readonly number[], at: number): void {
     if (this.stopped) return;
     const dt = this.lastReading === null ? 0 : Math.max(0, Math.min(READING_MAX_MS, at - this.lastReading));
     this.lastReading = at;
-    const loud = Number.isFinite(level) ? Math.max(0, level) : 0;
-    const voiced = loud > Math.max(SPEECH_LEVEL, this.floor * FLOOR_RATIO);
-    // Falls at once to a quieter moment, rises slowly to a steady sound.
-    this.floor = loud < this.floor ? loud : this.floor + (loud - this.floor) * Math.min(1, dt / FLOOR_RISE_MS);
+    let voiced = false;
+    const readings = typeof levels === 'number' ? [levels] : levels;
+    for (let i = 0; i < readings.length; i++) {
+      const level = readings[i]!;
+      const loud = Number.isFinite(level) ? Math.max(0, level) : 0;
+      const floor = this.floors[i] ?? 0;
+      if (loud > Math.max(SPEECH_LEVEL, floor * FLOOR_RATIO)) voiced = true;
+      // Falls at once to a quieter moment, rises slowly to a steady sound.
+      this.floors[i] = loud < floor ? loud : floor + (loud - floor) * Math.min(1, dt / FLOOR_RISE_MS);
+    }
     this.score = Math.max(0, Math.min(2 * SPEECH_START_MS, this.score + (voiced ? dt : -dt)));
     if (this.score >= SPEECH_START_MS) this.speaking = true;
     else if (this.score === 0) this.speaking = false;
@@ -97,7 +115,13 @@ export class QuietTracker {
     }
     const due = remindersDue(minutes, at - this.lastSpeech);
     if (due.length === 0) return null;
-    return { id: `${this.lastSpeech}-${due.length}`, minutes: due[due.length - 1]!, reminder: due.length };
+    const minutesNow = due[due.length - 1]!;
+    return { id: `${this.lastSpeech}-${minutesNow}`, minutes: minutesNow, reminder: due.length };
+  }
+
+  /** Whether `id` is still the question asked at `at`: a late answer (speech resumed, a newer reminder) is not. */
+  asks(id: string, at: number, minutes: number): boolean {
+    return this.check(at, minutes)?.id === id;
   }
 
   /** Keep recording: no question until speech resumes and it goes quiet again. */

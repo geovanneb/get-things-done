@@ -944,15 +944,16 @@ settings, or **Prepare meetings for review automatically** (below).
   computer stays awake. A recording whose page is gone is never cleaned up: it stays
   until you choose Finish or remove the meeting, and a new recording waits for that.
   Stay on one workspace while recording.
-- **A recording that has gone quiet.** When nobody has spoken for 5 minutes, the banner asks
-  whether the meeting has ended: **Stop and save**, or **Keep recording** (it then asks again
-  only after people speak and it goes quiet again). Unanswered, it asks again at 15 and 30
-  minutes of quiet, then every 30 minutes, and says how long it has been quiet; it never
-  stops the recording by itself. The other side of a call, heard through the computer's
-  sound, counts as speech; steady background noise and typing do not. When the dashboard is
-  not in front, a notification asks too: in a browser once notifications are allowed, in
-  the desktop app with **Stop and save** and **Keep recording** on macOS and **Keep
-  recording** in the menu-bar menu. Choose Off, 3, 5, 10 or 15 minutes in **Settings >
+- **A recording that has gone quiet.** When nobody seems to have spoken for 5 minutes, the
+  banner asks whether the meeting has ended: **Stop and save**, or **Keep recording** (it then
+  asks again only after people speak and it goes quiet again). Unanswered, it asks again at
+  15 and 30 minutes of quiet, then every 30 minutes, and says how long it has been quiet; it
+  never stops the recording by itself. Speech is estimated from how loud the sound is: the
+  other side of a call, heard through the computer's sound, counts too, and steady
+  background noise and typing usually do not. When the dashboard is not in front, a
+  notification asks too: in a browser only once you allow notifications (Settings >
+  Notifications offers it), in the desktop app with **Stop and save** and **Keep recording**
+  on macOS (a click brings you to **Stop and save**), and in its menu-bar menu. Choose Off, 3, 5, 10 or 15 minutes in **Settings >
   Notifications** (kept in this browser or the desktop app).
 - Every change to the queue takes one lock for the workspace, so two dashboards on the
   same workspace never change it at the same time.

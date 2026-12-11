@@ -414,11 +414,17 @@ function setQuietQuestion(ask: RecordingQuiet | null): void {
     body: current.body,
     ...(mac ? { actions: [{ type: 'button' as const, text: current.stop }, { type: 'button' as const, text: current.keep }] } : {}),
   });
+  // Answers name their question: the page takes them only while it still asks it (speech may have resumed meanwhile).
   note.on('action', (_event, index) => {
-    if (index === 0 && recording && quietQuestion?.id === current.id) sendRecordingCommand('stop');
+    if (!recording || quietQuestion?.id !== current.id) return;
+    if (index === 0) sendRecordingCommand(`quiet:stop:${current.id}`);
     else if (index === 1) keepRecording(current.id);
   });
-  note.on('click', showWindow);
+  // The window, with the focus on Stop and save, where the banner asks the same.
+  note.on('click', () => {
+    showWindow();
+    if (recording && quietQuestion?.id === current.id) sendRecordingCommand(`quiet:focus:${current.id}`);
+  });
   note.on('failed', () => {
     announcedQuiet.delete(current.id);
     if (shownQuiet?.note === note) shownQuiet = null;
@@ -529,17 +535,17 @@ function setTrayMenu(update: string | null): void {
   pendingUpdate = update;
   tray?.setContextMenu(
     Menu.buildFromTemplate([
-      recording
-        ? { label: 'Stop recording and save', click: () => sendRecordingCommand('stop') }
-        : { label: 'Record a meeting…', click: () => sendRecordingCommand('open') },
       ...(recording && quietQuestion ? (() => {
         const ask = quietQuestion;
         return [
           { label: ask.title, enabled: false },
           { label: ask.keep, click: () => keepRecording(ask.id) },
-          { type: 'separator' as const },
         ];
       })() : []),
+      recording
+        // While the quiet question stands, its Stop in the user's language, next to its Keep recording.
+        ? { label: quietQuestion?.stop ?? 'Stop recording and save', click: () => sendRecordingCommand('stop') }
+        : { label: 'Record a meeting…', click: () => sendRecordingCommand('open') },
       ...(recording && languageMenu?.suggested ? (() => {
         const offer = languageMenu.suggested;
         const current = languageMenu.current === 'auto' ? 'Auto' : languageMenu.options.find((o) => o.id === languageMenu?.current)?.label ?? languageMenu.current;

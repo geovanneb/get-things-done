@@ -5,12 +5,15 @@
 
 /**
  * `language:ja`: the language being spoken from now on. `suggestion:switch:<id>` or `:keep:`: an answer to a suggestion.
- * `quiet:keep:<id>`: keep recording, the answer to the question asked after a quiet while.
+ * `quiet:stop:<id>` / `quiet:keep:<id>`: an answer to the question asked after a quiet while, taken by the page only
+ * while that question is still asked. `quiet:focus:<id>`: bring the user to that question's Stop button.
  */
-export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:keep:${string}`;
+export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:${'stop' | 'keep' | 'focus'}:${string}`;
 
-/** About the running recording only: never replaces a Stop, and goes with its recording. */
-const aboutLanguage = (command: string) => command.startsWith('language:') || command.startsWith('suggestion:') || command.startsWith('quiet:');
+/** A Stop: the menu's own, or the answer to a quiet question. Nothing about the recording replaces it. */
+const isStop = (command: string) => command === 'stop' || command.startsWith('quiet:stop:');
+/** Of the running recording only: goes with it, so it never reaches the next one. */
+const ofRecording = (command: string) => command.startsWith('language:') || command.startsWith('suggestion:') || command.startsWith('quiet:');
 
 /** How long a command waits for the page. */
 export const COMMAND_TTL_MS = 30_000;
@@ -20,15 +23,18 @@ export class RecordingCommands {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** Leaves `command` for the page; a newer one replaces one not taken yet, but a language never replaces a Stop. */
+  /**
+   * Leaves `command` for the page; a newer one replaces one not taken yet, but nothing about the recording (a language,
+   * an answer) replaces a Stop.
+   */
   leave(command: RecordingCommand): void {
-    if (aboutLanguage(command) && this.pending?.command === 'stop' && this.now() - this.pending.at <= COMMAND_TTL_MS) return;
+    if (ofRecording(command) && !isStop(command) && this.pending && isStop(this.pending.command) && this.now() - this.pending.at <= COMMAND_TTL_MS) return;
     this.pending = { command, at: this.now() };
   }
 
-  /** The recording ended: a language left for it must not reach the next one. */
+  /** The recording ended: a language or an answer left for it must not reach the next one. */
   dropLanguage(): void {
-    if (this.pending && aboutLanguage(this.pending.command)) this.pending = null;
+    if (this.pending && ofRecording(this.pending.command)) this.pending = null;
   }
 
   /** The waiting command, once, or null when there is none or it is too old. */

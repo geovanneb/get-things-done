@@ -7,10 +7,10 @@ export interface Meters {
   microphone: () => number;
   system: (() => number) | null;
   /**
-   * How loud the last moment was (RMS, 0 to 1), the louder of the two sources: sustained sound such as speech, where a
-   * key press is a sharp peak but little energy. The other side of a call counts too.
+   * How loud the last moment was (RMS, 0 to 1), of each source (the microphone, then the computer's sound): sustained
+   * sound such as speech, where a key press is a sharp peak but little energy. The other side of a call counts too.
    */
-  loudness: () => number;
+  loudness: () => number[];
 }
 
 interface Meter { peak: () => number; rms: () => number }
@@ -41,7 +41,7 @@ export function mixSources(context: AudioContext, into: AudioNode, microphone: M
   if (!system) {
     mic.connect(into);
     const m = meter(context, mic);
-    return { microphone: m.peak, system: null, loudness: m.rms };
+    return { microphone: m.peak, system: null, loudness: () => [m.rms()] };
   }
   const mix = context.createDynamicsCompressor();
   mix.threshold.value = -12;
@@ -52,5 +52,5 @@ export function mixSources(context: AudioContext, into: AudioNode, microphone: M
   other.connect(mix);
   const m = meter(context, mic);
   const o = meter(context, other);
-  return { microphone: m.peak, system: o.peak, loudness: () => Math.max(m.rms(), o.rms()) };
+  return { microphone: m.peak, system: o.peak, loudness: () => [m.rms(), o.rms()] };
 }

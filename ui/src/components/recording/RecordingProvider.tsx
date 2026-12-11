@@ -5,7 +5,7 @@ import { apiGet, apiPost, apiPut } from '@/utils/api';
 import { desktopBridge, microphoneAccess, reportLanguageMenu, reportRecording, reportRecordingQuiet, type SuggestedLanguage } from '@/utils/desktop';
 import { useDataVersion } from '@/store';
 import { mixSources } from '@/utils/recordingMix';
-import { QuietTracker, quietMinutes, type QuietPrompt } from '@/utils/quietReminder';
+import { QuietTracker, quietMinutes, quietNoticeTag, type QuietPrompt } from '@/utils/quietReminder';
 import { BYTES_PER_SECOND, RecordingUploader, type SendResult } from '@/utils/recordingUpload';
 import type { MeetingParticipant, QueuedMeeting, SpokenLanguage, Transcription } from '@/types';
 
@@ -67,15 +67,23 @@ interface RecorderContextValue extends RecorderState {
   answerSuggestion: (answer: 'switch' | 'keep', id: string) => Promise<void>;
   discard: () => Promise<void>;
   dismiss: () => void;
-  /** Keep recording, to the question `id`: nothing more is asked until speech resumes and it goes quiet again. */
-  keepRecording: (id: string) => void;
+  /**
+   * An answer to the quiet question `id`, taken only while it is still asked: `keep` recording (nothing more is asked
+   * until speech resumes and it goes quiet again), `stop` and save, or `focus` the Stop button.
+   */
+  answerQuiet: (answer: 'stop' | 'keep' | 'focus', id: string) => void;
 }
 
 const idle: RecorderState = { status: 'idle', meetingId: null, title: '', elapsed: 0, captured: 0, saved: 0, gap: 0, level: 0, systemLevel: null, warning: null, lost: [], language: 'auto', languages: [], languageError: null, suggestion: null, quiet: null, error: null, notice: null, lastMeetingId: null };
 const RecorderContext = createContext<RecorderContextValue | null>(null);
 
-/** The Stop button of the quiet question: a click on the system's notification brings the user to it. */
+/** The banner's Stop and save: a click on the quiet question's notification, and Keep recording, bring the focus to it. */
 export const QUIET_STOP_ID = 'recording-quiet-stop';
+
+/** Moves the focus to the banner's Stop and save once the window is in front. */
+export function focusRecordingStop(): void {
+  setTimeout(() => document.getElementById(QUIET_STOP_ID)?.focus(), 0);
+}
 
 /** No sound above this for this long: the microphone is probably the wrong one, or muted. */
 const SILENCE_LEVEL = 0.003;
@@ -299,7 +307,8 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
         }
         const systemLevel = meters.system && systemOn ? meters.system() : null;
         // The setting is read each time, so a change in Settings applies to this recording too.
-        const asked = running.quiet.check(at, quietMinutes());
+        // No audio arriving says nothing about the meeting: the warning about it comes first.
+        const asked = at - running.lastBlock > 5000 ? null : running.quiet.check(at, quietMinutes());
         setState((s) => (s.status !== 'recording' ? s : {
           ...s, elapsed, captured, saved: uploader.saved / BYTES_PER_SECOND, gap, level: meters.microphone(), systemLevel, warning, lost: [...lost],
           quiet: asked && s.quiet?.id === asked.id ? s.quiet : asked,
@@ -385,13 +394,15 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
   const discard = useCallback(async () => {
     if (phase.current === 'starting' || phase.current === 'stopping' || phase.current === 'discarding') return;
     phase.current = 'discarding';
+    // The question goes at once, with its notification: there is no recording to stop any more.
+    update({ quiet: null });
     const s = session.current;
     if (s) { s.uploader.cancel(); release(s); }
     const id = s?.meetingId ?? state.meetingId;
     const res = id ? await fetch(`/api/meeting-queue/${id}`, { method: 'DELETE' }).catch(() => null) : null;
     ended();
     if (id && !res?.ok) {
-      update({ status: 'failed', error: t('recordingProvider.theRecordingCouldNotBe'), warning: null });
+      update({ status: 'failed', error: t('recordingProvider.theRecordingCouldNotBe'), warning: null, quiet: null });
       return;
     }
     setState(idle);
@@ -480,25 +491,24 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     reportLanguageMenu({ current: language, options: [{ id: 'auto', label: t('recordingBanner.auto') }, ...shown], ...(suggestion ? { suggested: suggestion } : {}) });
   }, [status, language, languages, suggestion]);
 
-  const keepRecording = useCallback((id: string) => {
+  const answerQuiet = useCallback((answer: 'stop' | 'keep' | 'focus', id: string) => {
     const s = session.current;
     if (!s || phase.current !== 'running') return;
-    // Only to the question still asked: a late answer from the menu bar never hides a newer one.
+    // Only to the question still asked: a late answer (from a notification or the menu bar) never stops a meeting that
+    // went on, nor hides a newer question.
     const at = Date.now();
-    if (s.quiet.check(at, quietMinutes())?.id !== id) return;
+    if (!s.quiet.asks(id, at, quietMinutes())) return;
+    if (answer === 'stop') { void stop(); return; }
+    if (answer === 'focus') { focusRecordingStop(); return; }
     s.quiet.keep(at);
     update({ quiet: null });
-  }, [update]);
+  }, [stop, update]);
 
   // Has the meeting ended? Said by the system too when the dashboard is not in front: the desktop app with its own
   // notification and menu-bar entry (it decides whether its window is in front), a browser with its notification
   // once the user allowed them. A repeat replaces the one before.
   const { quiet } = state;
-  const quietNote = useRef<Notification | null>(null);
   useEffect(() => {
-    // An answered or outdated question is no longer said.
-    quietNote.current?.close();
-    quietNote.current = null;
     const words = quiet ? {
       id: quiet.id,
       title: t('recordingQuiet.title', { minutes: quiet.minutes }),
@@ -509,20 +519,22 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     if (desktopBridge()) { reportRecordingQuiet(words); return undefined; }
     if (!words || typeof Notification === 'undefined' || Notification.permission !== 'granted') return undefined;
     if (!document.hidden && document.hasFocus()) return undefined;
+    let note: Notification | null = null;
     try {
-      const note = new Notification(words.title, { body: words.body, tag: 'gtd-recording-quiet' });
+      // Its own recording's tag: a repeat replaces the one before, never another tab's recording's.
+      note = new Notification(words.title, { body: words.body, tag: quietNoticeTag(session.current?.meetingId ?? '') });
       note.onclick = () => {
         window.focus();
-        document.getElementById(QUIET_STOP_ID)?.focus();
-        note.close();
+        focusRecordingStop();
+        note?.close();
       };
-      quietNote.current = note;
     } catch { /* no notification: the banner still asks */ }
-    return undefined;
+    // An answered or outdated question, or a recording that ended, is no longer said.
+    return () => note?.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- said once per question, in the language of that moment
   }, [quiet?.id]);
 
-  const value = useMemo(() => ({ ...state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss, keepRecording }), [state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss, keepRecording]);
+  const value = useMemo(() => ({ ...state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss, answerQuiet }), [state, active, start, stop, setLanguage, answerSuggestion, discard, dismiss, answerQuiet]);
   return <RecorderContext.Provider value={value}>{children}</RecorderContext.Provider>;
 }
 

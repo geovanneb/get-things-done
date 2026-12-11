@@ -20,9 +20,10 @@ minor versions may include breaking changes.
 - **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
   default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
   **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
-  never stops the recording by itself. Speech from the computer's sound counts too; steady background noise and
-  typing do not. When the dashboard is not in front, a notification asks too (in the desktop app with the same two
-  buttons on macOS, and **Keep recording** in the menu-bar menu).
+  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
+  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
+  a browser once notifications are allowed; in the desktop app with the same two buttons on macOS, and in the
+  menu-bar menu).
 
 ## [1.1.0] - 2026-12-11
 

@@ -1,7 +1,7 @@
 /**
  * Unit tests for the run-finished notices (#246). Run with `npm run test:run-notices --workspace=ui`.
  */
-import { anotherTabInFront, claimNotice, cleanTitle, finishedRun, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
+import { notificationsWanted, anotherTabInFront, claimNotice, cleanTitle, finishedRun, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -70,6 +70,9 @@ void (async () => {
   check('two tabs at once under a lock: exactly one says it', both.filter(Boolean).length === 1);
   await claimNotice('later', 'a', () => true, 5000 + 25 * 60 * 60 * 1000);
   check('claims older than a day are cleared', !store.has(`gtd:run-notice:${key}`));
+
+  check('Allow notifications stays offered when the run notice is turned off but the quiet question is on, and the other way round',
+    notificationsWanted(false, 5) && notificationsWanted(true, 0) && notificationsWanted(true, 5) && !notificationsWanted(false, 0));
 
   if (failures > 0) {
     console.error(`\n${failures} check(s) failed.`);

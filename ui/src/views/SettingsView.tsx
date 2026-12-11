@@ -26,8 +26,7 @@ import WorkspaceAvatar from '@/components/layout/WorkspaceAvatar';
 import WorkspaceIconCrop from '@/components/layout/WorkspaceIconCrop';
 import UpdatesSettings from '@/components/settings/UpdatesSettings';
 import InstructionUpdates from '@/components/settings/InstructionUpdates';
-import RunNoticeSettings from '@/components/settings/RunNoticeSettings';
-import RecordingQuietSettings from '@/components/settings/RecordingQuietSettings';
+import NotificationSettings from '@/components/settings/NotificationSettings';
 import AssistantAccountsSettings from '@/components/settings/AssistantAccountsSettings';
 import RunnerProblem from '@/components/settings/RunnerProblem';
 import TranscriptionSettings from '@/components/settings/TranscriptionSettings';
@@ -823,10 +822,7 @@ export default function SettingsView() {
       </div>
 
       <Card title={t('notifications')}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-          <RunNoticeSettings />
-          <RecordingQuietSettings />
-        </div>
+        <NotificationSettings />
       </Card>
 
       <div id="transcription">

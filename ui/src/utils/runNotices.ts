@@ -15,6 +15,11 @@ export function setRunNoticesOn(on: boolean): void {
   try { localStorage.setItem(RUN_NOTICES_KEY, on ? '1' : '0'); } catch { /* not kept: on by default next time */ }
 }
 
+/** Whether Settings offers to allow notifications: while the run notice or the quiet-recording question is on. */
+export function notificationsWanted(runNotices: boolean, quietMinutes: number): boolean {
+  return runNotices || quietMinutes > 0;
+}
+
 /** The server's `run-finished` event: which update, and in which workspace. The run itself is read from the update. */
 export function finishedRun(value: unknown): { update_id: string; workspace: string } | null {
   const o = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;

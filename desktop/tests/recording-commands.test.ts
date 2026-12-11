@@ -70,3 +70,23 @@ test('Keep recording after a quiet while never replaces a Stop, and goes with th
   commands.dropLanguage();
   assert.equal(commands.take(), null);
 });
+
+test('Stop from the quiet question keeps a Stop\'s place, and goes with its recording', () => {
+  let now = 1000;
+  const commands = new RecordingCommands(() => now);
+  commands.leave('quiet:stop:1765500000000-5');
+  commands.leave('language:ja');
+  commands.leave('quiet:keep:1765500000000-5');
+  commands.leave('quiet:focus:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:stop:1765500000000-5', 'nothing about the recording replaces it');
+  commands.leave('quiet:stop:1765500000000-5');
+  commands.dropLanguage();
+  assert.equal(commands.take(), null, 'a recording that ended: it never stops the next one');
+  commands.leave('quiet:focus:1765500000000-5');
+  commands.leave('quiet:stop:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:stop:1765500000000-5', 'a Stop replaces a focus');
+  commands.leave('quiet:stop:1765500000000-5');
+  now += COMMAND_TTL_MS + 1;
+  commands.leave('quiet:keep:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:keep:1765500000000-5', 'a Stop too old to count');
+});
