@@ -19,6 +19,8 @@ minor versions may include breaking changes.
   way: the failure is kept as a short note of what happened, with nothing to fix.
 - A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
   correction itself does, instead of linking to the missing task. The recorded link is kept.
+- Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
+  replaced, when it suggests remembered voices. A correction still open changes nothing.
 
 ## [1.1.0] - 2026-12-11
 

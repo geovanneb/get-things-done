@@ -629,6 +629,44 @@ test('a corrected record says, as its correction does, that an action item\'s ta
   assert.deepEqual([item['task_ref'], item['task_found']], [made.task.id, undefined]);
 });
 
+test('Transcribe again expects the attendees of the meeting\'s confirmed correction; an open one changes nothing', async (t) => {
+  const ws = await workspace(t);
+  await reviewedMeeting(ws);
+  await change(ws, 'CU-2026-0001', (d) => { (d['meeting_records'] as Record<string, unknown>[])[0]!['attendees'] = [{ name: 'Kim Park', ref: 'STK-0002' }]; });
+  const rootRevision = (await service.get('CU-2026-0001')).meeting_records[0]!.revision;
+  await change(ws, 'CU-2026-0001', (d) => { (d['meeting_records'] as Record<string, unknown>[])[0]!['confirmed_hash'] = rootRevision; });
+  // The meeting's own folder, with a version that names someone itself: those names always count.
+  const folder = path.join(ws, 'meetings', 'MQ-2026-0001');
+  await fsp.mkdir(path.join(folder, 'v1'), { recursive: true });
+  await fsp.writeFile(path.join(folder, 'v1', 'a.transcript.md'), 'Fictional text.');
+  await fsp.writeFile(path.join(folder, 'meeting.json'), JSON.stringify({
+    schema: 1, id: 'MQ-2026-0001', update_id: 'CU-2026-0001', current: 'v1',
+    versions: [{ id: 'v1', at: '2026-10-28T09:00:00.000Z', made_from: 'review', files: [{ name: 'a.transcript.md', sha256: sha('Fictional text.') }] }],
+    audio: [],
+  }));
+  const { VoiceprintService } = await import('../src/services/voiceprints/service');
+  const voices = new VoiceprintService(undefined, undefined, undefined, undefined, undefined, () => ws);
+  const expected = async () => (await voices.expectedForFolder('MQ-2026-0001')).sort();
+  assert.deepEqual(await expected(), ['STK-0002']);
+
+  const c = await startCorrection('MQ-2026-0001');
+  await analyzed(ws, c.id, (r) => { r['attendees'] = [{ name: 'Jo Lin', ref: 'STK-0003' }]; });
+  assert.deepEqual(await expected(), ['STK-0002'], 'a correction still in review has no effect');
+  await confirm(c.id);
+  assert.deepEqual(await expected(), ['STK-0002'], 'nor a confirmed one before it is finished');
+  await service.approve(c.id);
+  assert.deepEqual(await expected(), ['STK-0003'], 'the corrected attendee, not the original one');
+
+  // So a fair match for the corrected attendee is suggested, where it would not be for someone unexpected.
+  const { suggestSpeakers } = await import('../src/services/voiceprints/matching');
+  const { normalize } = await import('../src/services/transcription/voices');
+  const axis = (n: number) => Array.from({ length: 128 }, (_, i) => (i === n ? 1 : 0));
+  const fair = normalize(axis(1).map((x, i) => x + 0.9 * axis(2)[i]!))!;
+  const known = [{ ref: 'STK-0003', centroid: axis(1), seconds: 30 }];
+  assert.equal(suggestSpeakers([{ label: 'Speaker 1', centroid: fair, seconds: 20 }], known, new Set([...await expected(), 'me'])).length, 1);
+  assert.equal(suggestSpeakers([{ label: 'Speaker 1', centroid: fair, seconds: 20 }], known, new Set(['STK-0002', 'me'])).length, 0);
+});
+
 test('a task made first from a correction records that version and its slot\'s original place; requests never set either', async (t) => {
   const ws = await workspace(t);
   await reviewedMeeting(ws);
