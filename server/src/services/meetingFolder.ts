@@ -12,7 +12,7 @@ import { readHandoff, type Handoff, type HandoffMeeting } from './speakerHandoff
 import type { OriginalSeed } from './meetingVersions';
 import { decodeText } from '../utils/transcript';
 import { readWavFormat, WavError } from './transcription/wav';
-import { lapsed, lapsedFiles, parseTemporary, readRetention, voiceClock, type Retention } from './voiceRetention';
+import { diskOf, lapsed, lapsedFiles, parseTemporary, readRetention, roomFor, voiceClock, type Retention } from './voiceRetention';
 
 /**
  * A meeting's own folder: where its text lives once its update is done, instead of the update's materials/.
@@ -215,7 +215,14 @@ export interface FolderAudio { name: string; sha256: string; until?: string; sin
  * A recording kept for voices that is no longer kept: the record that it goes, written before its file is removed, so
  * a removal cut short is finished later (voiceRecordings.ts). `pending` until the file is gone.
  */
-export interface RemovedAudio { name: string; sha256: string; at: string; why: 'expired' | 'revoked' | 'removed'; pending?: true }
+export interface RemovedAudio {
+  name: string; sha256: string; at: string;
+  /** Its time was up, keeping was stopped, the user removed it, or there was no room to install it here. */
+  why: 'expired' | 'revoked' | 'removed' | 'no_room';
+  pending?: true;
+  /** The file under its name was no longer the recording (replaced by hand), so it was left where it is. */
+  changed?: true;
+}
 
 export interface FolderManifest {
   schema: 1;
@@ -327,8 +334,8 @@ function parseRemoved(raw: unknown): RemovedAudio[] {
     const o = (entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}) as Record<string, unknown>;
     const file = fileList([{ name: o['name'], sha256: o['sha256'] }])?.[0];
     const why = o['why'];
-    if (!file || typeof o['at'] !== 'string' || Number.isNaN(Date.parse(o['at'])) || (why !== 'expired' && why !== 'revoked' && why !== 'removed')) return [];
-    return [{ ...file, at: o['at'], why, ...(o['pending'] === true ? { pending: true as const } : {}) }];
+    if (!file || typeof o['at'] !== 'string' || Number.isNaN(Date.parse(o['at'])) || (why !== 'expired' && why !== 'revoked' && why !== 'removed' && why !== 'no_room')) return [];
+    return [{ ...file, at: o['at'], why, ...(o['pending'] === true ? { pending: true as const } : {}), ...(o['changed'] === true ? { changed: true as const } : {}) }];
   });
 }
 
@@ -381,7 +388,7 @@ export async function readFolder(ws: string, id: string): Promise<FolderState> {
   if (!(await fsp.lstat(dir)).isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
   const raw = await fsp.lstat(path.join(dir, MANIFEST)).then((st) => (st.isFile() ? fsp.readFile(path.join(dir, MANIFEST), 'utf-8') : null), () => null);
   if (raw === null) return { state: 'damaged', reason: 'meeting.json is missing' };
-  const manifest = parseManifest(raw, id, await readRetention().catch(() => ({ revoked_at: null })));
+  const manifest = parseManifest(raw, id, await readRetention(ws));
   if (typeof manifest === 'string') return { state: 'damaged', reason: manifest };
   // Every folder it lists is checked, not only the meeting's own: a version or audio folder that is a link (to anywhere,
   // inside the workspace or out) would have its files read as this meeting's, wherever the link points.
@@ -445,7 +452,7 @@ export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { 
   const listed = new Set(folder ? [...folder.version.files, ...folder.manifest.audio].map((f) => f.name) : []);
   const inMaterials = materialNames ?? new Set((u.material_files ?? []).map((f) => f.name));
   // A recording kept for voices whose time is up is not there, wherever its file still is (voiceRetention.ts).
-  const gone = new Set(u.digest_meetings?.length ? lapsedFiles({ digest_meetings: u.digest_meetings }, await readRetention().catch(() => ({ revoked_at: null }))).keys() : []);
+  const gone = new Set(u.digest_meetings?.length ? lapsedFiles({ digest_meetings: u.digest_meetings }, await readRetention(ws)).keys() : []);
   // Nor one its folder removed (Remove now), even while a copy of it is still left in materials/.
   for (const r of folder?.manifest.audio_removed ?? []) gone.add(r.name);
   const present = new Set<string>();
@@ -530,6 +537,7 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
     await fsp.mkdir(path.join(draft, 'audio'), { recursive: true });
     const listed: FolderVersion['files'] = [];
     const audio: FolderManifest['audio'] = [];
+    const noRoom: RemovedAudio[] = [];
     // A recording the digest kept for voices keeps its deadline here (voiceRetention.ts).
     const deadlines = new Map((u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? []).flatMap((r) => {
       const t = r.file ? parseTemporary(r.audio_until, r.audio_since) : undefined;
@@ -544,6 +552,17 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
         continue;
       }
       const text = isMeetingText(name);
+      // A recording kept for voices that must be copied (the update keeps its files) needs room for that copy now; without
+      // it, the meeting is installed with its text, and the folder says the recording was not kept.
+      const deadline = text ? undefined : deadlines.get(name);
+      if (deadline && audioMode === 'copy') {
+        const size = (await fsp.stat(from)).size;
+        if (!roomFor(size, { used: 0, ...await diskOf(root) }, 1)) {
+          const hash = recorded(name);
+          if (hash) noRoom.push({ name, sha256: hash, at: now.toISOString(), why: 'no_room' });
+          continue;
+        }
+      }
       const sha256 = await place(from, path.join(draft, text ? FIRST_VERSION : 'audio', name), recorded(name), text ? 'copy' : audioMode);
       if (!sha256) return null;
       if (text) listed.push({ name, sha256 });
@@ -556,12 +575,13 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
       versions: [{
         id: FIRST_VERSION, at: now.toISOString(), made_from: 'review', files: listed, ...(originals.length ? { originals } : {}),
         ...(confirmed ? { record_fills: [confirmed.key] } : {}),
-      }], audio,
+      }], audio, ...(noRoom.length ? { audio_removed: noRoom } : {}),
     };
     await atomicWrite(path.join(draft, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
     // Fails when a folder of that name appeared meanwhile: that one is left as it is, and nothing is removed.
     await fsp.rename(draft, folderPath(ws, m.id));
-    return [...listed, ...audio].map((f) => f.name);
+    // One not installed for lack of room counts as settled here: the folder says so, and its copy in materials/ may go.
+    return [...listed, ...audio, ...noRoom].map((f) => f.name);
   } catch {
     return null;
   } finally {
@@ -637,6 +657,26 @@ export async function place(from: string, to: string, recorded: string | null, h
 async function sameBytes(file: string, sha256: string): Promise<boolean> {
   if (!(await fsp.lstat(file).then((st) => st.isFile(), () => false))) return false;
   return (await hashFile(file).catch(() => null))?.sha256 === sha256;
+}
+
+/**
+ * Removes every folder draft under meetings/ that a crash left behind for longer than a draft may take, whatever its
+ * meeting: an install cut short can leave a recording in one, and no later install of that meeting may come.
+ */
+export async function removeAbandonedDrafts(ws: string, now: Date = new Date()): Promise<number> {
+  const root = await workspaceEntry(ws, meetingsRoot(ws)).catch(() => null);
+  if (!root) return 0;
+  let removed = 0;
+  for (const name of await fsp.readdir(root).catch(() => [] as string[])) {
+    const m = /^\.(.+)\.[0-9a-f-]{36}\.draft$/.exec(name);
+    if (!m || !isMeetingId(m[1]!)) continue;
+    const st = await fsp.lstat(path.join(root, name)).catch(() => null);
+    if (st?.isDirectory() && !st.isSymbolicLink() && now.getTime() - st.mtimeMs > STALE_DRAFT_MS) {
+      await fsp.rm(path.join(root, name), { recursive: true, force: true });
+      removed++;
+    }
+  }
+  return removed;
 }
 
 async function removeStaleDrafts(root: string, id: string, now: Date): Promise<void> {

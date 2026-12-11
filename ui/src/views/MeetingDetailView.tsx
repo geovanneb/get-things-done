@@ -400,14 +400,15 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const voiceLine = h.deleted ? null : voiceRecordingLine(data.voice_recordings);
   const removeVoices = async () => {
     const ok = await confirm({
-      title: t('meetingDetail.removeTheRecordingNow'), message: t('meetingDetail.removeTheRecordingNowMessage'),
+      title: t('meetingDetail.removeTheRecordingNow', { count: voiceLine?.kind === 'kept' ? voiceLine.count : 1 }), message: t('meetingDetail.removeTheRecordingNowMessage'),
       confirmLabel: t('meetingDetail.removeNow'), tone: 'danger',
     });
     if (ok) void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/voice-recordings`), t('meetingDetail.theRecordingWasRemoved'), t('meetingDetail.couldNotRemoveTheRecording'));
   };
   const voiceNote = voiceLine && (
     <p role="note" style={{ margin: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
-      <span>{voiceLine.kind === 'kept' ? t('meetingDetail.recordingKeptUntil', { date: day(voiceLine.until) }) : t('meetingDetail.recordingRemovedOn', { date: day(voiceLine.at) })}</span>
+      <span>{voiceLine.kind === 'kept' ? t('meetingDetail.recordingKeptUntil', { date: day(voiceLine.until) })
+        : voiceLine.kind === 'removed' ? t('meetingDetail.recordingRemovedOn', { date: day(voiceLine.at) }) : t('meetingDetail.recordingNotKeptNoRoom')}</span>
       {voiceLine.kind === 'kept' && data.voice_recordings_removable && (
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void removeVoices()}>{t('meetingDetail.removeNow')}</Button>
       )}
@@ -576,7 +577,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
                 ? <a href={fileUrl(h.id, s.file)} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingDetail.open3')}</a>
                 : s.present
                   ? <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.itsAudioIsNotKept')}</em>
-                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{s.missing}</em>}
+                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{s.missing_code === 'no_room' ? t('meetingDetail.recordingNotKeptNoRoom') : s.missing}</em>}
             </li>
           ))}
           {sources.length === 0 && <li className="gtd-list__row" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.noFilesAreRecordedFor')}</li>}

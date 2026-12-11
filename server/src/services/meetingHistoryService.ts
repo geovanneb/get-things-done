@@ -94,6 +94,8 @@ export interface MeetingSource {
   retranscribable: boolean;
   /** Why it is not here, when it is not. */
   missing: string | null;
+  /** The same as a code the page words in its language, where there is one: not kept for lack of room to keep it for voices. */
+  missing_code?: 'no_room';
 }
 
 export interface MeetingDetail {
@@ -115,7 +117,7 @@ export interface MeetingDetail {
    * Its recordings kept for a while to remember voices (voiceRetention.ts): until when, or when one was removed and
    * why. Empty when none was kept that way. `removable`: Remove now can remove the ones still kept.
    */
-  voice_recordings: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | null }[];
+  voice_recordings: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   voice_recordings_removable: boolean;
 }
 
@@ -380,7 +382,7 @@ export class MeetingHistoryService {
     // Recordings kept for a while to remember voices: from the folder once it has them, else from the digest's record.
     const voiceRecordings: MeetingDetail['voice_recordings'] = [];
     const temporary = temporaryFiles(update);
-    const over = temporary.size ? lapsedFiles(update, await readRetention()) : new Map<string, { why: 'expired' | 'revoked'; at: string }>();
+    const over = temporary.size ? lapsedFiles(update, await readRetention(workspace.getWorkspacePath())) : new Map<string, { why: 'expired' | 'revoked'; at: string }>();
     for (const [file, t] of temporary) {
       if (!meeting.files.includes(file)) continue;
       const inFolder = folder?.manifest.audio.find((a) => a.name === file && a.until);
@@ -388,6 +390,11 @@ export class MeetingHistoryService {
       const gone = removed ? { at: removed.at, why: removed.why } : inFolder ? null : over.get(file) ?? null;
       voiceRecordings.push({ file, name: file, until: gone ? null : inFolder?.until ?? t?.until ?? null, removed_at: gone?.at ?? null, why: gone?.why ?? null });
     }
+    // One that would have been kept, but there was no room: when the digest was made, or when its folder was written.
+    for (const r of (meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id)?.recordings : undefined) ?? []) {
+      if (r.audio_not_kept === 'no_room') voiceRecordings.push({ file: r.source, name: r.source, until: null, removed_at: null, why: 'no_room' });
+    }
+    for (const v of voiceRecordings) if (v.why === 'no_room') v.removed_at = null;
     for (const v of voiceRecordings) if (v.name.startsWith(prefix)) v.name = v.name.slice(prefix.length);
     const removedForVoices = new Map(voiceRecordings.filter((v) => v.removed_at).map((v) => [v.file, v.removed_at!]));
     const why = (names: string[]): string => {
@@ -428,6 +435,7 @@ export class MeetingHistoryService {
         sources.push({
           file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false,
           missing: r.audio_not_kept === 'no_room' ? 'Removed when it went into the digest: there was not enough room to keep it for remembering voices.' : 'Removed when it went into the digest (Keep recordings is off).',
+          ...(r.audio_not_kept === 'no_room' ? { missing_code: 'no_room' as const } : {}),
         });
       }
     }
@@ -464,6 +472,8 @@ export class MeetingHistoryService {
     const where = await meetingFiles(workspace.getWorkspacePath(), update, meeting);
     if (!where.folder || !where.folder.manifest.audio.some((a) => a.until)) throw httpError(409, 'This meeting has no recording kept to remember voices');
     await settleFolder(workspace.getWorkspacePath(), id, true);
+    // And any copy of them still left in its update's materials (an install cut short, say).
+    await contextUpdates.retireTemporaryMaterials(update.id);
   }
 
   /**
@@ -733,6 +743,8 @@ export class MeetingHistoryService {
   async restore(id: string): Promise<void> {
     const { update, meeting } = await this.held(id);
     await contextUpdates.restoreMeeting(update.id, meeting.key);
+    // A recording kept for voices whose time ran out in the trash goes before the meeting is shown again.
+    await settleFolder(workspace.getWorkspacePath(), id).catch(() => 0);
   }
 
   async purge(id: string): Promise<void> {

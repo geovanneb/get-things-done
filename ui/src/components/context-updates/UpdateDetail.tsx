@@ -31,6 +31,7 @@ import DiffView from './DiffView';
 import { MeetingScope } from './MeetingFocus';
 import { DropZone, uploadMaterial } from './ImportUpdateModal';
 import { CommandBox, HelpBox, STATUS_META, StatusPill, StepIndicator, TypeBadge, copyText, formatBytes, sectionLabel } from './shared';
+import { voiceRecordingLine, type VoiceRecordingLine, type VoiceRecordingState } from '@/utils/voiceprints';
 
 const card: React.CSSProperties = {
   background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', padding: 16,
@@ -134,14 +135,14 @@ function SpeakerRow({ speaker, reviewing, people, onSet }: {
 }
 
 /**
- * Until when a digest keeps the recordings of a record's meeting to remember voices (the earliest deadline), while it
- * waits for review: naming and Remember voice open on the meeting's page once the update is approved. Null otherwise.
+ * What the review says about the recordings of a record's meeting kept to remember voices, from the server's report
+ * (`voice_recordings`): kept until when (naming and Remember voice open on the meeting's page once approved), removed
+ * and why, or not kept for lack of room. Null when there is nothing to say.
  */
-function voicesUntilOf(u: { digest_meetings?: { id: string; recordings?: { audio_until?: string }[] }[] }, r: MeetingRecord): string | null {
-  const meetings = (u.digest_meetings ?? []).filter((m) => !r.meeting || m.id === r.meeting);
+function voicesOf(u: { voice_recordings?: (VoiceRecordingState & { meeting: string })[]; digest_meetings?: { id: string }[] }, r: MeetingRecord): VoiceRecordingLine | null {
+  const meetings = (u.digest_meetings ?? []).filter((m) => !r.meeting || m.id === r.meeting).map((m) => m.id);
   if (!r.meeting && meetings.length !== 1) return null;
-  const until = meetings.flatMap((m) => (m.recordings ?? []).flatMap((x) => (x.audio_until ? [x.audio_until] : []))).sort();
-  return until.find((d) => Date.parse(d) > Date.now()) ?? null;
+  return voiceRecordingLine((u.voice_recordings ?? []).filter((v) => meetings.includes(v.meeting)));
 }
 
 /** The voices of one meeting. The stakeholders to choose from load only where there are voices to name. */
@@ -167,11 +168,11 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   );
 }
 
-export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker, voicesUntil }: {
+export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker, voices }: {
   record: MeetingRecord;
   reviewing: boolean;
-  /** Before approval: until when its recordings are kept to remember voices, once the meeting's page opens. */
-  voicesUntil?: string | null;
+  /** Before approval: its recordings kept to remember voices, as the server reports them (see voicesOf). */
+  voices?: VoiceRecordingLine | null;
   confirmation: MeetingRecord['confirmation'];
   onChoose: (value: MeetingRecord['confirmation']) => void;
   /** Set when the record's action items can become tasks: it is confirmed and the update is done. */
@@ -204,9 +205,11 @@ export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, o
       {record.speakers.length > 0 && (
         <SpeakerList speakers={record.speakers} title={t('updateDetail.speakers', { value: confirmed ? '' : ' (proposed, until you confirm this record)' })} reviewing={reviewing} onSet={onSpeaker} />
       )}
-      {voicesUntil && (
+      {voices && (
         <p role="note" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-          {t('updateDetail.voicesAfterApprove', { date: new Date(voicesUntil).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })}
+          {voices.kind === 'kept' ? t('updateDetail.voicesAfterApprove', { date: new Date(voices.until).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })
+            : voices.kind === 'removed' ? t('updateDetail.voicesRemoved', { date: new Date(voices.at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })
+              : t('updateDetail.voicesNoRoom')}
         </p>
       )}
       <RecordList label={t('updateDetail.decisions')} items={record.decisions.map((d) => <>{d}<NotSure doubts={doubtsAbout(record.unsure, 'decisions', d)} /></>)} />
@@ -869,7 +872,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
         onChoose={(value) => void chooseRecord(r, value)}
         onSpeaker={(speaker, person) => void setSpeaker(r, speaker, person)}
         onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined}
-        voicesUntil={u.status === 'done' ? null : voicesUntilOf(u, r)} />
+        voices={u.status === 'done' ? null : voicesOf(u, r)} />
     </div>
   );
   const approve = () => {

@@ -755,6 +755,8 @@ export interface ContextUpdate {
   unread: { name: string; reason: string }[];
   /** Detail only: the files still in materials/. */
   material_files?: { name: string; size: number; modified: string; type: string; officeCheck?: OfficeCheck }[];
+  /** A digest's recordings kept (or not kept for lack of room) to remember voices, as the server reports them. */
+  voice_recordings?: { meeting: string; source: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   /** The materials/ folder, relative to the workspace, while it holds files (for Open folder); null once they are deleted. */
   materials_folder?: string | null;
   /** Detail only: the meetings it holds, in its order, with the place of each one's record in `meeting_records` (null when not certain), and whether its id is final. */
@@ -1212,6 +1214,8 @@ export interface MeetingSource {
   /** A recording its meeting's folder holds: only those can be transcribed again. */
   retranscribable?: boolean;
   missing: string | null;
+  /** Why it is missing, as a code the page words in its language: not kept for lack of room to keep it for voices. */
+  missing_code?: 'no_room';
 }
 
 /** A meeting found by what was said in it (GET /api/meetings/search). `file` is the meeting file it is in. */
@@ -1235,7 +1239,7 @@ export interface MeetingDetail {
   /** How far it got, when this dashboard runs it. */
   transcription_progress?: TranscriptionProgress | null;
   /** Its recordings kept for a while to remember voices: until when, or when one was removed. Absent from older dashboards. */
-  voice_recordings?: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | null }[];
+  voice_recordings?: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   /** Remove now can remove the ones still kept. */
   voice_recordings_removable?: boolean;
 }

@@ -140,8 +140,12 @@ for (const [catalog, locale, you] of [[en, 'en', 'you'], [catalogOf(ja), 'ja', '
 // Recordings kept for a while to remember voices: the earliest deadline while one is kept, else the last removal.
 assert.equal(voiceRecordingLine([]), null);
 assert.equal(voiceRecordingLine(undefined), null);
-assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: '2026-11-17T00:00:00.000Z', removed_at: null }]), { kind: 'kept', until: '2026-11-17T00:00:00.000Z' });
-assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: null, removed_at: '2026-11-10T00:00:00.000Z' }]), { kind: 'kept', until: '2026-11-20T00:00:00.000Z' }, 'one still kept: the line says so');
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: '2026-11-17T00:00:00.000Z', removed_at: null }]), { kind: 'kept', until: '2026-11-17T00:00:00.000Z', count: 2 });
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: null, removed_at: '2026-11-10T00:00:00.000Z' }]), { kind: 'kept', until: '2026-11-20T00:00:00.000Z', count: 1 }, 'one still kept: the line says so');
+// Not kept for lack of room: said, rather than nothing.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: null, why: 'no_room' }]), { kind: 'no_room' });
+// Stopped (revoked) before its date: the server reports it removed, and the line never promises the date.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-05T00:00:00.000Z', why: 'revoked' }]), { kind: 'removed', at: '2026-11-05T00:00:00.000Z' });
 assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-10T00:00:00.000Z' }, { until: null, removed_at: '2026-11-12T00:00:00.000Z' }]), { kind: 'removed', at: '2026-11-12T00:00:00.000Z' });
 // Asked once: recognition on, Keep recordings off, not answered. A no (0) or a yes is an answer; older settings ask too.
 assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: null }), true);

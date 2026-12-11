@@ -240,18 +240,22 @@ export function recordParticipants(record: { confirmation?: string | null; atten
   return record.attendees.filter((a) => a.name.trim()).map((a) => ({ name: a.name, ...(a.ref && a.ref_found !== false ? { ref: a.ref } : {}) }));
 }
 
-/** A recording of a meeting kept for a while to remember voices, as the meeting page gets it. */
-export interface VoiceRecordingState { until: string | null; removed_at: string | null }
+/** A recording kept (or meant to be kept) for a while to remember voices, as the server reports it. */
+export interface VoiceRecordingState { until: string | null; removed_at: string | null; why?: 'expired' | 'revoked' | 'removed' | 'no_room' | null }
+
+export type VoiceRecordingLine = { kind: 'kept'; until: string; count: number } | { kind: 'removed'; at: string } | { kind: 'no_room' };
 
 /**
- * The meeting page's line about recordings kept to remember voices: kept until the earliest deadline while one is still
- * kept, else removed on the last removal. Null when none was kept that way.
+ * What a page says about recordings kept to remember voices, from what the server reports (never from a date alone):
+ * kept until the earliest deadline while one is still kept (and how many), else removed on the last removal, else not
+ * kept for lack of room. Null when none was meant to be kept that way.
  */
-export function voiceRecordingLine(list: readonly VoiceRecordingState[] | undefined): { kind: 'kept'; until: string } | { kind: 'removed'; at: string } | null {
+export function voiceRecordingLine(list: readonly VoiceRecordingState[] | undefined): VoiceRecordingLine | null {
   const kept = (list ?? []).flatMap((v) => (v.until ? [v.until] : [])).sort();
-  if (kept.length) return { kind: 'kept', until: kept[0]! };
+  if (kept.length) return { kind: 'kept', until: kept[0]!, count: kept.length };
   const removed = (list ?? []).flatMap((v) => (v.removed_at ? [v.removed_at] : [])).sort();
-  return removed.length ? { kind: 'removed', at: removed[removed.length - 1]! } : null;
+  if (removed.length) return { kind: 'removed', at: removed[removed.length - 1]! };
+  return (list ?? []).some((v) => v.why === 'no_room') ? { kind: 'no_room' } : null;
 }
 
 /** Days a recording is kept to remember voices when the user says yes. */
