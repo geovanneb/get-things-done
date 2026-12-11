@@ -6,7 +6,7 @@ import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES } from '../utils/transcript';
-import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
+import { meetingFiles, plainFilesIn, type FolderState, type OriginalSpeakers } from './meetingFolder';
 import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
@@ -60,12 +60,19 @@ export interface HistoryMeeting {
   unlinked_records: number;
   /** The user keeps it: System cleanup's Meetings rule skips it. */
   kept: boolean;
+  /**
+   * Its update keeps all its original files (Keep the original files): System cleanup's Meetings rule skips it too, so
+   * it has no cleanup date until those files are released.
+   */
+  update_keeps_files: boolean;
   /** Its text was deleted: in the trash (`in_trash`) or for good. */
   deleted: { at: string; by: 'user' | 'system-cleanup'; in_trash: boolean } | null;
   /** The day its retention counts from (see retentionStart). */
   retention_start: string;
-  /** Its text is still here (kept after review, or the review is not done yet). */
+  /** A transcript or notes of it is on this computer now (its current version, or its update's materials). */
   has_text: boolean;
+  /** Any file of it is on this computer now, a recording alone included: Open folder has something to show. */
+  has_files: boolean;
 }
 
 /** One file of a meeting, as the Files tab and the reader show it. */
@@ -266,13 +273,17 @@ function orphan(meeting: string, corrections: ContextUpdate[]): HistoryMeeting {
     id: meeting, linkable: false, review_state: 'final', record_state: 'none', update_id: latest.id, origin: 'update',
     title: r?.title || meeting, meeting_date: r?.meeting_date ?? '', people: [], attendee_refs: [], record_date: '', recorded: false,
     update: { id: latest.id, title: latest.title, status: latest.status, created_at: latest.created_at, analyzed_at: latest.analyzed_at, applied_at: latest.applied_at, context_changed: false },
-    record: null, record_owner: null, unlinked_records: 0, kept: false, deleted: null,
+    record: null, record_owner: null, unlinked_records: 0, kept: false, update_keeps_files: false, deleted: null,
     correction: { state: 'broken', head_at: null, original: latest.correction!.root, open: corrections.filter((u) => u.status !== 'done').map((u) => u.id) },
-    retention_start: r?.meeting_date || latest.created_at.slice(0, 10), has_text: false,
+    retention_start: r?.meeting_date || latest.created_at.slice(0, 10), has_text: false, has_files: false,
   };
 }
 
-function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string> | null, chain: CorrectionChain | null = null): HistoryMeeting {
+/**
+ * `present`: the meeting's files that are on disk now, as meetingFiles finds them (its folder's current version and
+ * recordings, else its update's materials), for the list and the detail alike.
+ */
+function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string>, chain: CorrectionChain | null = null): HistoryMeeting {
   const deleted = u.deleted_meetings.find((d) => d.meeting === m.key);
   const linked = new Set(heldMeetings(u).map((h) => h.record?.id).filter(Boolean));
   const unlinked = m.origin === 'digest' ? u.meeting_records.filter((r) => !linked.has(r.id)).length : 0;
@@ -307,19 +318,28 @@ function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string> | null, 
       : chain?.open.length ? { state: 'original', head_at: null, original: chain.root, open: chain.open } : null,
     unlinked_records: unlinked,
     kept: u.kept_meetings.includes(m.key),
+    update_keeps_files: u.keep_materials,
     deleted: deleted ? { at: deleted.at, by: deleted.by, in_trash: Boolean(deleted.trash) } : null,
     retention_start: retentionStart(m, u),
-    has_text: !deleted && (present ? m.files.some((f) => present.has(f) && isMeetingText(f)) : u.status !== 'done' || u.keep_materials || u.keep_meeting_text),
+    has_text: !deleted && m.files.some((f) => present.has(f) && isMeetingText(f)),
+    has_files: !deleted && m.files.some((f) => present.has(f)),
   };
 }
 
 export class MeetingHistoryService {
-  /** Every meeting held by a context update, newest first. Updates that cannot be read are left out, as in Context. */
+  /**
+   * Every meeting held by a context update, newest first. Updates that cannot be read are left out, as in Context.
+   * Which files are there is read from disk, one listing per folder; reading never finishes an update's cleanup.
+   */
   async list(): Promise<HistoryMeeting[]> {
     const out: HistoryMeeting[] = [];
     const all = await contextUpdates.list();
+    const ws = workspace.getWorkspacePath();
     for (const u of all) {
-      for (const m of heldMeetings(u)) out.push(summary(u, m, null, chainOf(u, m, all)));
+      const held = heldMeetings(u);
+      if (!held.length) continue;
+      const materials = await plainFilesIn(path.join(ws, 'context-updates', u.id, 'materials'));
+      for (const m of held) out.push(summary(u, m, (await meetingFiles(ws, u, m, materials)).present, chainOf(u, m, all)));
     }
     // Corrections whose meeting is no longer held by any update: shown, broken, rather than lost.
     const orphans = new Map<string, ContextUpdate[]>();
@@ -662,7 +682,10 @@ export class MeetingHistoryService {
   async keep(id: string, keep: unknown): Promise<HistoryMeeting> {
     const { update, meeting } = await this.held(id);
     const next = await contextUpdates.keepMeeting(update.id, meeting.key, keep);
-    return summary(next, heldMeetings(next).find((m) => m.id === id)!, null);
+    const m = heldMeetings(next).find((x) => x.id === id)!;
+    const ws = workspace.getWorkspacePath();
+    const materials = await plainFilesIn(path.join(ws, 'context-updates', next.id, 'materials'));
+    return summary(next, m, (await meetingFiles(ws, next, m, materials)).present);
   }
 
   async remove(id: string): Promise<void> {

@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { WorkspaceService } from './workspace';
 import { TaskService } from './taskService';
-import { ContextUpdateService, hasConfirmedRecord } from './contextUpdateService';
+import { ContextUpdateService, hasConfirmedRecord, type ContextUpdate } from './contextUpdateService';
 import { parseMarkdown } from '../utils/markdown';
 import { workspaceEntry } from '../utils/files';
 import { atomicWrite } from '../utils/atomicWrite';
@@ -558,7 +558,19 @@ export class SystemCleanupService {
     }
     if (settings.rules.trash.enabled) {
       const dir = trashDir(ws);
+      const owned = meetingTrashOwners(await contextUpdateService.list().catch(() => []));
       for (const name of await fsp.readdir(dir).catch(() => [] as string[])) {
+        const owner = owned.get(name);
+        if (owner) {
+          // A deleted meeting's text: its update still offers Restore. It leaves the trash only through its meeting, so the
+          // update knows, never before the meeting's own time in the trash, and once: the Meetings rule plans it when on.
+          if (owner.plannedByMeetings && settings.rules.meetings.enabled) continue;
+          const age = ownedTrashAge(name, settings, now);
+          if (owner.update.status !== 'done' || age === null) continue;
+          counts.trash++;
+          found.push({ type: 'trash', id: name, title: `${owner.title} (in the trash)`, path: rel(ws, path.join(dir, name)), age_days: age, action: 'delete' });
+          continue;
+        }
         // Only entries this app named: anything else in the folder was put there by someone else.
         add('trash', name, name.replace(/^\d{4}-\d{2}-\d{2}T[\d-]+Z-[0-9a-f-]{36}-/, ''), path.join(dir, name), ageDays(trashedAt(name), now));
       }
@@ -575,6 +587,15 @@ export class SystemCleanupService {
    */
   private async execute(item: CleanupItem, settings: CleanupSettings, now: Date): Promise<boolean> {
     if (item.type === 'meetings') return this.executeMeeting(item, settings, now);
+    if (item.type === 'trash') {
+      // A deleted meeting's text goes through its meeting, which settles its update: never removed behind its back.
+      const owner = meetingTrashOwners(await contextUpdateService.list()).get(path.posix.basename(item.path));
+      if (owner) {
+        if (owner.update.status !== 'done' || ownedTrashAge(path.posix.basename(item.path), settings, now) === null) return false;
+        await contextUpdateService.purgeMeeting(owner.update.id, owner.key);
+        return true;
+      }
+    }
     // A task is checked and archived, trashed or deleted under its own lock: a reopen or a change request that comes in
     // meanwhile is either done first (and seen by the check) or waits until the task is gone.
     if (item.type === 'completed_tasks' || item.type === 'archived_tasks') {
@@ -817,6 +838,32 @@ export class SystemCleanupService {
     scan.stale.sort((a, b) => b.age_days - a.age_days);
     return scan;
   }
+}
+
+/**
+ * The trash entries that hold a deleted meeting's text, by entry name: the update that lists it in `deleted_meetings`,
+ * the meeting's key there and a title to show. `plannedByMeetings`: the Meetings rule finds it too (a done update that
+ * still holds that meeting), so the Trash rule leaves it to that rule while it is on.
+ */
+function meetingTrashOwners(updates: ContextUpdate[]): Map<string, { update: ContextUpdate; key: string; title: string; plannedByMeetings: boolean }> {
+  const owners = new Map<string, { update: ContextUpdate; key: string; title: string; plannedByMeetings: boolean }>();
+  for (const u of updates) {
+    for (const d of u.deleted_meetings) {
+      if (!d.trash) continue;
+      const m = heldMeetings(u).find((x) => x.key === d.meeting);
+      owners.set(d.trash, { update: u, key: d.meeting, title: m?.title || d.meeting, plannedByMeetings: u.status === 'done' && Boolean(m) });
+    }
+  }
+  return owners;
+}
+
+/**
+ * How long a deleted meeting's trash entry has been there, once the Trash rule may delete it for good: after the Trash
+ * rule's own days, and never before MEETING_TRASH_DAYS, the time the Meetings page promises it can be restored. Null before.
+ */
+function ownedTrashAge(name: string, settings: CleanupSettings, now: Date): number | null {
+  const age = ageDays(trashedAt(name), now);
+  return age !== null && age >= Math.max(MEETING_TRASH_DAYS, settings.rules.trash.older_than_days) ? age : null;
 }
 
 /**

@@ -15,7 +15,7 @@ const recording = (status: string, extra: Record<string, unknown> = {}) => [{ na
 const held = (status: HistoryMeeting['update']['status'], extra: Partial<HistoryMeeting> = {}): HistoryMeeting => ({
   id: 'MQ-2026-0007', linkable: true, review_state: 'final', record_state: 'linked', update_id: 'CU-2026-0003', origin: 'digest', title: 'Fictional review', meeting_date: '2026-10-27', people: ['Jane Doe'], recorded: true,
   update: { id: 'CU-2026-0003', title: 'Meeting digest', status, created_at: '', analyzed_at: null, applied_at: null, context_changed: false },
-  record: null, unlinked_records: 0, kept: false, deleted: null, retention_start: '2026-10-27', has_text: true, ...extra,
+  record: null, unlinked_records: 0, kept: false, update_keeps_files: false, deleted: null, retention_start: '2026-10-27', has_text: true, has_files: true, ...extra,
 });
 const digest = (extra: Partial<DigestFacts> = {}, settings: Partial<DigestFacts['settings']> = {}): DigestFacts =>
   ({ open_digest: null, analyze_open_digest: 'no', ...extra, settings: { enabled: true, auto_analyze: false, after_each_meeting: false, max_meetings: 10, ...settings } });

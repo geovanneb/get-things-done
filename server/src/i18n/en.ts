@@ -2625,6 +2625,7 @@ export const en = {
   "meetingDetail.keep": "Keep",
   "meetingDetail.keepThisMeeting": "Keep this meeting",
   "meetingDetail.systemCleanupNeverMovesIt": "System cleanup never moves it to the trash. You can still delete it yourself.",
+  "meetingDetail.itsUpdateKeepsAllIts": "Its update {update_id} keeps all its original files, so System cleanup never removes this meeting. Choose Release files in that update to let cleanup remove it again.",
   "meetingDetail.keptUntil": "Kept until",
   "meetingDetail.deleteMeeting": "Delete meeting",
   "meetingDetail.speakersOfNumberedAnewBy": "Speakers of {version}, numbered anew by its transcription. Names given here are for this version; the record keeps its own.",

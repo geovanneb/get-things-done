@@ -28,7 +28,7 @@ import { useApi } from '@/hooks/useApi';
 import { useNotify } from '@/hooks/useNotify';
 import { useAppDispatch, useDataVersion } from '@/store';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
-import { historyProcessing, historyReview, meetingRows, queueProcessing, transcribeLine, type QueueFacts, type RowStatus, type StatusTone } from '@/utils/meetingHistory';
+import { historyProcessing, historyReview, meetingCleanup, meetingRows, queueProcessing, transcribeLine, type QueueFacts, type RowStatus, type StatusTone } from '@/utils/meetingHistory';
 import { meetingNextStep, tasksFromMeeting, type DigestFacts } from '@/utils/meetingNextStep';
 import { MeetingNextStep } from '@/components/meetings/MeetingNextStep';
 import { meetingActionDraft } from '@/utils/meetingAction';
@@ -380,11 +380,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     // The same conversion as in Context > Updates: a draft task the user checks before creating it.
     dispatch({ type: 'OPEN_NEW_TASK_DRAFT', payload: meetingActionDraft({ id: recordOwner }, r, item, owner) });
   };
+  // No date while something keeps it: its update's kept files, or this meeting's own Keep.
+  const cleanupFacts = meetingCleanup(h, outlet.retention);
   const keptUntil = (() => {
-    const r = outlet.retention;
-    if (!done || !h.has_text || h.kept || !r?.keep_text || !r.enabled || !h.retention_start) return null;
-    const [y, m, d] = h.retention_start.split('-').map(Number);
-    return new Date(y!, m! - 1, d! + r.days).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    if (!cleanupFacts.until) return null;
+    const [y, m, d] = cleanupFacts.until.split('-').map(Number);
+    return new Date(y!, m! - 1, d!).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
   })();
 
   const remove = async () => {
@@ -587,7 +588,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
       {done && h.has_text && !h.deleted && (
         <section aria-label={t('meetingDetail.keep')} style={{ marginBottom: 'var(--space-5)' }}>
           <Checkbox checked={h.kept} disabled={busy} label={t('meetingDetail.keepThisMeeting')}
-            description={t('meetingDetail.systemCleanupNeverMovesIt')}
+            description={cleanupFacts.protectedBy === 'update_files' ? t('meetingDetail.itsUpdateKeepsAllIts', { update_id: h.update_id }) : t('meetingDetail.systemCleanupNeverMovesIt')}
             onChange={(keep) => void run(() => apiPut(`/api/meetings/${h.id}/keep`, { keep }).then(() => undefined), keep ? 'System cleanup will keep this meeting.' : 'System cleanup may remove this meeting again.', 'Could not change this. Try again.')} />
         </section>
       )}
@@ -608,7 +609,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
           row={meetingRows([], [h], heldFacts)[0]!} meetingId={h.id} tasks={tasksFromMeeting(h.id, record, tasks)}
           onFiles={() => setTab('files')} onChanged={changed} />}
         actions={<>
-          {h.has_text && !h.deleted && <OpenMeetingFolder id={h.id} />}
+          {h.has_files && !h.deleted && <OpenMeetingFolder id={h.id} />}
           {canDelete && <IconButton label={t('meetingDetail.deleteMeeting')} icon={icons.trash} tone="danger" outline disabled={busy} onClick={() => void remove()} />}
           <IconButton label={t('meetingDetail.closeMeeting')} icon={icons.close} onClick={onClose} />
         </>} />

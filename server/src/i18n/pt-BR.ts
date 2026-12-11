@@ -2626,6 +2626,7 @@ export default {
   "meetingDetail.keep": "Manter",
   "meetingDetail.keepThisMeeting": "Manter esta reunião",
   "meetingDetail.systemCleanupNeverMovesIt": "A Limpeza do sistema nunca a move para a lixeira. Você ainda pode excluí-la.",
+  "meetingDetail.itsUpdateKeepsAllIts": "A atualização {update_id} mantém todos os arquivos originais, então a Limpeza do sistema nunca remove esta reunião. Escolha Liberar arquivos nessa atualização para que a limpeza possa removê-la de novo.",
   "meetingDetail.keptUntil": "Mantida até",
   "meetingDetail.deleteMeeting": "Excluir reunião",
   "meetingDetail.speakersOfNumberedAnewBy": "Falantes de {version}, renumerados pela transcrição. Os nomes dados aqui valem para esta versão; o registro mantém os seus.",
