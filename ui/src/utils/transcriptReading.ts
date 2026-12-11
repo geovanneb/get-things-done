@@ -1,4 +1,4 @@
-import type { QueuedMeeting, SpeakerName, SpeakerSuggestion } from '@/types';
+import type { QueuedMeeting, RecordingState, SpeakerName, SpeakerSuggestion } from '@/types';
 
 /** `speaker`: `Speaker 2`, a label for one recording, when the part is clearly one voice. */
 export interface TranscriptPart { time: string; speaker?: string; text: string }
@@ -53,6 +53,31 @@ export function queuedSources(meeting: QueuedMeeting): QueuedSource[] {
 export function queuedSourceFor<S extends QueuedSource>(sources: S[], file: string | null | undefined): S | undefined {
   if (!file) return undefined;
   return sources.find((s) => s.key === file) ?? sources.find((s) => s.recording === file);
+}
+
+/**
+ * What a Read it button of recording `file` opens: its final (or partial) transcript, or its live draft, by the
+ * transcript's own file; the recording's name when that text is not there (the reader then opens its first text).
+ */
+export function readKey(file: string, r: Pick<RecordingState, 'transcript' | 'draft'> | undefined, kind: 'final' | 'draft'): string {
+  return (kind === 'draft' ? r?.draft?.transcript : r?.transcript) ?? file;
+}
+
+/** The source the reader is on: its file, and its recording, so it stays on that recording when the file goes. */
+export interface PickedSource { key: string; recording: string | null }
+
+/** What the reader picks for `file` (a search hit's ?file=, or what a Read it button passes). */
+export function pickSource(sources: QueuedSource[], file: string | null | undefined): PickedSource | null {
+  const s = queuedSourceFor(sources, file);
+  return s ? { key: s.key, recording: s.recording } : null;
+}
+
+/**
+ * The source to show for what was picked: that very file; when it is gone (the live draft dropped once the accurate
+ * transcript was made or chosen), the same recording's text; else the first.
+ */
+export function shownSource<S extends QueuedSource>(sources: S[], picked: PickedSource | null): S | undefined {
+  return (picked && (sources.find((s) => s.key === picked.key) ?? (picked.recording ? sources.find((s) => s.recording === picked.recording) : undefined))) ?? sources[0];
 }
 
 /** What can be read of a meeting: of `file`, or of its first recording with something to read. */
