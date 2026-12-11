@@ -1,17 +1,24 @@
 import { languageName } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
+import { useEffect, useRef } from 'react';
 import type React from 'react';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { Link, useLocation } from 'react-router-dom';
 import { useRecorder } from './RecordingProvider';
 import Button from '@/components/common/Button';
+import { savingChoice } from '@/utils/recordingUpload';
 
 function clock(seconds: number): string {
   const s = Math.floor(seconds);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+
+/** A duration as a clock, except a part of a second, which would show as 0:00:00 and look like nothing. */
+function duration(seconds: number, lessThanASecond: string): string {
+  return seconds > 0 && seconds < 1 ? lessThanASecond : clock(seconds);
 }
 
 function Meter({ label, level }: { label: string; level: number }) {
@@ -58,14 +65,16 @@ function SavingProgress() {
   const r = useRecorder();
   const line: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', margin: 0 };
   const warn: React.CSSProperties = { ...line, color: 'var(--color-warning)' };
+  const less = t('recordingBanner.lessThanASecond');
   return (
     <>
-      <p role="status" style={line}>{t('recordingBanner.savedAndUnsent', { saved: clock(r.saved), unsent: clock(r.unsent) })}</p>
+      <p role="status" style={line}>{t('recordingBanner.savedAndUnsent', { saved: duration(r.saved, less), unsent: duration(r.unsent, less) })}</p>
       {r.offline && (r.gaveUp
-        ? <p role="status" style={warn}>{t('recordingBanner.finishingWithSaved', { saved: clock(r.saved) })}</p>
+        ? <p role="status" style={warn}>{t('recordingBanner.finishingWithSaved', { saved: duration(r.saved, less) })}</p>
         : r.unsent > 0
           ? <p role="status" style={warn}>{t('recordingBanner.serverUnreachableTrying')}</p>
           : <p role="status" style={warn}>{t('recordingBanner.allSavedWaitingToFinish')}</p>)}
+      {savingChoice(r) === 'keep-trying' && <p role="status" style={warn}>{t('recordingBanner.nothingConfirmedYet')}</p>}
     </>
   );
 }
@@ -76,6 +85,23 @@ export function RecordingBanner() {
   const confirm = useConfirm();
   const r = useRecorder();
   const onMeetings = useLocation().pathname === '/meetings';
+  // A Discard confirmation belongs to the recording it was opened for: it closes when that one finishes.
+  const discardDialog = useRef<{ meetingId: string | null; controller: AbortController } | null>(null);
+  const live = r.status === 'recording' || r.status === 'saving';
+  useEffect(() => {
+    const open = discardDialog.current;
+    if (open && (!live || open.meetingId !== r.meetingId)) { open.controller.abort(); discardDialog.current = null; }
+  }, [live, r.meetingId]);
+  const askDiscard = async () => {
+    const meetingId = r.meetingId;
+    if (!meetingId) return;
+    const controller = new AbortController();
+    discardDialog.current = { meetingId, controller };
+    const ok = await confirm({ title: t('recordingBanner.discardTitle', { title: r.title }), message: t('recordingBanner.discardMessage'), confirmLabel: t('recordingBanner.discardRecording'), tone: 'danger', signal: controller.signal });
+    if (discardDialog.current?.controller === controller) discardDialog.current = null;
+    if (ok && !controller.signal.aborted) void r.discard(meetingId);
+  };
+  const choice = r.status === 'saving' ? savingChoice(r) : null;
   if (r.status === 'idle' && !r.notice) return null;
   const line: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', margin: 0 };
   return (
@@ -128,14 +154,14 @@ export function RecordingBanner() {
           {r.warning && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.warning}</p>}
           <div style={{ display: 'flex', gap: 8 }}>
             {r.status === 'recording' && <Button size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
-            {r.status === 'saving' && r.offline && !r.gaveUp && r.unsent > 0 && (
+            {choice === 'stop-trying' && (
               <Button size="sm" variant="primary"
-                onClick={async () => { if (await confirm({ title: t('recordingBanner.finishWithSavedTitle'), message: t('recordingBanner.finishWithSavedMessage', { saved: clock(r.saved), unsent: clock(r.unsent) }), confirmLabel: t('recordingBanner.finishWithSavedConfirm'), tone: 'danger' })) r.finishWithSaved(); }}>
+                onClick={async () => { if (await confirm({ title: t('recordingBanner.finishWithSavedTitle'), message: t('recordingBanner.finishWithSavedMessage', { saved: duration(r.saved, t('recordingBanner.lessThanASecond')), unsent: duration(r.unsent, t('recordingBanner.lessThanASecond')) }), confirmLabel: t('recordingBanner.finishWithSavedConfirm'), tone: 'danger' })) r.finishWithSaved(); }}>
                 {t('recordingBanner.stopTrying')}
               </Button>
             )}
-            <Button size="sm" variant="ghost"
-              onClick={async () => { if (await confirm({ title: t('recordingBanner.discardTitle', { title: r.title }), message: t('recordingBanner.discardMessage'), confirmLabel: t('recordingBanner.discardRecording'), tone: 'danger' })) void r.discard(); }}>{t('recordingBanner.discard')}</Button>
+            {choice === 'keep-trying' && <Button size="sm" variant="primary" onClick={r.retryNow}>{t('recordingBanner.keepTrying')}</Button>}
+            <Button size="sm" variant="ghost" onClick={() => void askDiscard()}>{choice === 'keep-trying' ? t('recordingBanner.discardRecording') : t('recordingBanner.discard')}</Button>
           </div>
         </>
       )}
