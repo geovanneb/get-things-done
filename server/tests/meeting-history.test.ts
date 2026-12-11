@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -9,7 +10,8 @@ import { MeetingHistoryService } from '../src/services/meetingHistoryService';
 import { MeetingDigestService } from '../src/services/meetingDigestService';
 import { SystemCleanupService, parseSettings, defaultSettings, MEETING_TRASH_DAYS } from '../src/services/systemCleanupService';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
-import { trashDir } from '../src/services/trash';
+import { moveToTrash, trashDir } from '../src/services/trash';
+import { readFolder } from '../src/services/meetingFolder';
 
 /** A throwaway fictional workspace; services read its path from ESB_WORKSPACE_PATH. */
 async function workspace(t: { after: (fn: () => Promise<void> | void) => void }): Promise<string> {
@@ -582,4 +584,105 @@ test('the Meetings list says which files are there from the disk, as the meeting
   const before = [await fsp.readFile(path.join(dir, 'update.md'), 'utf8'), (await fsp.readdir(path.join(dir, 'materials'))).sort()];
   assert.deepEqual(facts(await row('MQ-2026-0007')), [true, true], 'its text is still there');
   assert.deepEqual([await fsp.readFile(path.join(dir, 'update.md'), 'utf8'), (await fsp.readdir(path.join(dir, 'materials'))).sort()], before, 'nothing removed or written');
+});
+
+test('one meeting folder moving away while the list reads it never fails the whole list', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', [record('M-01', { meeting: 'MQ-2026-0001' }), record('M-02', { meeting: 'MQ-2026-0002' })]);
+  await updates.close('CU-2026-0001');
+  // The folder is there for the safety check, then gone when it is looked at again (moved to the trash meanwhile).
+  const moving = path.join(ws, 'meetings', 'MQ-2026-0001');
+  const lstat = fs.promises.lstat;
+  let calls = 0;
+  fs.promises.lstat = (async (p: fs.PathLike, ...rest: unknown[]) => {
+    if (path.resolve(String(p)) === moving && ++calls % 2 === 0) throw Object.assign(new Error('ENOENT: gone'), { code: 'ENOENT' });
+    return (lstat as (...a: unknown[]) => Promise<fs.Stats>)(p, ...rest);
+  }) as typeof fs.promises.lstat;
+  t.after(() => { fs.promises.lstat = lstat; });
+  assert.deepEqual(await readFolder(ws, 'MQ-2026-0001'), { state: 'none' }, 'a folder that went is no folder');
+  const list = await history.list();
+  assert.deepEqual(list.map((m) => [m.id, m.has_text]), [['MQ-2026-0001', false], ['MQ-2026-0002', true]]);
+});
+
+test('callers that need only who, what and when list meetings without reading their files', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', [record('M-01', { meeting: 'MQ-2026-0001' })]);
+  await updates.close('CU-2026-0001');
+  const readdir = fs.promises.readdir;
+  let reads = 0;
+  fs.promises.readdir = ((p: fs.PathLike, ...rest: unknown[]) => {
+    if (String(p).startsWith(path.join(ws, 'meetings')) || String(p).endsWith('materials')) reads++;
+    return (readdir as (...a: unknown[]) => Promise<unknown>)(p, ...rest);
+  }) as typeof fs.promises.readdir;
+  t.after(() => { fs.promises.readdir = readdir; });
+  const rows = await history.list({ files: false });
+  assert.deepEqual([rows.map((m) => m.id), reads, 'has_text' in rows[0]!], [['MQ-2026-0001', 'MQ-2026-0002'], 0, false]);
+  await history.list();
+  assert.ok(reads > 0, 'the Meetings page still reads them');
+});
+
+test('while an update cannot be read, the Trash rule leaves every entry that may be a meeting\'s', async (t) => {
+  const ws = await workspace(t);
+  await recordedDigest(ws, 'CU-2026-0001', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true });
+  await history.remove('MQ-2026-0001');
+  const [entry] = await fsp.readdir(trashDir(ws));
+  const plain = path.basename(await moveToTrash(ws, await fsp.writeFile(path.join(ws, 'old.txt'), 'x').then(() => path.join(ws, 'old.txt'))));
+  const file = path.join(ws, 'context-updates', 'CU-2026-0001', 'update.md');
+  const good = await fsp.readFile(file, 'utf8');
+  await fsp.writeFile(file, '---\nstatus: [unclosed\n---\n');
+  await cleanup.update({ memory_review: { enabled: false }, rules: { meetings: { enabled: false }, trash: { enabled: true, older_than_days: 1 } } });
+  const later = new Date(Date.now() + 40 * 86_400_000);
+  assert.equal((await cleanup.runNow(later)).status, 'ok');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), [entry], 'the meeting\'s entry stays; plain trash still goes');
+  assert.ok(!(await fsp.readdir(trashDir(ws))).includes(plain));
+  await fsp.writeFile(file, good);
+  await history.restore('MQ-2026-0001');
+  assert.equal(await history.text('MQ-2026-0001', 'MQ-2026-0001-call.webm'), 'copy of the call');
+});
+
+test('a planned purge of a meeting restored and deleted again meanwhile does nothing', async (t) => {
+  const ws = await workspace(t);
+  await recordedDigest(ws, 'CU-2026-0001', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true });
+  await history.remove('MQ-2026-0001');
+  await cleanup.update({ memory_review: { enabled: false }, rules: { meetings: { enabled: false }, trash: { enabled: true, older_than_days: 1 } } });
+  const settings = await cleanup.readSettings();
+  const later = new Date(Date.now() + 40 * 86_400_000);
+  const [item] = (await cleanup.plan(settings, later)).items;
+  assert.equal(item?.type, 'trash');
+  const execute = (cleanup as unknown as { execute: (i: unknown, s: unknown, n: Date) => Promise<boolean> }).execute.bind(cleanup);
+  // The updates as the run reads them, just before the user restores the meeting and deletes it again.
+  const stale = await updates.listStrict();
+  await history.restore('MQ-2026-0001');
+  await history.remove('MQ-2026-0001');
+  const [fresh] = await fsp.readdir(trashDir(ws));
+  const listStrict = ContextUpdateService.prototype.listStrict;
+  ContextUpdateService.prototype.listStrict = async () => stale;
+  t.after(() => { ContextUpdateService.prototype.listStrict = listStrict; });
+  assert.equal(await execute(item, settings, later), false, 'skipped, not an error');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), [fresh], 'the new entry, days too young, stays');
+  assert.equal((await history.detail('MQ-2026-0001')).meeting.deleted?.in_trash, true);
+  ContextUpdateService.prototype.listStrict = listStrict;
+  // Restored meanwhile: nothing to do, and not an error either.
+  await history.restore('MQ-2026-0001');
+  assert.equal(await updates.purgeMeetingEntry('CU-2026-0001', 'MQ-2026-0001', item!.id), 'skipped');
+});
+
+test('the Trash rule finishes an interrupted move to the trash by restoring it, and does not count it as deleted', async (t) => {
+  const ws = await workspace(t);
+  await recordedDigest(ws, 'CU-2026-0001', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true });
+  await history.remove('MQ-2026-0001');
+  const [entry] = await fsp.readdir(trashDir(ws));
+  // The move stopped halfway: one file never left the update.
+  const materials = path.join(ws, 'context-updates', 'CU-2026-0001', 'materials');
+  await fsp.rename(path.join(trashDir(ws), entry!, 'MQ-2026-0001-call.transcript.md'), path.join(materials, 'MQ-2026-0001-call.transcript.md'));
+  await cleanup.update({ memory_review: { enabled: false }, rules: { meetings: { enabled: false }, trash: { enabled: true, older_than_days: 1 } } });
+  const ran = await cleanup.runNow(new Date(Date.now() + 40 * 86_400_000));
+  assert.equal(ran.status, 'ok', ran.message);
+  assert.deepEqual(ran.cleaned, [], 'nothing was deleted');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), []);
+  const back = (await history.detail('MQ-2026-0001')).meeting;
+  assert.deepEqual([back.deleted, back.has_text, back.has_files], [null, true, true], 'back, and Restore is not offered');
+  assert.ok((await fsp.readdir(materials)).includes('MQ-2026-0001-call.webm'));
 });
