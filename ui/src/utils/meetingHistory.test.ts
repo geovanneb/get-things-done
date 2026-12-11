@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { canOpenFolder, filterFromQuery, groupRows, historyReview, inFilter, matchingRows, meetingCounts, meetingFolderTarget, meetingRows, queueProcessing, transcribeChoices, transcribeLine, whenLabel, type QueueFacts } from './meetingHistory';
+import { canOpenFolder, filterFromQuery, meetingCleanup, groupRows, historyReview, inFilter, matchingRows, meetingCounts, meetingFolderTarget, meetingRows, queueProcessing, transcribeChoices, transcribeLine, whenLabel, type QueueFacts } from './meetingHistory';
 import { setCurrentLanguage } from '@/i18n/current';
 import { recheckIn, recordingElsewhere } from './meetingQueue';
 import { translator } from '../../../server/src/i18n/messages';
@@ -12,7 +12,7 @@ const recording = (status: string, extra: Record<string, unknown> = {}) => [{ na
 const held = (id: string, date: string, extra: Partial<HistoryMeeting> = {}, update: Partial<HistoryMeeting['update']> = {}): HistoryMeeting => ({
   id, linkable: true, review_state: 'final', record_state: 'none', update_id: 'CU-2026-0003', origin: 'digest', title: `Fictional ${id}`, meeting_date: date, people: ['Jane Doe'], recorded: true,
   update: { id: 'CU-2026-0003', title: 'Meeting digest', status: 'done', created_at: '', analyzed_at: null, applied_at: null, context_changed: false, ...update },
-  record: null, unlinked_records: 0, kept: false, deleted: null, retention_start: date, has_text: true, ...extra,
+  record: null, unlinked_records: 0, kept: false, update_keeps_files: false, deleted: null, retention_start: date, has_text: true, has_files: true, ...extra,
 });
 const facts: QueueFacts = { installed: ['base'], runnable: {}, progress: null, nextDigest: 'Mon 18:00', recordingNow: (m) => m.id === 'live' };
 
@@ -35,8 +35,8 @@ assert.equal(historyReview(held('a', '2026-10-27', {}, { context_changed: true }
 // One list: the queue's copy wins while a meeting is being handed over; deleted text is listed apart.
 const rows = meetingRows(
   [queued('MQ-2026-0009', '2026-10-31', { files: recording('partial') }), queued('MQ-2026-0008', '2026-10-30')],
-  [held('MQ-2026-0008', '2026-10-30'), held('MQ-2026-0007', '2026-10-27'), held('CU-2026-0001-M-01', '2026-10-14', { origin: 'update', has_text: false }),
-    held('MQ-2026-0005', '2026-10-20', { deleted: { at: '', by: 'user', in_trash: true }, has_text: false })],
+  [held('MQ-2026-0008', '2026-10-30'), held('MQ-2026-0007', '2026-10-27'), held('CU-2026-0001-M-01', '2026-10-14', { origin: 'update', has_text: false, has_files: false }),
+    held('MQ-2026-0005', '2026-10-20', { deleted: { at: '', by: 'user', in_trash: true }, has_text: false, has_files: false })],
   facts,
 );
 assert.deepEqual(rows.map((r) => r.id), ['MQ-2026-0009', 'MQ-2026-0008', 'MQ-2026-0007', 'MQ-2026-0005', 'CU-2026-0001-M-01']);
@@ -67,6 +67,9 @@ assert.deepEqual(groupRows(rows, now).map((g) => [g.label, g.rows.length]), [['T
 assert.equal(whenLabel(rows[2]!, now), 'Oct 27');
 // Open folder: which rows offer it, and where it goes.
 assert.deepEqual(rows.map((r) => canOpenFolder(r)), rows.map((r) => !r.inTrash && !r.textGone && r.href.startsWith('/meetings/')));
+const audioOnly = meetingRows([], [held('MQ-2026-0004', '2026-10-20', { has_text: false, has_files: true })], facts)[0]!;
+assert.deepEqual([audioOnly.textGone, canOpenFolder(audioOnly)], [true, true], 'a meeting with only its recording left can still be opened');
+assert.equal(canOpenFolder(meetingRows([], [held('MQ-2026-0004', '2026-10-20', { has_text: true, has_files: false })], facts)[0]!), false, 'nothing on this computer, nothing to open');
 assert.equal(canOpenFolder(pending[0]!), false, 'not while its id may still change');
 assert.equal(canOpenFolder(rows[4]!), false, 'not when its text is gone');
 const folder = (o: Partial<MeetingFolder>): MeetingFolder => ({ stage: 'reviewed', path: 'meetings/MQ-2026-0007', shared: false, first_file: null, has_audio: true, has_text: true, recorded: true, ...o });
@@ -165,4 +168,12 @@ assert.deepEqual(transcribeChoices(line[3]!, line, progress), { next: false, now
 assert.deepEqual(transcribeChoices(line[4]!, line, null).next, false, 'nor a transcribed one');
 assert.deepEqual(transcribeChoices(line[0]!, [line[0]!], { ...progress, meeting: 'reviewed-meeting', done: 5, total: 10, generation: 'gen-again' }).now, { title: null, percent: 50, generation: 'gen-again' }, 'a Transcribe again running here gives way too, named by its generation');
 assert.equal(transcribeChoices(line[0]!, [line[0]!], { ...progress, meeting: 'reviewed-meeting' }).now, null, 'never offered for a job the page cannot name');
+// The cleanup date of a reviewed meeting: none while its update keeps its files, whatever the meeting's own Keep says.
+const retention = { keep_text: true, enabled: true, days: 180 };
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27'), retention), { until: '2027-04-25', protectedBy: null });
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { kept: true }), retention), { until: null, protectedBy: 'meeting' });
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true }), retention), { until: null, protectedBy: 'update_files' }, 'kept files: no date');
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true, kept: true }), retention), { until: null, protectedBy: 'update_files' });
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27'), { ...retention, enabled: false }), { until: null, protectedBy: null }, 'no date while the rule is off');
+assert.deepEqual(meetingCleanup(held('a', '2026-10-27', { update_keeps_files: true }, { status: 'in_review' }), retention), { until: null, protectedBy: null }, 'nothing before its review is done');
 console.log('meeting history: ok');

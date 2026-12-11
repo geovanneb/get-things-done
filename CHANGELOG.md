@@ -29,6 +29,16 @@ minor versions may include breaking changes.
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
+- **A meeting in the trash stays restorable until System cleanup deletes it for good.** With the Trash rule on, System
+  cleanup no longer deletes a deleted meeting's files behind its back while Meetings still offers **Restore**: a
+  meeting's files leave the trash only through the meeting, never before its 30 days in the trash, and the cleanup
+  preview lists such a meeting once, not twice.
+- **Meetings protected by their update's kept files no longer show a cleanup date.** A meeting whose update keeps its
+  original files shows no **Kept until** date, and its **Keep this meeting** option says that the update's kept files
+  protect it until they are released.
+- **The Meetings list says what is really still on this computer.** Whether a meeting's transcript is still kept is
+  read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
+  recording left, never for one with nothing left.
 
 ## [1.1.0] - 2026-12-11
 

@@ -484,3 +484,102 @@ test('opening a finished update at one meeting does exactly what opening the upd
     ['materials/MQ-2026-0001-a.transcript.md', 'materials/MQ-2026-0001-a.vtt', 'materials/MQ-2026-0002-b.transcript.md', 'materials/MQ-2026-0002-b.vtt']);
   assert.deepEqual((await tree('CU-2026-0003')).files.filter((f) => f.startsWith('materials')), []);
 });
+
+test('the Trash rule never deletes a meeting Meetings still offers to restore, and a meeting in the trash is planned once', async (t) => {
+  const ws = await workspace(t);
+  // A meeting whose update keeps its original files, deleted by the user.
+  await recordedDigest(ws, 'CU-2026-0001', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true });
+  await history.remove('MQ-2026-0001');
+  const t0 = new Date();
+  const [entry] = await fsp.readdir(trashDir(ws));
+  const day = (n: number) => new Date(t0.getTime() + n * 86_400_000);
+  const ofEntry = (plan: { items: { path: string; id: string }[] }) => plan.items.filter((i) => i.path.endsWith(`/${entry}`) || i.id === 'MQ-2026-0001');
+
+  // The Meetings rule off, the Trash rule at one day. Four days later the meeting can still be restored.
+  await cleanup.update({ memory_review: { enabled: false }, rules: { meetings: { enabled: false }, trash: { enabled: true, older_than_days: 1 } } });
+  assert.deepEqual(ofEntry(await cleanup.plan(await cleanup.readSettings(), day(4))), [], 'not before the meeting\'s own time in the trash');
+  assert.equal((await cleanup.runNow(day(4))).status, 'ok');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), [entry], 'its files are still in the trash');
+  assert.equal((await history.detail('MQ-2026-0001')).meeting.deleted?.in_trash, true);
+
+  // Past the meeting's time in the trash: one candidate, and deleting it settles the meeting, so Restore is not offered.
+  const late = ofEntry(await cleanup.plan(await cleanup.readSettings(), day(MEETING_TRASH_DAYS + 1)));
+  assert.equal(late.length, 1);
+  assert.equal((await cleanup.runNow(day(MEETING_TRASH_DAYS + 1))).status, 'ok');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), []);
+  const purged = (await history.detail('MQ-2026-0001')).meeting;
+  assert.deepEqual([purged.deleted?.in_trash, purged.has_text], [false, false], 'the meeting says it is deleted for good');
+  await assert.rejects(history.restore('MQ-2026-0001'), (err: { statusCode?: number }) => err.statusCode === 404);
+
+  // Both rules on and both old enough: the same trash entry is one candidate, not two; restore works until it goes.
+  await recordedDigest(ws, 'CU-2026-0002', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true,
+    digest_meetings: [{ id: 'MQ-2026-0003', title: 'Pilot review', meeting_date: '2026-10-27', files: [{ source: 'notes.md', file: 'MQ-2026-0003-notes.md', sha256: 'n1' }] }],
+    transcripts: [], meeting_records: [record('M-01', { meeting: 'MQ-2026-0003' })] });
+  await fsp.writeFile(path.join(ws, 'context-updates', 'CU-2026-0002', 'materials', 'MQ-2026-0003-notes.md'), 'Fictional notes');
+  await history.remove('MQ-2026-0003');
+  const [second] = await fsp.readdir(trashDir(ws));
+  await cleanup.update({ rules: { meetings: { enabled: true }, trash: { enabled: true, older_than_days: 1 } } });
+  const both = (await cleanup.plan(await cleanup.readSettings(), day(MEETING_TRASH_DAYS + 5))).items.filter((i) => i.path.endsWith(`/${second}`) || i.id === 'MQ-2026-0003');
+  assert.deepEqual(both.map((i) => [i.type, i.action]), [['meetings', 'delete']]);
+  assert.equal((await cleanup.runNow(day(4))).status, 'ok');
+  assert.deepEqual(await fsp.readdir(trashDir(ws)), [second], 'not deleted early by the Trash rule');
+  await history.restore('MQ-2026-0003');
+  assert.equal(await history.text('MQ-2026-0003', 'MQ-2026-0003-notes.md'), 'Fictional notes');
+});
+
+test('a meeting kept by its update\'s Keep the original files says so, and gets a cleanup date only once they are released', async (t) => {
+  const ws = await workspace(t);
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', [record('M-01', { meeting: 'MQ-2026-0001' })], { keep_materials: true });
+  await updates.close('CU-2026-0001');
+  const kept = (await history.detail('MQ-2026-0001')).meeting;
+  assert.deepEqual([kept.update_keeps_files, kept.kept, kept.has_text], [true, false, true]);
+  assert.equal((await history.list()).find((m) => m.id === 'MQ-2026-0001')!.update_keeps_files, true, 'the list says the same');
+  // System cleanup leaves it alone, as the meeting now says.
+  const plan = await cleanup.plan(await cleanup.readSettings(), new Date('2028-01-01T12:00:00'));
+  assert.ok(!plan.items.some((i) => i.id === 'MQ-2026-0001'));
+
+  await updates.keepMaterials('CU-2026-0001', false);
+  const released = (await history.detail('MQ-2026-0001')).meeting;
+  assert.deepEqual([released.update_keeps_files, released.has_text], [false, true]);
+});
+
+test('the Meetings list says which files are there from the disk, as the meeting does, without cleaning anything up', async (t) => {
+  const ws = await workspace(t);
+  const row = async (id: string) => (await history.list()).find((m) => m.id === id)!;
+  const facts = (m: { has_text: boolean; has_files: boolean }) => [m.has_text, m.has_files];
+  const same = async (id: string, expected: boolean[], why: string) => {
+    assert.deepEqual(facts(await row(id)), expected, `list: ${why}`);
+    assert.deepEqual(facts((await history.detail(id)).meeting), expected, `detail: ${why}`);
+  };
+
+  // Its own folder, its reviewed text removed by hand afterwards.
+  await cleanup.update({ meetings: { keep_text: true } });
+  await digest(ws, 'CU-2026-0001', [record('M-01', { meeting: 'MQ-2026-0001' }), record('M-02', { meeting: 'MQ-2026-0002' })]);
+  await updates.close('CU-2026-0001');
+  for (const f of await fsp.readdir(path.join(ws, 'meetings', 'MQ-2026-0001', 'v1'))) await fsp.rm(path.join(ws, 'meetings', 'MQ-2026-0001', 'v1', f));
+  await same('MQ-2026-0001', [false, false], 'missing v1 text');
+  await assert.rejects(history.folder('MQ-2026-0001'), (err: { statusCode?: number }) => err.statusCode === 404);
+  await same('MQ-2026-0002', [true, true], 'the other meeting keeps its text');
+  // In the trash: nothing to read or open here.
+  await history.remove('MQ-2026-0002');
+  await same('MQ-2026-0002', [false, false], 'trashed text');
+
+  // Kept in its update's materials only, and then only its recording.
+  await recordedDigest(ws, 'CU-2026-0002', { status: 'done', applied_at: '2026-10-28T10:00:00.000Z', keep_materials: true,
+    digest_meetings: [{ id: 'MQ-2026-0005', title: 'Weekly sync', meeting_date: '2026-10-27',
+      files: [{ source: 'call.webm', file: 'MQ-2026-0001-call.webm', sha256: 'a1' }, { source: 'call.transcript.md', file: 'MQ-2026-0001-call.transcript.md', sha256: 't1' }] }],
+    meeting_records: [record('M-01', { meeting: 'MQ-2026-0005' })] });
+  await same('MQ-2026-0005', [true, true], 'materials-only text');
+  await fsp.rm(path.join(ws, 'context-updates', 'CU-2026-0002', 'materials', 'MQ-2026-0001-call.transcript.md'));
+  await same('MQ-2026-0005', [false, true], 'its recording alone');
+  assert.equal((await history.folder('MQ-2026-0005')).has_audio, true, 'its folder opens on the recording');
+
+  // A done update the apply command finished and nobody opened yet: listing meetings never finishes its cleanup.
+  await digest(ws, 'CU-2026-0003', [record('M-01', { meeting: 'MQ-2026-0007' })], { status: 'done', applied_at: '2026-10-28T10:00:00.000Z',
+    digest_meetings: [{ id: 'MQ-2026-0007', title: 'Weekly sync', meeting_date: '2026-10-27', files: [{ source: 'a.vtt', file: 'MQ-2026-0001-a.vtt', sha256: sha(vtt('Jane Doe', 'Budget next week.')) }] }] });
+  const dir = path.join(ws, 'context-updates', 'CU-2026-0003');
+  const before = [await fsp.readFile(path.join(dir, 'update.md'), 'utf8'), (await fsp.readdir(path.join(dir, 'materials'))).sort()];
+  assert.deepEqual(facts(await row('MQ-2026-0007')), [true, true], 'its text is still there');
+  assert.deepEqual([await fsp.readFile(path.join(dir, 'update.md'), 'utf8'), (await fsp.readdir(path.join(dir, 'materials'))).sort()], before, 'nothing removed or written');
+});

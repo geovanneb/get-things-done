@@ -1189,9 +1189,14 @@ export interface HistoryMeeting {
   /** The versions of the record, once a correction exists; null while there is only the original. */
   correction?: { state: 'original' | 'corrected' | 'conflict' | 'broken'; head_at: string | null; original: { update_id: string; record_id: string }; open: string[]; head_changed?: boolean } | null;
   kept: boolean;
+  /** Its update keeps all its original files (Keep the original files): System cleanup leaves the meeting alone. */
+  update_keeps_files: boolean;
   deleted: { at: string; by: 'user' | 'system-cleanup'; in_trash: boolean } | null;
   retention_start: string;
+  /** A transcript or notes of it is on this computer now. */
   has_text: boolean;
+  /** Any file of it is on this computer now, a recording alone included: Open folder has something to show. */
+  has_files: boolean;
 }
 
 export interface MeetingSource {
