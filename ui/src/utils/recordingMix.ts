@@ -6,18 +6,33 @@ export interface Meters {
   /** The loudest sound of each source since it was last read, 0 to 1. */
   microphone: () => number;
   system: (() => number) | null;
+  /**
+   * How loud the last moment was (RMS, 0 to 1), the louder of the two sources: sustained sound such as speech, where a
+   * key press is a sharp peak but little energy. The other side of a call counts too.
+   */
+  loudness: () => number;
 }
 
-function meter(context: AudioContext, source: AudioNode): () => number {
+interface Meter { peak: () => number; rms: () => number }
+
+function meter(context: AudioContext, source: AudioNode): Meter {
   const analyser = context.createAnalyser();
   analyser.fftSize = 2048;
   source.connect(analyser);
   const samples = new Float32Array(analyser.fftSize);
-  return () => {
-    analyser.getFloatTimeDomainData(samples);
-    let peak = 0;
-    for (const v of samples) peak = Math.max(peak, Math.abs(v));
-    return peak;
+  return {
+    peak: () => {
+      analyser.getFloatTimeDomainData(samples);
+      let peak = 0;
+      for (const v of samples) peak = Math.max(peak, Math.abs(v));
+      return peak;
+    },
+    rms: () => {
+      analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      for (const v of samples) sum += v * v;
+      return Math.sqrt(sum / samples.length);
+    },
   };
 }
 
@@ -25,7 +40,8 @@ export function mixSources(context: AudioContext, into: AudioNode, microphone: M
   const mic = context.createMediaStreamSource(microphone);
   if (!system) {
     mic.connect(into);
-    return { microphone: meter(context, mic), system: null };
+    const m = meter(context, mic);
+    return { microphone: m.peak, system: null, loudness: m.rms };
   }
   const mix = context.createDynamicsCompressor();
   mix.threshold.value = -12;
@@ -34,5 +50,7 @@ export function mixSources(context: AudioContext, into: AudioNode, microphone: M
   const other = context.createMediaStreamSource(system);
   mic.connect(mix);
   other.connect(mix);
-  return { microphone: meter(context, mic), system: meter(context, other) };
+  const m = meter(context, mic);
+  const o = meter(context, other);
+  return { microphone: m.peak, system: o.peak, loudness: () => Math.max(m.rms(), o.rms()) };
 }

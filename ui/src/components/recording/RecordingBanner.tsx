@@ -5,7 +5,7 @@ import type React from 'react';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { Link, useLocation } from 'react-router-dom';
-import { useRecorder } from './RecordingProvider';
+import { QUIET_STOP_ID, useRecorder } from './RecordingProvider';
 import Button from '@/components/common/Button';
 
 function clock(seconds: number): string {
@@ -46,6 +46,25 @@ function LanguageSuggestion() {
         <Button size="sm" variant="ghost" onClick={() => void r.answerSuggestion('keep', s.id)}>{rich(t, 'recordingBanner.keep', { current: current })}</Button>
       </div>
     </div>
+  );
+}
+
+/**
+ * Nobody has spoken for a while: has the meeting ended? Stop and save, or keep recording (asked again only after
+ * speech resumes and it goes quiet again). Announced politely, once per reminder: the words change only then; the focus
+ * stays where the user is working.
+ */
+function QuietQuestion() {
+  const { t } = useLanguage();
+  const r = useRecorder();
+  const q = r.quiet!;
+  return (
+    <Notice tone="warning" title={t('recordingQuiet.question', { minutes: q.minutes })}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+        <Button id={QUIET_STOP_ID} size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => r.keepRecording(q.id)}>{t('recordingQuiet.keep')}</Button>
+      </div>
+    </Notice>
   );
 }
 
@@ -98,6 +117,7 @@ export function RecordingBanner() {
               </select>
             </label>
           )}
+          {r.status === 'recording' && r.quiet && <QuietQuestion />}
           {r.status === 'recording' && r.suggestion && <LanguageSuggestion />}
           {r.languageError && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.languageError}</p>}
           {!onMeetings && <Link to="/meetings" className="gtd-link" style={{ fontSize: 'var(--text-xs)' }}>{t('recordingBanner.openMeetingsForTheTranscript')}</Link>}
