@@ -1,4 +1,8 @@
-import { TranscriptionModelService, voiceDays } from './transcriptionModels';
+import * as path from 'path';
+import { promises as fsp } from 'fs';
+import { modelsDir, parseTranscriptionSettings, voiceDays } from './transcriptionModels';
+import { atomicWrite } from '../utils/atomicWrite';
+import { workspaceEntry } from '../utils/files';
 
 /**
  * Recordings kept for a limited time so voices can be remembered after review ("Keep each recording for 14 days so you
@@ -36,15 +40,81 @@ export const voiceClock = { now: (): Date => new Date() };
 export const voiceRecordingLimits = {
   /** At most this many bytes of recordings are kept for voices at a time, across meetings. */
   maxBytes: 20 * 1024 ** 3,
-  /** And never when the disk would have less than this free afterwards. */
+  /** And new ones may take at most this share of the free disk space, so a small disk keeps room for everything else. */
+  freeShare: 0.25,
+  /** And never when the disk would have less than this free afterwards (or `spareShare` of the disk, if more). */
   spareBytes: 2 * 1024 ** 3,
+  spareShare: 0.05,
 };
+
+/**
+ * Whether one more recording of `size` bytes may be kept for voices: within the total limit counting what is kept (or
+ * still on disk) already (`used`), within a share of the free space, and leaving the spare free afterwards, counting
+ * `copies` copies of it (the digest's and the meeting folder's).
+ */
+export function roomFor(size: number, disk: { used: number; free: number; total: number }, copies = 2): boolean {
+  if (!Number.isFinite(size) || !Number.isFinite(disk.used)) return false;
+  const spare = Math.max(voiceRecordingLimits.spareBytes, disk.total * voiceRecordingLimits.spareShare);
+  return disk.used + size <= voiceRecordingLimits.maxBytes
+    && size * copies <= disk.free * voiceRecordingLimits.freeShare
+    && disk.free - size * copies >= spare;
+}
+
+/** Free and total bytes of the disk holding `dir`; none free when it cannot be told. */
+export async function diskOf(dir: string): Promise<{ free: number; total: number }> {
+  const d = await fsp.statfs(dir).catch(() => null);
+  return d ? { free: d.bavail * d.bsize, total: d.blocks * d.bsize } : { free: 0, total: 0 };
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export async function readRetention(): Promise<Retention> {
-  const settings = await new TranscriptionModelService().readSettings();
-  return { days: voiceDays(settings), revoked_at: settings.voice_recordings_revoked_at };
+const MARKER = 'voice-recordings.json';
+
+/**
+ * The days a new recording is kept now, and the last time keeping was stopped: on this computer (its transcription
+ * settings) or for this workspace (`.situation-board/voice-recordings.json`, written when it is stopped, so the stop
+ * goes with a workspace synchronized to another computer). Settings that exist but cannot be read count as stopped
+ * now: a recording kept for voices is never usable while that cannot be told. Missing settings are a computer where
+ * nothing was chosen: nothing is kept there, and nothing is stopped by it.
+ */
+export async function readRetention(ws?: string): Promise<Retention> {
+  const now = voiceClock.now().toISOString();
+  let days = 0;
+  let revoked: string | null = null;
+  try {
+    const raw = await fsp.readFile(path.join(modelsDir(), 'settings.json'), 'utf-8');
+    const settings = parseTranscriptionSettings(JSON.parse(raw));
+    days = voiceDays(settings);
+    revoked = settings.voice_recordings_revoked_at;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') revoked = now;
+  }
+  const marked = ws ? await readMarker(ws).catch(() => now) : null;
+  const later = [revoked, marked].filter((v): v is string => Boolean(v)).sort((a, b) => Date.parse(a) - Date.parse(b)).pop() ?? null;
+  return { days, revoked_at: later };
+}
+
+/** When keeping was last stopped for this workspace, or null. An error when the record exists but cannot be read. */
+async function readMarker(ws: string): Promise<string | null> {
+  let raw: string;
+  try {
+    raw = await fsp.readFile(path.join(ws, '.situation-board', MARKER), 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  const at = (JSON.parse(raw) as { revoked_at?: unknown }).revoked_at;
+  if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) throw new Error(`${MARKER} cannot be read`);
+  return at;
+}
+
+/** Records in the workspace that keeping recordings for voices stopped at `at` (never earlier than a stop already recorded). */
+export async function markRevoked(ws: string, at: string): Promise<void> {
+  const before = await readMarker(ws).catch(() => null);
+  if (before && Date.parse(before) >= Date.parse(at)) return;
+  const dir = await workspaceEntry(ws, path.join(ws, '.situation-board'), true);
+  await fsp.mkdir(dir, { recursive: true });
+  await atomicWrite(path.join(dir, MARKER), `${JSON.stringify({ revoked_at: at }, null, 2)}\n`);
 }
 
 /** The deadline of a recording kept now for `days`. */
@@ -72,7 +142,7 @@ export function lapsed(t: TemporaryAudio, retention: Pick<Retention, 'revoked_at
 }
 
 /** A digest's recording as its update records it (DigestRecording), as far as keeping it for voices goes. */
-interface RecordedAudio { file: string | null; audio_until?: string; audio_since?: string }
+interface RecordedAudio { file: string | null; source_sha256?: string; audio_until?: string; audio_since?: string }
 
 /**
  * The recordings a digest kept for voices, by file name in its materials, with each one's deadline (null when it cannot
@@ -101,5 +171,13 @@ export function lapsedFiles(u: Parameters<typeof temporaryFiles>[0], retention: 
     const gone = t ? lapsed(t, retention, now) : { why: 'expired' as const, at: now.toISOString() };
     if (gone) out.set(name, gone);
   }
+  return out;
+}
+
+/** The recorded bytes (the recording's hash) of each recording a digest kept for voices, by file name. */
+export function temporaryHashes(u: Parameters<typeof temporaryFiles>[0]): Map<string, string> {
+  const owned = temporaryFiles(u);
+  const out = new Map<string, string>();
+  for (const m of u.digest_meetings) for (const r of m.recordings ?? []) if (r.file && owned.has(r.file) && r.source_sha256) out.set(r.file, r.source_sha256);
   return out;
 }

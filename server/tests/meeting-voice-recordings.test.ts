@@ -13,8 +13,9 @@ import { requestTranscription } from '../src/services/meetingVersions';
 import { TranscriptionModelService } from '../src/services/transcriptionModels';
 import { VoiceprintService } from '../src/services/voiceprints/service';
 import { VoiceprintStore } from '../src/services/voiceprints/store';
-import { voiceClock, voiceRecordingLimits } from '../src/services/voiceRetention';
-import { sweepVoiceRecordings } from '../src/services/voiceRecordings';
+import { markRevoked, roomFor, voiceClock, voiceRecordingLimits } from '../src/services/voiceRetention';
+import { retiredAudio, sweepVoiceRecordings } from '../src/services/voiceRecordings';
+import { MentionService } from '../src/services/mentionService';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
 import type { TranscriptionEngine } from '../src/services/transcription/engine';
 import type { StakeholderService } from '../src/services/stakeholderService';
@@ -350,4 +351,224 @@ test('Keep recordings on keeps for good, with no deadline', async (t) => {
   clock.at = new Date('2027-06-01T09:00:00.000Z');
   await sweepVoiceRecordings(ws);
   assert.deepEqual((await manifest(ws, id)).audio.map((a) => [a.name, a.until]), [[file, undefined]]);
+});
+
+// ---- Review fixes -----------------------------------------------------------------------------------------------
+
+test('every file route refuses a recording that is no longer kept while its bytes are still there; the transcript stays readable', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { id, updateId, file } = await digested(ws);
+  const inMaterials = path.join(ws, 'context-updates', updateId, 'materials', file);
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  assert.ok(await exists(inMaterials));
+  assert.equal(await retiredAudio(ws, inMaterials), true, 'the workspace file route');
+  assert.equal(await new MentionService().resolve(`/context-updates/${updateId}/materials/${file}`), null, 'an @-mention, and so a task package');
+  assert.equal((await updates.get(updateId)).material_files.some((f) => f.name === file), false, 'not listed');
+  await assert.rejects(updates.materialPath(updateId, file.toUpperCase()), /no longer kept|not found/i, 'whatever the spelling');
+  const transcript = path.join(ws, 'context-updates', updateId, 'materials', `${id}-a.transcript.md`);
+  assert.equal(await retiredAudio(ws, transcript), false);
+  assert.ok(await new MentionService().resolve(`/context-updates/${updateId}/materials/${id}-a.transcript.md`));
+  // In the folder too, after review.
+  clock.at = new Date('2026-11-04T09:00:00.000Z');
+  await reviewed(ws, updateId, id);
+  const kept = path.join(ws, 'meetings', id, 'audio', file);
+  assert.equal(await retiredAudio(ws, kept), false, 'served while it is kept');
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  assert.ok(await exists(kept));
+  assert.equal(await retiredAudio(ws, kept), true);
+});
+
+test('only the very recording is removed: a file replaced under its name stays, and one that cannot be read stays pending', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { id, updateId, file } = await digested(ws);
+  await reviewed(ws, updateId, id);
+  const kept = path.join(ws, 'meetings', id, 'audio', file);
+  await fsp.writeFile(kept, 'a fictional file the user put here');
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  await sweepVoiceRecordings(ws);
+  assert.equal(await fsp.readFile(kept, 'utf-8'), 'a fictional file the user put here', 'not removed');
+  assert.deepEqual((await onDisk(ws, id)).audio_removed!.map((r) => [r.pending, r.changed]), [[undefined, true]], 'settled, and reported');
+
+  const second = await workspace(t);
+  const other = await digested(second.ws);
+  await reviewed(second.ws, other.updateId, other.id);
+  second.clock.at = new Date(Date.parse(UNTIL) + 1000);
+  const audioDir = path.join(second.ws, 'meetings', other.id, 'audio');
+  await fsp.chmod(audioDir, 0o000);
+  try {
+    await sweepVoiceRecordings(second.ws);
+  } finally {
+    await fsp.chmod(audioDir, 0o755);
+  }
+  assert.equal((await onDisk(second.ws, other.id)).audio_removed![0]!.pending, true, 'an error is not taken for absence');
+  assert.ok(await exists(path.join(audioDir, other.file)));
+  await sweepVoiceRecordings(second.ws);
+  assert.equal(await exists(path.join(audioDir, other.file)), false);
+});
+
+test('a file replaced in an update\'s materials under the name of a recording kept for voices stays', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { updateId, file } = await digested(ws);
+  const inMaterials = path.join(ws, 'context-updates', updateId, 'materials', file);
+  await fsp.writeFile(inMaterials, 'a fictional replacement');
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  await sweepVoiceRecordings(ws);
+  assert.equal(await fsp.readFile(inMaterials, 'utf-8'), 'a fictional replacement');
+});
+
+/** Makes the next release of a digest stop, as a dashboard that stops right after the digest was published. */
+function crashBeforeRelease(): void {
+  const proto = MeetingDigestService.prototype as unknown as { release: (...args: unknown[]) => Promise<unknown> };
+  const release = proto.release;
+  proto.release = async function () { proto.release = release; throw new Error('Fictional stop'); };
+}
+
+/** A meeting queued with a transcribed recording, put into a digest by a dashboard that stops right after publishing it. */
+async function publishedThenStopped(ws: string) {
+  crashBeforeRelease();
+  const queue = new MeetingDigestService();
+  const m = await queue.createMeeting({ title: 'Fictional sync', meeting_date: '2026-11-03' });
+  await queue.addFile(m.id, 'a.wav', silentWav(2));
+  await queue.addFile(m.id, 'a.transcript.md', Buffer.from(TEXT));
+  await queue.withQueue(async () => {
+    const meeting = await queue.loadMeeting(m.id);
+    meeting.files.find((f) => f.name === 'a.wav')!.recording = { status: 'done', transcript: 'a.transcript.md', transcript_sha256: sha(TEXT), seconds: 9 };
+    await queue.saveMeeting(meeting);
+  });
+  await queue.queue(m.id);
+  assert.equal((await queue.runNow(DIGEST_AT)).status, 'error');
+  const updateId = (await updates.list())[0]!.id;
+  return { queue, queued: path.join(ws, 'context-updates', 'meeting-queue', m.id), copy: path.join(ws, 'context-updates', updateId, 'materials', `${m.id}-a.wav`) };
+}
+
+test('the queue copy goes only once the digest holds the recording kept for voices', async (t) => {
+  const { ws } = await workspace(t);
+  const { queue, queued, copy } = await publishedThenStopped(ws);
+  await fsp.rm(copy);
+  await queue.runNow(DIGEST_AT);
+  assert.ok(await exists(queued), 'the last good copy stays in the queue');
+});
+
+test('keeping stopped before the release: the transcript is enough, and the meeting leaves the queue', async (t) => {
+  const { ws } = await workspace(t);
+  const { queue, queued, copy } = await publishedThenStopped(ws);
+  await new TranscriptionModelService().updateSettings({ keep_recordings_for_voices: 0 }, new Date('2026-11-04T10:00:00.000Z'));
+  await fsp.rm(copy);
+  await queue.runNow(DIGEST_AT);
+  assert.equal(await exists(queued), false);
+});
+
+test('an install cut short leaves no copy behind: the next cleanup removes it, Remove now takes every copy, and drafts go', async (t) => {
+  const { ws } = await workspace(t);
+  const { id, updateId, file, audio } = await digested(ws);
+  await updates.keepMaterials(updateId, true);
+  await reviewed(ws, updateId, id);
+  const inMaterials = path.join(ws, 'context-updates', updateId, 'materials', file);
+  // As if the dashboard stopped after the folder was written, before the copy in materials/ went.
+  await fsp.writeFile(inMaterials, audio);
+  await updates.get(updateId);
+  assert.equal(await exists(inMaterials), false, 'a retry removes the leftover');
+  await fsp.writeFile(inMaterials, audio);
+  await history.removeVoiceRecordings(id);
+  assert.equal(await exists(inMaterials), false, 'Remove now takes the copy in materials/ too');
+  assert.equal(await exists(path.join(ws, 'meetings', id, 'audio', file)), false);
+  await assert.rejects(updates.materialPath(updateId, file));
+  // A folder draft a crash left behind, holding a recording.
+  const draft = path.join(ws, 'meetings', `.${id}.00000000-0000-4000-8000-000000000000.draft`);
+  await fsp.mkdir(path.join(draft, 'audio'), { recursive: true });
+  await fsp.writeFile(path.join(draft, 'audio', file), audio);
+  assert.equal(await retiredAudio(ws, path.join(draft, 'audio', file)), true, 'never served');
+  const old = new Date(Date.now() - 60 * 60 * 1000);
+  await fsp.utimes(draft, old, old);
+  await sweepVoiceRecordings(ws);
+  assert.equal(await exists(draft), false);
+});
+
+test('a restore removes a recording whose time ran out in the trash before the meeting is shown again', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { id, updateId, file } = await digested(ws);
+  await reviewed(ws, updateId, id);
+  await history.remove(id);
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  await history.restore(id);
+  assert.equal(await exists(path.join(ws, 'meetings', id, 'audio', file)), false);
+});
+
+test('a sweep works on its own workspace only, whichever workspace is open meanwhile', async (t) => {
+  const a = await workspace(t);
+  const { updateId, file } = await digested(a.ws);
+  // Another workspace with the same fictional ids is open while the sweep of the first runs.
+  const b = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-voice-other-'));
+  t.after(() => fsp.rm(b, { recursive: true, force: true }));
+  await fsp.cp(a.ws, b, { recursive: true });
+  // The same ids, but there its recording is kept longer: read from the wrong workspace, nothing would go.
+  const other = path.join(b, 'context-updates', updateId, 'update.md');
+  await fsp.writeFile(other, (await fsp.readFile(other, 'utf-8')).replaceAll(UNTIL, '2027-01-01T00:00:00.000Z'));
+  a.clock.at = new Date(Date.parse(UNTIL) + 1000);
+  process.env.ESB_WORKSPACE_PATH = b;
+  await sweepVoiceRecordings(a.ws);
+  process.env.ESB_WORKSPACE_PATH = a.ws;
+  assert.equal(await exists(path.join(a.ws, 'context-updates', updateId, 'materials', file)), false);
+  assert.ok(await exists(path.join(b, 'context-updates', updateId, 'materials', file)), 'the open workspace is not touched');
+});
+
+test('a stop recorded with the workspace holds when this computer\'s settings lose it, and settings that cannot be read keep nothing usable', async (t) => {
+  const { ws } = await workspace(t);
+  const { id, updateId } = await digested(ws);
+  await reviewed(ws, updateId, id);
+  const settings = path.join(ws, '.models', 'settings.json');
+  await markRevoked(ws, '2026-11-04T10:00:00.000Z');
+  assert.equal((await history.detail(id)).sources.find((s) => s.kind === 'recording')!.playable, false, 'stopped with the workspace');
+  const fresh = await workspace(t);
+  const other = await digested(fresh.ws);
+  await reviewed(fresh.ws, other.updateId, other.id);
+  await fsp.writeFile(path.join(fresh.ws, '.models', 'settings.json'), '{ not json');
+  assert.equal((await history.detail(other.id)).sources.find((s) => s.kind === 'recording')!.playable, false, 'unknown is not usable');
+  assert.ok(settings);
+});
+
+test('room: a share of the free space and a spare that grows with the disk, not only the total limit', () => {
+  const GB = 1024 ** 3;
+  assert.equal(roomFor(1 * GB, { used: 0, free: 100 * GB, total: 500 * GB }), true);
+  assert.equal(roomFor(1 * GB, { used: 0, free: 6 * GB, total: 64 * GB }), false, 'two copies would take a third of a small disk\'s free space');
+  assert.equal(roomFor(0.5 * GB, { used: 0, free: 12 * GB, total: 1000 * GB }), false, 'the spare is 5% of a large disk');
+  assert.equal(roomFor(1 * GB, { used: 19.5 * GB, free: 400 * GB, total: 1000 * GB }), false, 'the total limit');
+  assert.equal(roomFor(Infinity, { used: 0, free: 400 * GB, total: 1000 * GB }), false);
+});
+
+test('no room when the folder is written: the meeting is installed with its text, and says the recording was not kept', async (t) => {
+  const { ws } = await workspace(t);
+  const { id, updateId, file } = await digested(ws);
+  await updates.keepMaterials(updateId, true);
+  voiceRecordingLimits.spareBytes = Number.MAX_SAFE_INTEGER;
+  await reviewed(ws, updateId, id);
+  const m = await manifest(ws, id);
+  assert.deepEqual([m.audio, m.audio_removed!.map((r) => r.why)], [[], ['no_room']]);
+  assert.equal(await exists(path.join(ws, 'context-updates', updateId, 'materials', file)), false, 'its copy does not stay with the kept files');
+  assert.deepEqual((await history.detail(id)).voice_recordings.map((v) => v.why), ['no_room']);
+});
+
+test('the disk fills while the digest copies a recording kept for voices: the digest is made again with the transcript, and says so', async (t) => {
+  const { ws } = await workspace(t);
+  // The very module object the services use (patched here only for this test).
+  const fs = (await import('node:module')).createRequire(path.join(process.cwd(), 'tests', 'x.js'))('fs/promises') as typeof import('fs/promises');
+  const copy = fs.copyFile;
+  let failed = false;
+  (fs as { copyFile: typeof copy }).copyFile = (async (from: string, to: string, mode?: number) => {
+    if (!failed && String(to).endsWith('-a.wav')) { failed = true; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); }
+    return copy(from, to, mode);
+  }) as typeof copy;
+  t.after(() => { (fs as { copyFile: typeof copy }).copyFile = copy; });
+  const { updateId, message } = await digested(ws);
+  assert.ok(failed);
+  assert.match(message, /disk filled up/);
+  assert.equal((await updates.get(updateId)).digest_meetings[0]!.recordings![0]!.file, null);
+});
+
+test('the review reports from the server whether the recordings are still kept, never from the date alone', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { updateId } = await digested(ws);
+  assert.deepEqual((await updates.get(updateId)).voice_recordings.map((v) => [v.until, v.why]), [[UNTIL, null]]);
+  await new TranscriptionModelService().updateSettings({ recognize_voices: false }, clock.at);
+  assert.deepEqual((await updates.get(updateId)).voice_recordings.map((v) => [v.until, v.why]), [[null, 'revoked']]);
 });

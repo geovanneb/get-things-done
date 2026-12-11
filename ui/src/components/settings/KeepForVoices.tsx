@@ -5,8 +5,9 @@ import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { apiPut } from '@/utils/api';
+import { useApi } from '@/hooks/useApi';
 import { asksToKeepForVoices, VOICE_RECORDING_DAYS } from '@/utils/voiceprints';
-import type { TranscriptionSettings } from '@/types';
+import type { SystemCleanup, TranscriptionSettings } from '@/types';
 
 const hintStyle: React.CSSProperties = { margin: 0, maxWidth: 560, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' };
 
@@ -21,6 +22,9 @@ export function KeepForVoices({ settings, onChanged, variant = 'settings' }: { s
   const { t } = useLanguage();
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // Naming after review needs the meeting's transcript kept: said beside the choice while that is not on.
+  const { data: cleanup } = useApi<SystemCleanup>('/api/routines/system-cleanup', []);
+  const textKept = cleanup ? cleanup.settings.meetings?.keep_text === true : true;
   if (!settings || !settings.recognize_voices || settings.keep_recordings || settings.keep_recordings_for_voices === undefined) return null;
   const choose = async (days: number) => {
     setSaving(true);
@@ -42,6 +46,7 @@ export function KeepForVoices({ settings, onChanged, variant = 'settings' }: { s
           <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose(0)}>{t('keepForVoices.no')}</Button>
         </span>}>
         <span>{t('keepForVoices.stayOnThisComputer', { days: VOICE_RECORDING_DAYS })}</span>
+        {!textKept && <span> {t('keepForVoices.needsMeetingText')}</span>}
         {variant === 'meetings' && <span> {t('keepForVoices.changeInSettings')}</span>}
         {more}
         {failed}
@@ -58,6 +63,7 @@ export function KeepForVoices({ settings, onChanged, variant = 'settings' }: { s
         <label htmlFor="keep-for-voices" style={{ fontWeight: 600 }}>{t('keepForVoices.label', { days: days || VOICE_RECORDING_DAYS })}</label>
       </div>
       <p style={hintStyle}>{days > 0 ? t('keepForVoices.onShort', { days }) : t('keepForVoices.offShort')}</p>
+      {days > 0 && !textKept && <p role="note" style={hintStyle}>{t('keepForVoices.needsMeetingText')}</p>}
       {more}
       {failed}
     </div>

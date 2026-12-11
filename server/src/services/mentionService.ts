@@ -11,6 +11,7 @@ import { MeetingHistoryService } from './meetingHistoryService';
 import { MeetingDigestService } from './meetingDigestService';
 import { resolveReferences, type MentionTarget } from './referenceTargets';
 import { meetingIdOf, resolveMeeting } from './meetingSources';
+import { retiredAudio } from './voiceRecordings';
 
 const taskService = new TaskService();
 const stakeholderService = new StakeholderService();
@@ -112,7 +113,8 @@ export class MentionService {
     if (!direct.startsWith(ws + path.sep)) return null; // never leave the workspace
     const resolveFile = (candidate: string) => fileInside(ws, path.relative(ws, candidate)).catch(() => null);
     const resolved = await resolveFile(direct);
-    if (resolved) return resolved;
+    // A recording kept for a while to remember voices that is no longer kept never goes into a task's package.
+    if (resolved) return await retiredAudio(ws, resolved) ? null : resolved;
     const taskId = href.startsWith('/tasks/') ? href.match(TASK_ID_RE)?.[0] : undefined;
     if (taskId) {
       for (const dir of ['active', 'archive']) {

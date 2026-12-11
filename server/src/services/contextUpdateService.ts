@@ -27,7 +27,8 @@ import { retireHandoff } from './speakerHandoff';
 import { nameReviewSpeakers } from './reviewSpeakers';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
-import { lapsedFiles, readRetention, temporaryFiles } from './voiceRetention';
+import { lapsedFiles, readRetention, temporaryFiles, temporaryHashes } from './voiceRetention';
+import { removeOwned } from './voiceFiles';
 import { fillOriginalNames, writeCorrectedVersion } from './meetingVersions';
 import { StakeholderService } from './stakeholderService';
 import { effectiveSensitivity } from './contextService';
@@ -492,9 +493,18 @@ export interface ProposalDetail extends UpdateProposal {
 /** A suggestion of a correction (a change marked not sure) as the review offers it: used, or why it cannot be used. */
 export interface SuggestionState { index: number; used: boolean; blocked: string | null; unlinks: boolean }
 
+/**
+ * A digest's recording that was (or would have been) kept for a while to remember voices, as the review shows it: kept
+ * until when, or removed when and why, or not kept for lack of room. From the server, so it is never promised after
+ * keeping was stopped.
+ */
+export interface VoiceRecordingView { meeting: string; source: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }
+
 export interface ContextUpdateDetail extends ContextUpdate {
   proposals: ProposalDetail[];
   material_files: FolderFile[];
+  /** Its recordings kept for voices (see VoiceRecordingView); empty when none. */
+  voice_recordings: VoiceRecordingView[];
   /** The update's materials/ folder, relative to the workspace, while it holds files (for Open folder); null otherwise. */
   materials_folder: string | null;
   /**
@@ -1435,7 +1445,9 @@ export class ContextUpdateService {
       const appFiles = new Set((readManifest(workspaceService.getWorkspacePath())?.files ?? []).map((f) => f.path.replace(/\\/g, '/')));
       const proposals = await Promise.all(current.proposals.map((p) => this.proposalDetail(dir, current, p, appFiles)));
       await this.markLinkedPeople(current.meeting_records);
-      const material_files = await listFolderFiles(path.join(dir, 'materials'));
+      // A recording kept for voices that is no longer usable is not listed, even while its file is still there.
+      const retired = await this.retiredMaterials(current);
+      const material_files = (await listFolderFiles(path.join(dir, 'materials'))).filter((f) => !retired.has(f.name));
       // Only while files are kept: once deleted (or never added) there is nothing to open. A linked folder is never offered.
       const materials_folder = material_files.length ? await workspaceFolder(workspaceService.getWorkspacePath(), path.join(dir, 'materials')).catch(() => null) : null;
       const hashOf = async (name: string) => {
@@ -1464,7 +1476,8 @@ export class ContextUpdateService {
           h.has_folder = m.recorded && (await folderOf(workspaceService.getWorkspacePath(), current, m).catch(() => null))?.state === 'ok';
         }
       }
-      return { ...current, proposals, material_files, materials_folder, transcripts, held_meetings, ...(correction_review ? { correction_review } : {}), ...(follow_up_problem !== undefined ? { follow_up_problem } : {}) };
+      const voice_recordings = await this.voiceRecordings(current, retired);
+      return { ...current, proposals, material_files, materials_folder, transcripts, held_meetings, voice_recordings, ...(correction_review ? { correction_review } : {}), ...(follow_up_problem !== undefined ? { follow_up_problem } : {}) };
     });
   }
 
@@ -2415,9 +2428,69 @@ export class ContextUpdateService {
 
   async materialPath(id: string, name: string): Promise<string> {
     const { update } = await this.read(id);
-    // A recording kept for voices whose time is up is not opened, before or after its file is removed.
-    if (lapsedFiles(update, await readRetention()).has(name)) throw httpError(410, 'This recording is no longer kept');
-    return fileInside(path.join(this.updateDir(id), 'materials'), name);
+    const full = await fileInside(path.join(this.updateDir(id), 'materials'), name);
+    // A recording kept for voices that is no longer kept is not opened, before or after its file is removed: decided by
+    // the file it really is, whatever spelling was asked for.
+    if ((await this.retiredMaterials(update)).has(path.basename(full))) throw httpError(410, 'This recording is no longer kept');
+    return full;
+  }
+
+  /**
+   * The recordings kept for voices in this update's materials that are not usable any more: their time is up, keeping
+   * was stopped, or the meeting's folder removed them (Remove now) or never took them. Never a file kept otherwise.
+   */
+  async retiredMaterials(update: ContextUpdate): Promise<Set<string>> {
+    const temporary = temporaryFiles(update);
+    if (!temporary.size) return new Set();
+    const ws = workspaceService.getWorkspacePath();
+    const out = new Set(lapsedFiles(update, await readRetention(ws)).keys());
+    for (const m of heldMeetings(update)) {
+      if (!m.files.some((f) => temporary.has(f))) continue;
+      const folder = await folderOf(ws, update, m);
+      for (const r of folder?.state === 'ok' ? folder.manifest.audio_removed ?? [] : []) if (temporary.has(r.name)) out.add(r.name);
+    }
+    return out;
+  }
+
+  /** Its digest's recordings kept (or not kept for lack of room) to remember voices, as the review shows them. */
+  private async voiceRecordings(update: ContextUpdate, retired: Set<string>): Promise<VoiceRecordingView[]> {
+    const out: VoiceRecordingView[] = [];
+    const temporary = temporaryFiles(update);
+    const over = temporary.size ? lapsedFiles(update, await readRetention(workspaceService.getWorkspacePath())) : new Map<string, { why: 'expired' | 'revoked'; at: string }>();
+    for (const m of update.digest_meetings) {
+      for (const r of m.recordings ?? []) {
+        if (r.audio_not_kept === 'no_room') { out.push({ meeting: m.id, source: r.source, until: null, removed_at: null, why: 'no_room' }); continue; }
+        if (!r.file || !temporary.has(r.file)) continue;
+        const t = temporary.get(r.file);
+        const gone = over.get(r.file) ?? (retired.has(r.file) ? { why: 'removed' as const, at: null } : null);
+        out.push({ meeting: m.id, source: r.source, until: gone ? null : t?.until ?? null, removed_at: gone?.at ?? null, why: gone?.why ?? null });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Removes from this update's materials the recordings kept for voices that are no longer usable (see retiredMaterials),
+   * under the update's queue, and only while each is still the recording recorded. Returns how many went.
+   */
+  async retireTemporaryMaterials(id: string): Promise<number> {
+    return this.serialized(id, async () => {
+      const { update } = await this.read(id);
+      const hashes = temporaryHashes(update);
+      let removed = 0;
+      for (const name of await this.retiredMaterials(update)) {
+        const sha = hashes.get(name);
+        const outcome = sha ? await removeOwned(workspaceService.getWorkspacePath(), path.join(this.updateDir(id), 'materials'), name, sha) : 'changed';
+        if (outcome === 'removed') removed++;
+        if (outcome === 'changed') console.error(`[voice recordings] ${id}: ${name} is not the recording kept for voices any more, so it was left where it is`);
+      }
+      return removed;
+    });
+  }
+
+  /** The update as stored, without the cleanup and checks a full read does (for deciding whether a file may be served). */
+  async stored(id: string): Promise<ContextUpdate> {
+    return (await this.read(id)).update;
   }
 
   /** Saves the checkboxes and notes while the user reviews, so leaving the page loses nothing. */
@@ -2993,10 +3066,16 @@ export class ContextUpdateService {
     if (update.keep_recordings) for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (AUDIO_EXTENSIONS.has(path.extname(f).toLowerCase())) keep.add(f);
     // A recording kept for voices goes to its meeting's folder too, while its time lasts, and only with the meeting's
     // text (naming after review needs the transcript). It is never one of the update's kept files: see below.
+    // A meeting whose folder exists already (written by an earlier try, or another update's) never takes it from here:
+    // the copy here is then only a leftover.
     const temporary = temporaryFiles(update);
     if (temporary.size && update.keep_meeting_text && update.meeting_folders && update.status === 'done') {
-      const over = lapsedFiles(update, await readRetention());
-      for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (temporary.has(f) && !over.has(f)) keep.add(f);
+      const over = lapsedFiles(update, await readRetention(workspaceService.getWorkspacePath()));
+      for (const m of heldMeetings(update)) {
+        if (gone.has(m.key) || !m.files.some((f) => temporary.has(f) && !over.has(f))) continue;
+        if (await folderOf(workspaceService.getWorkspacePath(), update, m)) continue;
+        for (const f of m.files) if (temporary.has(f) && !over.has(f)) keep.add(f);
+      }
     }
     if (keep.size && update.meeting_folders && update.status === 'done') {
       // Reviewed meeting text (and kept recordings) go to each meeting's own folder, also when the update keeps its
@@ -3011,8 +3090,13 @@ export class ContextUpdateService {
     if (update.status === 'done') await this.fillFolderNames(update).catch((err: Error) => console.error(`[context-updates] Speaker names of ${update.id}: ${err.message}`));
     // Kept files keep everything but a recording kept for voices: once done, its folder has its own copy, or it has no
     // use any more (its time is up, or the meeting's text is not kept). One still waiting for its folder stays.
+    // Only the very recording recorded: a file the user put under its name since stays.
     if (keepMaterials && update.status === 'done') {
-      for (const name of temporary.keys()) if (!keep.has(name) && path.basename(name) === name) await fsp.rm(path.join(materials, name), { force: true });
+      const hashes = temporaryHashes(update);
+      for (const name of temporary.keys()) {
+        const sha = hashes.get(name);
+        if (!keep.has(name) && sha) await removeOwned(workspaceService.getWorkspacePath(), materials, name, sha);
+      }
     }
     if (!keepMaterials) {
       if (keep.size === 0) await fsp.rm(materials, { recursive: true, force: true });
