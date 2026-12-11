@@ -351,8 +351,9 @@ export class MeetingHistoryService {
     // Each file where it is now: the meeting's own folder once its text moved there, else the update's materials.
     const where = await meetingFiles(workspace.getWorkspacePath(), update, meeting);
     const folder = where.folder;
-    const present = where.present;
     const deleted = update.deleted_meetings.find((d) => d.meeting === meeting.key);
+    // A deleted meeting has no files to open, as file() says, even when its update still keeps its originals.
+    const present = deleted ? new Set<string>() : where.present;
     const copies = new Map(update.transcripts.map((t) => [t.file, t]));
     const prefix = meeting.origin === 'digest' ? `${meeting.id}-` : '';
     // Only the files its deletion moved: an audio file or photo was removed when the update was done, not with the meeting.

@@ -356,6 +356,47 @@ test('a folder that cannot be written yet keeps the handoff; once the obstructio
   assert.equal(await readHandoff(ws, updateId), null, 'retired only now');
 });
 
+const keepFiles = async (w: string, u: string) => {
+  const file = path.join(w, 'context-updates', u, 'update.md');
+  const parsed = parseMarkdown(await fsp.readFile(file, 'utf-8'));
+  (parsed.data as Record<string, unknown>)['keep_materials'] = true;
+  await fsp.writeFile(file, stringifyMarkdown(parsed.content, parsed.data));
+};
+
+test('an update that keeps its files gives v1 its stretches, copies the recordings, and leaves its files alone', async (t) => {
+  const { ws, id, updateId } = await reviewed(t, { beforeDone: keepFiles });
+  const materials = path.join(ws, 'context-updates', updateId, 'materials');
+  const before = (await fsp.readdir(materials)).sort();
+  assert.deepEqual((await v1Of(ws, id)).originals!.map((o) => o.voices.length), [2, 2], 'nameable, and voices can be remembered');
+  assert.equal(await readHandoff(ws, updateId), null, 'retired once the folder is there');
+  await updates.get(updateId);
+  assert.deepEqual((await fsp.readdir(materials)).sort(), before, 'opened again: every kept file is still there');
+  // An own copy, not a link: editing the kept file must not change the reviewed recording under its hash.
+  const kept = path.join(materials, `${id}-a.wav`);
+  const reviewedAudio = path.join(ws, 'meetings', id, 'audio', `${id}-a.wav`);
+  const was = sha(await fsp.readFile(reviewedAudio));
+  await fsp.appendFile(kept, Buffer.from('edited'));
+  assert.equal(sha(await fsp.readFile(reviewedAudio)), was);
+});
+
+test('a recording the handoff has speakers for that is missing now waits: no folder without its stretches', async (t) => {
+  const aside = { from: '', to: '' };
+  const { ws, id, updateId } = await reviewed(t, {
+    beforeDone: async (w, u, m) => {
+      await keepFiles(w, u);
+      aside.from = path.join(w, 'context-updates', u, 'materials', `${m}-b.wav`);
+      aside.to = path.join(w, `${m}-b.wav.aside`);
+      await fsp.rename(aside.from, aside.to);
+    },
+  });
+  assert.equal((await readFolder(ws, id)).state === 'ok', false, 'not written without it');
+  assert.ok(await readHandoff(ws, updateId), 'the handoff is kept');
+  await fsp.rename(aside.to, aside.from);
+  await updates.get(updateId);
+  assert.deepEqual((await v1Of(ws, id)).originals!.map((o) => o.voices.length), [2, 2], 'written once it is back, with its stretches');
+  assert.equal(await readHandoff(ws, updateId), null);
+});
+
 test('stretches come only with consistent audio hashes, a known length and the transcript\'s own labels', async (t) => {
   const edit = (fn: (r: Record<string, unknown>[]) => void) => async (w: string, u: string) => {
     const file = path.join(w, 'context-updates', u, '.meeting-speakers.json');
