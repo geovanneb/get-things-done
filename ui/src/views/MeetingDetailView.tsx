@@ -34,7 +34,7 @@ import { MeetingNextStep } from '@/components/meetings/MeetingNextStep';
 import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
-import { queuedSourceFor, queuedSources, readableTranscript, speakerLabelsOf, transcriptOnItsWay, type QueuedSource } from '@/utils/transcriptReading';
+import { pickSource, queuedSources, readableTranscript, shownSource, speakerLabelsOf, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
@@ -213,14 +213,16 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
     const named = s.kind === 'final' && r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
     return {
       ...s, audio, names: Object.fromEntries(named.map((n) => [n.label, n.name])),
-      label: s.kind === 'final' ? t('meetingDetail.transcript', { name: f.name }) : t('meetingDetail.liveTranscript', { name: f.name }),
+      // A final transcript that stopped part way says so: it is what the user compares with the live one.
+      label: s.kind === 'draft' ? t('meetingDetail.liveTranscript', { name: f.name })
+        : r.status === 'partial' ? t('meetingDetail.partialTranscript', { name: f.name }) : t('meetingDetail.transcript', { name: f.name }),
     };
   });
   // Found by a search: open the file it was found in, with the words to find.
   const [params] = useSearchParams();
   const found = params.get('find') ?? '';
-  const [picked, setPicked] = useState<string>(() => queuedSourceFor(sources, params.get('file'))?.key ?? '');
-  const shown = sources.find((s) => s.key === picked) ?? sources[0];
+  const [picked, setPicked] = useState<PickedSource | null>(() => pickSource(sources, params.get('file')));
+  const shown = shownSource(sources, picked);
   const recorded = m.files.some((f) => f.recording);
   const transcribed = m.files.filter((f) => f.recording).every((f) => f.recording!.status === 'done' || (f.recording!.status === 'partial' && f.recording!.accepted));
   const period = meetingPeriod(m);
@@ -231,7 +233,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
 
   const main = tab === 'transcript' ? (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
-      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={setPicked} />
+      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={(key) => setPicked(pickSource(sources, key))} />
       {readable?.final && speakerLabels.length > 0 && (
         <div>
           <SpeakerNaming source={{ kind: 'queue', meeting: m.id, file: readable.file, transcript_sha256: readable.sha256 }}
@@ -256,7 +258,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
     </div>
   ) : (
     <QueuedMeetingActions meeting={m} job={job} onChanged={onChanged} onRemoved={() => { onChanged(); onClose(); }}
-      onRead={(file) => { setPicked(queuedSourceFor(sources, file)?.key ?? file); setTab('transcript'); }} />
+      onRead={(file) => { setPicked(pickSource(sources, file)); setTab('transcript'); }} />
   );
 
   const aside = (
