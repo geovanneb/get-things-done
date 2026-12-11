@@ -564,7 +564,9 @@ export class MeetingTranscriptionService {
     if (!await this.models.installedPath(use)) throw httpError(409, model ? 'That model is not downloaded' : 'The model chosen in Settings > Transcription is not downloaded yet: download it there first');
     const speakers = settings.speakers === true && Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
     const meeting = await this.change(meetingId, file, async (r, m) => {
-      const waitsForModel = r.status === 'pending' && Boolean(r.target) && !await this.models.installedPath(r.target!.model);
+      // Waiting for the model it really runs as, the way the worker and the page tell it (a GPU model not verified
+      // here runs as its CPU counterpart): the very recording the page offered "Use <model>" for.
+      const waitsForModel = r.status === 'pending' && Boolean(r.target) && !await this.models.installedPath(await runnableModel(r.target!.model));
       if (!['stopped', 'failed', 'partial'].includes(r.status) && !waitsForModel) throw httpError(409, 'Only a stopped, failed or partial transcription can be tried again');
       // A partial transcript gives way to the new one, so a digest never gets both.
       if (r.transcript) { dropped = r.transcript; m.files = m.files.filter((f) => f.name !== r.transcript); }
