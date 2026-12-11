@@ -940,6 +940,9 @@ export interface OriginalSpeakers {
   timings: boolean;
   /** The text the page shows now is this very transcript. */
   shown: boolean;
+  /** "Sounds like" suggestions still open from the queue, and the speaker model they were made with (sent back with Use). */
+  suggestions?: SpeakerSuggestion[];
+  model_sha256?: string | null;
 }
 
 /** A voice remembered on this computer, as Settings and the stakeholder pages show it (never its samples). */

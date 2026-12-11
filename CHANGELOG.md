@@ -24,6 +24,13 @@ minor versions may include breaking changes.
   that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
+- **Name each speaker once.** When you confirm who the speakers are in a meeting record, the reviewed meeting's
+  **Names on this transcript** now shows those names too, so you do not name them a second time. It only fills
+  speakers with no name yet (a name you gave or removed there stays as you left it), only from a confirmed record or
+  a finished correction, and never remembers a voice by itself.
+- **Voice suggestions go with the digest.** "Sounds like …" hints from remembered voices that were still open in the
+  queue now travel with the meeting, whether the digest was made automatically or by hand: the analysis sees them as
+  evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**.
 
 ### Fixed
 
