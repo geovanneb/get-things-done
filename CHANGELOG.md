@@ -26,7 +26,8 @@ minor versions may include breaking changes.
 - Create deliverable no longer offers to open or make a task for an action item whose task was deleted: it says the
   task no longer exists, and a deliverable can still be made for it.
 - Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
-  replaced, when it suggests remembered voices. A correction still open changes nothing.
+  replaced, when it suggests remembered voices. A correction still open changes nothing. Everyone named in the
+  reviewed transcript still counts, also in an older one whose names were kept only with its update.
 
 ## [1.1.0] - 2026-12-11
 

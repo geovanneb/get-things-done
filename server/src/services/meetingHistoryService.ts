@@ -198,7 +198,7 @@ function seedsOf(u: ContextUpdate, m: HeldMeeting): OriginalSeed[] {
 const labelOrder = (a: string, b: string) => Number(a.slice(8)) - Number(b.slice(8));
 
 /** The originals of a meeting's reviewed version, as its page names them: stored ones, else from its update's record. */
-async function originalsView(ws: string, folder: Extract<FolderState, { state: 'ok' }>, u: ContextUpdate, m: HeldMeeting): Promise<OriginalSpeakersView[]> {
+export async function originalsView(ws: string, folder: Extract<FolderState, { state: 'ok' }>, u: ContextUpdate, m: HeldMeeting): Promise<OriginalSpeakersView[]> {
   const v1 = folder.manifest.versions.find((v) => v.made_from === 'review');
   if (!v1) return [];
   const current = folder.manifest.versions.find((v) => v.id === folder.manifest.current)!;
