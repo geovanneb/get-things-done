@@ -45,6 +45,13 @@ minor versions may include breaking changes.
   while the update keeps the recording. The names go with the meeting into its own folder when the review is done (the page
   says when meeting text is not kept, so they will not); the meeting record is still confirmed on its own. A meeting
   record's speakers in the update link to **Names on the transcript** when the meeting has recordings to name.
+- **Keep recordings for a while to remember voices after review.** With Recognize known voices on, you can choose to
+  keep each recording for 14 days after it leaves the queue (asked when you turn recognition on, and once on the
+  Meetings page if it was on already). Automatic and manual digests alike then keep the recording with the meeting,
+  so **Listen**, **Remember voice** and **Transcribe again** work on the reviewed meeting until the date its page
+  shows, with **Remove now**. Afterwards the page says when it was removed; names stay. Turning recognition or the
+  choice off removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough
+  disk space goes on with the transcript and says which recording was not kept.
 
 ### Changed
 

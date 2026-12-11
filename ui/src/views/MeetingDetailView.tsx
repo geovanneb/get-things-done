@@ -37,7 +37,7 @@ import { meetingPeriod } from '@/utils/meetingQueue';
 import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
 import { canFindSpeakersAgain, findSpeakersBlocked, findSpeakersBody, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
-import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
+import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants, voiceRecordingLine } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers, VoiceSource } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
@@ -423,6 +423,24 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     if (ok) void run(() => apiDelete(`/api/meetings/${h.id}`), t('meetingDetail.isInTheTrash', { title: h.title }), t('meetingDetail.couldNotDeleteTheMeeting'));
   };
 
+  // Recordings kept for a while to remember voices: until when, and Remove now; or when they were removed.
+  const voiceLine = h.deleted ? null : voiceRecordingLine(data.voice_recordings);
+  const removeVoices = async () => {
+    const ok = await confirm({
+      title: t('meetingDetail.removeTheRecordingNow'), message: t('meetingDetail.removeTheRecordingNowMessage'),
+      confirmLabel: t('meetingDetail.removeNow'), tone: 'danger',
+    });
+    if (ok) void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/voice-recordings`), t('meetingDetail.theRecordingWasRemoved'), t('meetingDetail.couldNotRemoveTheRecording'));
+  };
+  const voiceNote = voiceLine && (
+    <p role="note" style={{ margin: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
+      <span>{voiceLine.kind === 'kept' ? t('meetingDetail.recordingKeptUntil', { date: day(voiceLine.until) }) : t('meetingDetail.recordingRemovedOn', { date: day(voiceLine.at) })}</span>
+      {voiceLine.kind === 'kept' && data.voice_recordings_removable && (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void removeVoices()}>{t('meetingDetail.removeNow')}</Button>
+      )}
+    </p>
+  );
+
   const trashNotice = h.deleted && (
     <Notice tone="warning" title={h.deleted.in_trash ? t('meetingDetail.thisMeetingIsInThe') : t('meetingDetail.thisMeetingSTextWas')}
       action={h.deleted.in_trash ? (
@@ -458,6 +476,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const main = (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
+      {voiceNote}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
         onStop={() => void stopTranscription()} />
       {tab === 'transcript' && (shown ? (
