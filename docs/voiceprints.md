@@ -83,8 +83,9 @@ is compared (cosine) with every usable remembered voice:
 | A speaker needs this much clean speech to be compared | 3 s |
 | …and at least this share of it, sample by sample, must score 0.5 or more with that person | 75% |
 
-The expected people are the queued meeting's participants; for Transcribe again, the record's attendees and
-speakers and anyone named in the meeting's versions. Your own voice (`me`) always counts as expected. Two labels
+The expected people are the queued meeting's participants; for Transcribe again, the current record's attendees and
+speakers (a finished, confirmed correction's once one counts; an open one changes nothing) and anyone named in the
+meeting's versions. Your own voice (`me`) always counts as expected. Two labels
 can get the same suggestion: diarization sometimes splits one person in two. The opposite also happens: diarization
 can merge two people into one speaker, whose mean then half-resembles one of them. The last rule catches that: each
 clean stretch is also scored on its own, and a speaker whose speech is not mostly that person gets no suggestion.
