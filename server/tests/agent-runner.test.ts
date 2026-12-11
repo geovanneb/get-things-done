@@ -1084,6 +1084,26 @@ test('apply outcomes: missing outcomes, refused writes, a stop half way', () => 
   assert.match(explainOutcome({ exit_code: 1, result: null, stderr: '' }, 'applying', 'apply').message, /The apply did not finish/);
 });
 
+test('a run that did not succeed says why as data, with Claude Code\'s own words quoted apart', () => {
+  const reason = (o: Parameters<typeof explainOutcome>[0], status: string | null, command: 'analyze' | 'apply' = 'analyze', apply?: Parameters<typeof explainOutcome>[3]) => {
+    const r = explainOutcome(o, status, command, apply);
+    return [r.status, r.reason ?? null, r.said ?? null];
+  };
+  // Outcomes that still need the user once the update moved on: accepted changes with no outcome, proposals after an error.
+  assert.deepEqual(reason(success, 'done', 'apply', { not_applied: ['P-02', 'P-03 (changed during the run)'], refused_writes: [] }), ['failed', { code: 'outcomes_missing', proposals: ['P-02', 'P-03'] }, null], 'the ids alone');
+  assert.deepEqual(reason({ exit_code: 1, result: { is_error: true, result: 'API Error: 529' }, stderr: '' }, 'in_review'), ['failed', { code: 'error_at_end' }, 'API Error: 529']);
+  assert.deepEqual(reason({ exit_code: 1, result: { is_error: true, result: 'boom' }, stderr: '' }, 'done', 'apply', { not_applied: [], refused_writes: [] }), ['failed', { code: 'error_at_end' }, 'boom']);
+  // The others.
+  assert.deepEqual(reason({ exit_code: null, result: null, stderr: '', stopped: 'cancelled' }, 'applying', 'apply'), ['cancelled', { code: 'stopped_half' }, null]);
+  assert.deepEqual(reason({ exit_code: null, result: null, stderr: '', stopped: 'cancelled' }, 'ready'), ['cancelled', { code: 'stopped' }, null]);
+  assert.deepEqual(reason({ exit_code: null, result: null, stderr: '', stopped: 'timeout' }, 'analyzing'), ['failed', { code: 'timeout' }, null]);
+  assert.deepEqual(reason({ exit_code: 1, result: { result: 'Failed to authenticate' }, stderr: '' }, 'ready'), ['failed', { code: 'sign_in' }, null]);
+  assert.deepEqual(reason({ exit_code: 1, result: { subtype: 'error_max_turns' }, stderr: '' }, 'analyzing'), ['failed', { code: 'max_turns' }, null]);
+  assert.deepEqual(reason({ exit_code: 1, result: { is_error: true, result: "You've hit your weekly limit" }, stderr: '' }, 'approved', 'apply'), ['failed', { code: 'plan_limit' }, "You've hit your weekly limit"]);
+  assert.deepEqual(reason({ exit_code: 1, result: null, stderr: '' }, 'applying', 'apply'), ['failed', { code: 'did_not_finish' }, null]);
+  assert.deepEqual(reason(success, 'in_review'), ['succeeded', null, null], 'a success has no reason');
+});
+
 test('the adapter runs apply in default mode with the gate as the only MCP server and permission prompt tool', posix, async (t) => {
   const ws = await workspace(t);
   const bin = await fakeCli(ws, signedIn, `process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success' }) + '\\n');`);
