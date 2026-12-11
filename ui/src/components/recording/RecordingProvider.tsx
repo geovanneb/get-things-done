@@ -373,8 +373,9 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       const result = await uploader.complete((offset) => finishAt(meetingId, token, generation, offset)).finally(() => clearInterval(showSaved));
       if (!result.ok && 'discarded' in result) return; // Discard is on it
       if (!result.ok) {
-        // After giving up, part of the audio was never saved: the message does not say it all is.
-        if (uploader.failed || uploader.gaveUp) update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed ?? result.message }) });
+        // After giving up, part of the audio was never saved: only what the server confirmed is called saved.
+        if (uploader.gaveUp && !uploader.failed && uploader.saved > 0) update({ status: 'failed', error: t('recordingProvider.savedBeforeTheCut', { message: result.message, seconds: Math.round(uploader.saved / BYTES_PER_SECOND) }) });
+        else if (uploader.failed || uploader.gaveUp) update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed ?? result.message }) });
         else update({ status: 'failed', error: t('recordingProvider.theAudioIsSavedFinish', { message: result.message }) });
         return;
       }

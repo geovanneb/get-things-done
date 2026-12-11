@@ -135,7 +135,7 @@ export function RecordingBanner() {
               </Button>
             )}
             <Button size="sm" variant="ghost"
-              onClick={async () => { if (await confirm({ title: `Discard "${r.title}"?`, message: 'Everything recorded so far is deleted. This cannot be undone.', confirmLabel: 'Discard recording', tone: 'danger' })) void r.discard(); }}>{t('recordingBanner.discard')}</Button>
+              onClick={async () => { if (await confirm({ title: t('recordingBanner.discardTitle', { title: r.title }), message: t('recordingBanner.discardMessage'), confirmLabel: t('recordingBanner.discardRecording'), tone: 'danger' })) void r.discard(); }}>{t('recordingBanner.discard')}</Button>
           </div>
         </>
       )}
