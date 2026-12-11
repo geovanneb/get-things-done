@@ -65,7 +65,7 @@ The workspace and offline transcription need no Get Things Done account. AI anal
 
 The dashboard is available in English, Japanese, Portuguese (Brazil) and Spanish. It follows your system language; change it in **Settings → Appearance → Language**.
 
-> **New in 1.0:** the first stable release. Choose which account each assistant uses and sign in from the app, and large workspaces stay fast on macOS and Windows. [See what changed](CHANGELOG.md).
+> **New in 1.1:** when an assistant cannot run, fix it with one click where the problem is shown. Name the speakers of a reviewed meeting and remember their voices without transcribing it again, and find your way in a shorter Settings page. [See what changed](CHANGELOG.md).
 
 ## From meetings to memory to finished work
 
