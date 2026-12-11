@@ -6,10 +6,12 @@ import Button from '@/components/common/Button';
 import Input, { Select } from '@/components/common/Input';
 import Modal, { FormActions } from '@/components/common/Modal';
 import Notice from '@/components/common/Notice';
+import Popover from '@/components/common/Popover';
 import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiPost } from '@/utils/api';
 import { speakerChoices } from '@/utils/speakerChoices';
+import { labelTarget, namingLabels, textSha256, type LabelNaming } from '@/utils/speakerLabels';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
   consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
@@ -21,20 +23,20 @@ type Person = Omit<SpeakerName, 'label'>;
 /** How long Listen plays of a speaker, from the start of the first thing they said. */
 const CLIP_SECONDS = 8;
 
-/**
- * The speakers of one transcript, one row each: who it is (a picker, expected people first), what they first said and
- * a short clip to listen to, a "Sounds like" suggestion from remembered voices with Use and Not them, and Remember
- * voice, which asks for that person's consent first. Everything about a speaker stays in its own row, so with many
- * people it is always clear which suggestion or action belongs to whom. Used for a recording in the queue, for a
- * Transcribe again version of a kept meeting and for a reviewed meeting's original transcript; `source` says which.
- */
-export function SpeakerNaming({ source, labels, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, title, hint, voiceNote, onName, onChanged }: {
+type Option = { value: string; label: string; group?: string };
+
+/** What a source's naming needs: the same for the panel, for a label in the transcript and for a single row. */
+export interface SpeakerNamingOptions {
   source: VoiceSource;
   /** The header, when not the usual "Speakers". */
   title?: string;
   /** Shown only while Recognize known voices is on: why voices cannot be remembered here. */
   voiceNote?: React.ReactNode;
-  labels: string[];
+  /**
+   * The labels to name, as the server lists them for the source. Without, the labels of the transcript at
+   * `transcriptUrl`, once its text is verified to be the source's transcript (its hash).
+   */
+  labels?: string[];
   names: SpeakerName[];
   suggestions?: SpeakerSuggestion[];
   /** Labels with speech of their own, whose voice can be remembered. */
@@ -44,7 +46,7 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
   /** Who was expected at the meeting: offered first. */
   participants?: MeetingParticipant[];
   editable: boolean;
-  /** The transcript as text: each speaker's first words and how often they speak. */
+  /** The transcript as text: each speaker's first words and how often they speak, and the check that it is the source's. */
   transcriptUrl?: string;
   /** The recording, for Listen. */
   audioUrl?: string;
@@ -52,20 +54,57 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
   hint?: React.ReactNode;
   onName: (label: string, person: Person | null) => Promise<void>;
   onChanged: () => void;
-}) {
+}
+
+/** One owner per source of everything naming holds: the rows, the actions, the error, the clip and a pending consent. */
+interface NamingState {
+  options: SpeakerNamingOptions;
+  rows: SpeakerRow[];
+  pending: SpeakerRow[];
+  /** The labels of the transcript text, and whether that text is the source's transcript. */
+  naming: LabelNaming;
+  busy: boolean;
+  error: string | null;
+  /** Recognize known voices is on. */
+  voicesEnabled: boolean;
+  /** All a row needs, for `label`. */
+  rowProps: (row: SpeakerRow, onRemember?: () => void) => SpeakerRowProps;
+  acceptAll: () => void;
+  /** The label whose popover is open, and the occurrence it was opened from. */
+  opened: { label: string; anchor: HTMLElement } | null;
+  openLabel: (label: string, anchor: HTMLElement) => void;
+  closeLabel: () => void;
+}
+
+const NamingContext = React.createContext<NamingState | null>(null);
+
+/**
+ * The naming of one source (a recording in the queue, a Transcribe again version, or a reviewed meeting's original
+ * transcript of one recording) for everything inside: the panel (`SpeakerNamingPanel`) and the speaker labels of the
+ * transcript (`SpeakerLabel`), which open a popover with that speaker's row. Both use the same actions, so the
+ * stale-write checks, consent and retraction stay one path.
+ *
+ * Give it `key={namingSourceKey(source)}`: whatever is open, typed, heard or waiting for consent belongs to that one
+ * source and must not carry over to another recording or a transcript made again.
+ */
+export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOptions & { children: React.ReactNode }) {
   const { t } = useLanguage();
+  const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
   const peopleVersion = useDataVersion('stakeholders');
   const voicesVersion = useDataVersion('voiceprints');
   const settingsVersion = useDataVersion('transcription');
   const { data: people } = useApi<Stakeholder[]>('/api/stakeholders?type=people', [peopleVersion]);
   const { data: voices, refetch: refetchVoices } = useApi<Voiceprints>('/api/voiceprints', [voicesVersion, settingsVersion]);
-  const evidence = useEvidence(transcriptUrl);
+  const text = useTranscriptCheck(transcriptUrl, source.transcript_sha256);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [asking, setAsking] = React.useState<SpeakerRow | null>(null);
-  const [open, setOpen] = React.useState<boolean | null>(null);
+  const [opened, setOpened] = React.useState<{ label: string; anchor: HTMLElement } | null>(null);
+  // Where focus goes once the consent dialog closes: the label it was asked from, when it was.
+  const consentReturn = React.useRef<HTMLElement | null>(null);
   const clip = useClip(audioUrl);
 
+  const labels = namingLabels(options.labels, text.labels, text.verified);
   const rows = speakerRows({ labels, names, suggestions, rememberable, people: people ?? [], prints: voices?.prints ?? [], enabled: Boolean(voices?.enabled) && editable });
   const choices = speakerChoices(participants, people ?? []);
   const expected = new Set(participants.map((p) => p.ref ?? `name:${p.name.toLowerCase()}`));
@@ -77,8 +116,6 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
   // Scoped to this transcript: another recording or version with the same label and person keeps its hint.
   const hintKey = (h: NonNullable<typeof left>) => JSON.stringify([source, h.label, h.person.ref ?? h.person.name]);
   const invitee = left && dismissedHint !== hintKey(left) ? left : null;
-  // Folded once everyone is named and nothing waits: the transcript is what is left to read.
-  const expanded = open ?? (rows.some((r) => !r.named) || pending.length > 0);
 
   const run = async (what: () => Promise<unknown>) => {
     setError(null);
@@ -96,63 +133,178 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
     }
   };
   const use = (row: SpeakerRow) => apiPost('/api/voiceprints/suggestions/use', { source, label: row.label, ref: row.suggestion!.ref, model_sha256: modelSha });
-  const acceptAll = () => run(async () => { for (const row of pending) await use(row); });
+  const closeConsent = () => {
+    setAsking(null);
+    const back = consentReturn.current;
+    consentReturn.current = null;
+    // After the dialog has gone and given focus back to what is left of the popover: the label it was asked from.
+    if (back) window.setTimeout(() => { if (document.contains(back)) back.focus(); }, 0);
+  };
 
+  const state: NamingState = {
+    options, rows, pending, busy, error, opened, voicesEnabled: Boolean(voices?.enabled),
+    naming: { labels, editable, verified: text.verified },
+    rowProps: (row, onRemember) => ({
+      row, evidence: text.evidence.get(row.label), editable, busy,
+      invitee: invitee?.label === row.label ? invitee.person : null,
+      onUseInvitee: () => invitee && void run(() => onName(row.label, invitee.person)),
+      onDismissInvitee: () => invitee && setDismissedHint(hintKey(invitee)),
+      options: personOptions({ label: row.label, choices, expected, names }),
+      listening: clip.playing === row.label, canListen: Boolean(audioUrl),
+      onListen: (at) => clip.toggle(row.label, at),
+      onPick: (person) => void run(() => onName(row.label, person)),
+      onPickValue: (value) => personOf(value, choices, names),
+      onUse: () => void run(() => use(row)),
+      onDismiss: () => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label })),
+      onRemember: () => { setError(null); onRemember?.(); setAsking(row); },
+    }),
+    acceptAll: () => void run(async () => { for (const row of pending) await use(row); }),
+    openLabel: (label, anchor) => setOpened((o) => (o?.label === label && o.anchor === anchor ? null : { label, anchor })),
+    closeLabel: () => setOpened(null),
+  };
+
+  const openRow = opened ? rows.find((r) => r.label === opened.label) : undefined;
+  return (
+    <NamingContext.Provider value={state}>
+      {children}
+      {opened && openRow && (
+        <Popover anchor={opened.anchor} title={t('speakerNaming.whoIsThisSpeaker', { label: openRow.label })} onClose={state.closeLabel}>
+          <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
+            {error && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{error}</Notice>}
+            <SpeakerRowControls {...state.rowProps(openRow, () => {
+              // Only one dialog holds the focus: the popover closes, the consent dialog opens, and focus comes back
+              // to the label it was opened from.
+              consentReturn.current = opened.anchor;
+              setOpened(null);
+            })} layout="stacked" />
+            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('speakerNaming.everyLineOfThisSpeaker')}</p>
+          </div>
+        </Popover>
+      )}
+      {asking && voices && (
+        <RememberVoiceDialog error={error} row={asking} evidence={text.evidence.get(asking.label)} consentText={voices.consent_text} busy={busy} minSeconds={voices.min_seconds}
+          onCancel={closeConsent}
+          onConfirm={() => void run(async () => { await apiPost('/api/voiceprints', { source, label: asking.label, consent: true, consent_ref: asking.named!.ref }); closeConsent(); })} />
+      )}
+    </NamingContext.Provider>
+  );
+}
+
+/**
+ * The speakers of one transcript, one row each: who it is (a picker, expected people first), what they first said and
+ * a short clip to listen to, a "Sounds like" suggestion from remembered voices with Use and Not them, and Remember
+ * voice, which asks for that person's consent first. Everything about a speaker stays in its own row, so with many
+ * people it is always clear which suggestion or action belongs to whom. Used for a recording in the queue, for a
+ * Transcribe again version of a kept meeting and for a reviewed meeting's original transcript; `source` says which.
+ *
+ * Inside a `SpeakerNamingProvider` it shows that provider's source. With `foldWhenReadable`, it starts folded to its
+ * summary line once the transcript below can be named line by line.
+ */
+export function SpeakerNamingPanel({ foldWhenReadable = false }: { foldWhenReadable?: boolean }) {
+  const { t } = useLanguage();
+  const state = React.useContext(NamingContext);
+  const [open, setOpen] = React.useState<boolean | null>(null);
+  if (!state) return null;
+  const { options: { title, hint, voiceNote, editable }, rows, pending, busy, error } = state;
+  if (rows.length === 0) return null;
+  const readable = foldWhenReadable && editable && state.naming.verified;
+  // Folded once everyone is named and nothing waits, or when the transcript itself names: the transcript is what is
+  // left to read.
+  const expanded = open ?? (!readable && (rows.some((r) => !r.named) || pending.length > 0));
   return (
     <section aria-label={title ?? t('updateDetail.speakers2')} className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
         <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>{title ?? t('updateDetail.speakers2')}</span>
         <span role="status" style={{ flex: '1 1 200px', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{speakersSummary(rows)}</span>
         {editable && expanded && pending.length > 1 && (
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void acceptAll()}>{rich(t, 'speakerNaming.useAllSuggestions', { length: pending.length })}</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={state.acceptAll}>{rich(t, 'speakerNaming.useAllSuggestions', { length: pending.length })}</Button>
         )}
         <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>{expanded ? t('speakerNaming.hideSpeakers') : editable ? t('speakerNaming.editSpeakers') : t('speakerNaming.showSpeakers')}</Button>
       </div>
+      {readable && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('speakerNaming.selectASpeakerInThe')}</p>}
       {hint && expanded && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{hint}</p>}
-      {voiceNote && expanded && editable && voices?.enabled && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{voiceNote}</p>}
-      {error && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{error}</Notice>}
+      {voiceNote && expanded && editable && state.voicesEnabled && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{voiceNote}</p>}
+      {error && !state.opened && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{error}</Notice>}
       {expanded && (
         <ul className="gtd-list" aria-label={t('speakerNaming.speakersOfThisTranscript')} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}>
           {rows.map((row) => (
-            <SpeakerRowView key={row.label} row={row} evidence={evidence.get(row.label)} editable={editable} busy={busy}
-              invitee={invitee?.label === row.label ? invitee.person : null}
-              onUseInvitee={() => invitee && void run(() => onName(row.label, invitee.person))}
-              onDismissInvitee={() => invitee && setDismissedHint(hintKey(invitee))}
-              options={personOptions({ label: row.label, choices, expected, names })}
-              listening={clip.playing === row.label} canListen={Boolean(audioUrl)}
-              onListen={(at) => clip.toggle(row.label, at)}
-              onPick={(person) => void run(() => onName(row.label, person))}
-              onPickValue={(value) => personOf(value, choices, names)}
-              onUse={() => void run(() => use(row))}
-              onDismiss={() => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label }))}
-              onRemember={() => { setError(null); setAsking(row); }} />
+            <li key={row.label} className="gtd-list__row">
+              <SpeakerRowControls {...state.rowProps(row)} />
+            </li>
           ))}
         </ul>
-      )}
-      {asking && voices && (
-        <RememberVoiceDialog error={error} row={asking} evidence={evidence.get(asking.label)} consentText={voices.consent_text} busy={busy} minSeconds={voices.min_seconds}
-          onCancel={() => setAsking(null)}
-          onConfirm={() => void run(async () => { await apiPost('/api/voiceprints', { source, label: asking.label, consent: true, consent_ref: asking.named!.ref }); setAsking(null); })} />
       )}
     </section>
   );
 }
 
-/** One speaker: who they are and what helps tell (left), then what can be done (right). Wraps on a phone. */
-function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember }: {
+/**
+ * A speaker label on a transcript line ("Speaker 3", or the name given): a button that opens that speaker's row in a
+ * popover when the label can be named here, else the label as text. `name` is the name shown for it, if any.
+ */
+export function SpeakerLabel({ label, name }: { label: string; name?: string | undefined }) {
+  const state = React.useContext(NamingContext);
+  const target = labelTarget(label, state?.naming ?? null);
+  // The same speaker is on many lines: only the line it was opened from is the expanded one.
+  const [mine, setMine] = React.useState<HTMLElement | null>(null);
+  return (
+    <SpeakerLabelView label={label} name={name} nameable={target === 'name'} expanded={Boolean(mine && state?.opened?.anchor === mine)}
+      onOpen={(anchor) => { setMine(anchor); state?.openLabel(label, anchor); }} />
+  );
+}
+
+/** How a speaker label looks: the name (with the label after it), or the label; a button when it can be named. */
+export function SpeakerLabelView({ label, name, nameable, expanded = false, onOpen }: {
+  label: string; name?: string | undefined; nameable: boolean; expanded?: boolean; onOpen?: (anchor: HTMLElement) => void;
+}) {
+  const { t } = useLanguage();
+  const shown = <>{name ?? label}{name && <span style={{ fontWeight: 400, color: 'var(--color-text-muted)' }}> ({label})</span>}</>;
+  return (
+    <span style={{ fontWeight: 600, marginRight: 'var(--space-1)' }}>
+      {nameable ? (
+        <Button size="sm" variant="ghost" className="gtd-reading-box__speaker" aria-haspopup="dialog" aria-expanded={expanded}
+          aria-label={name ? t('speakerNaming.labelNamedChange', { label, name }) : t('speakerNaming.labelNotNamedYet', { label })}
+          onClick={(e) => onOpen?.(e.currentTarget)}>
+          {shown}
+        </Button>
+      ) : shown}:
+    </span>
+  );
+}
+
+/**
+ * A row of one source's naming, by label, inside its `SpeakerNamingProvider`: for a page that lists speakers its own
+ * way (a list of voices still to remember across meetings), with the same actions and consent as the panel.
+ */
+export function NamingRow({ label, layout }: { label: string; layout?: 'row' | 'stacked' }) {
+  const state = React.useContext(NamingContext);
+  const row = state?.rows.find((r) => r.label === label);
+  return state && row ? <SpeakerRowControls {...state.rowProps(row)} {...(layout ? { layout } : {})} /> : null;
+}
+
+/** Everything one speaker's row shows and does. Plain props: a row can be used wherever a speaker is named. */
+export interface SpeakerRowProps {
   row: SpeakerRow; evidence: SpeakerEvidence | undefined; editable: boolean; busy: boolean;
   /** The only expected person not named yet, offered for this speaker (from the meeting's people, not a voice). */
   invitee: Person | null; onUseInvitee: () => void; onDismissInvitee: () => void;
-  options: { value: string; label: string; group?: string }[];
+  options: Option[];
   listening: boolean; canListen: boolean; onListen: (at: number) => void;
   onPick: (person: Person | null) => void; onPickValue: (value: string) => Person | null;
   onUse: () => void; onDismiss: () => void; onRemember: () => void;
-}) {
+}
+
+/**
+ * One speaker: who they are and what helps tell (left), then what can be done (right): the picker, Listen, a
+ * suggestion with Use and Not them, and Remember voice. Wraps on a phone; `stacked` puts the parts under each other,
+ * for a popover. The caller gives the frame (a list row, a popover).
+ */
+export function SpeakerRowControls({ row, evidence, editable, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row' }: SpeakerRowProps & { layout?: 'row' | 'stacked' }) {
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
   const hintId = React.useId();
   const [typed, setTyped] = React.useState('');
   const at = evidence ? secondsOfTime(evidence.first.time) : null;
+  const stacked = layout === 'stacked';
   const pick = (value: string) => {
     if (value === SOMEONE_ELSE) { setTyped(''); setTyping(true); return; }
     setTyping(false);
@@ -161,8 +313,8 @@ function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, 
   const saveTyped = () => { if (typed.trim()) { onPick({ name: typed.trim() }); setTyping(false); } };
   const name = row.named?.ref === 'me' ? t('updateDetail.you2') : row.named?.name;
   return (
-    <li className="gtd-list__row" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)' }}>
-      <div style={{ flex: '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', alignItems: 'stretch' } : {}) }}>
+      <div style={{ flex: stacked ? '0 0 auto' : '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
           <span className="gtd-chip">{row.label}</span>
           <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: name ? 'var(--color-text)' : 'var(--color-text-muted)' }}>{name ?? t('speakerNaming.notNamedYet')}</span>
@@ -182,7 +334,7 @@ function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, 
           </p>
         )}
       </div>
-      <div style={{ flex: '0 1 300px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+      <div style={{ flex: stacked ? '0 0 auto' : '0 1 300px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
         {editable && row.suggestion && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', background: 'var(--color-accent-subtle)', fontSize: 'var(--text-sm)' }}>
             <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{row.suggestion.name}</strong> })}</span>
@@ -214,23 +366,32 @@ function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, 
           </Button>
         )}
       </div>
-    </li>
+    </div>
   );
 }
 
-/** Each speaker's first words, from the transcript; empty while it loads or when it cannot be read. */
-function useEvidence(url: string | undefined): Map<string, SpeakerEvidence> {
-  const [evidence, setEvidence] = React.useState<Map<string, SpeakerEvidence>>(new Map());
+/**
+ * The transcript at `url` as the page reads it: each speaker's first words, its labels, and whether it is the transcript
+ * with `sha256` (names are saved for that hash only, so only that text may be named line by line). Empty while it
+ * loads or when it cannot be read.
+ */
+function useTranscriptCheck(url: string | undefined, sha256: string): { evidence: Map<string, SpeakerEvidence>; labels: string[]; verified: boolean } {
+  const [read, setRead] = React.useState<{ evidence: Map<string, SpeakerEvidence>; labels: string[]; verified: boolean }>({ evidence: new Map(), labels: [], verified: false });
   React.useEffect(() => {
     if (!url) return undefined;
     const abort = new AbortController();
     fetch(url, { signal: abort.signal })
-      .then((res) => (res.ok ? res.text() : ''))
-      .then((text) => { if (!abort.signal.aborted) setEvidence(speakerEvidence(transcriptParts(text) ?? [])); })
+      .then((res) => (res.ok ? res.text() : null))
+      .then(async (text) => {
+        if (text === null) return;
+        const parts = transcriptParts(text) ?? [];
+        const verified = (await textSha256(text)) === sha256;
+        if (!abort.signal.aborted) setRead({ evidence: speakerEvidence(parts), labels: parts.flatMap((p) => (p.speaker ? [p.speaker] : [])), verified });
+      })
       .catch(() => {});
     return () => abort.abort();
-  }, [url]);
-  return evidence;
+  }, [url, sha256]);
+  return read;
 }
 
 /** One short clip at a time from the recording: a speaker's first words, to recognise the voice. */

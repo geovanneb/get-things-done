@@ -56,6 +56,7 @@
     "test:transcription-progress": "tsx src/utils/transcriptionProgress.test.ts",
     "test:speaker-choices": "tsx src/utils/speakerChoices.test.ts",
     "test:voiceprints": "tsx --test src/utils/voiceprints.test.ts src/utils/remainingInvitee.test.ts",
+    "test:speaker-labels": "tsx src/utils/speakerLabels.test.ts && tsx src/components/meetings/SpeakerLabel.test.tsx",
     "test:auto-prepare": "tsx src/utils/autoPrepare.test.ts",
     "test:problem-fix": "tsx src/utils/problemFix.test.ts",
     "test:process-now": "tsx src/utils/processNow.test.ts",

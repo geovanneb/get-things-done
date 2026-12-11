@@ -131,13 +131,12 @@ export function personOf(value: string, choices: { person: { name: string; ref?:
   return value.startsWith('name:') ? { name: value.slice(5) } : null;
 }
 
-/** One line on where naming stands: "4 speakers · 2 named · 1 suggestion to review". */
+/** One line on where naming stands: "2 of 4 speakers named · 1 suggestion to review". */
 export function speakersSummary(rows: Pick<SpeakerRow, 'named' | 'suggestion'>[]): string {
   const named = rows.filter((r) => r.named).length;
   const suggested = rows.filter((r) => !r.named && r.suggestion).length;
   return [
-    `${rows.length} ${rows.length === 1 ? 'speaker' : 'speakers'}`,
-    named === rows.length ? tr('voiceprints.allNamed') : tr('voiceprints.named', { named }),
+    named === rows.length ? tr('voiceprints.allSpeakersNamed', { count: rows.length }) : tr('voiceprints.namedOfSpeakers', { count: rows.length, named }),
     ...(suggested ? [tr('voiceprints.suggestionsToReview', { count: suggested })] : []),
   ].join(' · ');
 }

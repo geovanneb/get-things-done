@@ -6,6 +6,7 @@ import Notice from '@/components/common/Notice';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import { SearchInput } from '@/components/common/Input';
 import { copyText } from '@/components/context-updates/shared';
+import { SpeakerLabel } from './SpeakerNaming';
 import { clockLine, transcriptTurns, type TranscriptPart } from '@/utils/transcriptReading';
 
 /** `00:12:30` in seconds. */
@@ -13,7 +14,9 @@ const secondsOf = (time: string) => time.split(':').reduce((total, part) => tota
 
 /**
  * One transcript or set of notes of a meeting, read in place: the turns of a transcript with their time and speaker,
- * or the text as it is. Give it a `key` per file, so what is shown is always of that file. Read-only.
+ * or the text as it is. Give it a `key` per file, so what is shown is always of that file. Read-only, apart from the
+ * speaker labels: inside a `SpeakerNamingProvider` for this very transcript, a label that can be named there is a button
+ * that names that speaker (see `SpeakerLabel`).
  *
  * With `audio` (the recording the transcript was made from, while it is kept), a player is shown above the text, each
  * time plays the recording from there, and the turn being heard is marked.
@@ -99,11 +102,7 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
               {playing
                 ? <Button size="sm" variant="ghost" className="gtd-reading-box__time" aria-label={t('meetingText.playFrom', { clockLine: clockLine(p.time) })} onClick={() => playFrom(p.time)}>{clockLine(p.time)}</Button>
                 : <span className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', marginRight: 'var(--space-2)' }}>{clockLine(p.time)}</span>}
-              {p.speaker && (
-                <span style={{ fontWeight: 600, marginRight: 'var(--space-1)' }}>
-                  {names[p.speaker] ?? p.speaker}{names[p.speaker] && <span style={{ fontWeight: 400, color: 'var(--color-text-muted)' }}> ({p.speaker})</span>}:
-                </span>
-              )}
+              {p.speaker && <SpeakerLabel label={p.speaker} name={names[p.speaker]} />}
               {p.text}
             </p>
           ))}
