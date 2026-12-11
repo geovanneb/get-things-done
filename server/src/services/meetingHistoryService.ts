@@ -401,7 +401,10 @@ export class MeetingHistoryService {
     const original = meeting.record ? update.meeting_records.find((r) => r.id === meeting.record!.id) ?? null : null;
     const chain = chainOf(update, meeting, await contextUpdates.list());
     // The current version of the record: a correction's once one counts, else the original.
-    const record = chain?.head && chain.head.update_id !== update.id ? chain.head_record : original;
+    const corrected = chain?.head && chain.head.update_id !== update.id && chain.head_record ? structuredClone(chain.head_record) : null;
+    // A correction's record says which people and tasks still exist, as the original does (read through its update).
+    if (corrected) await contextUpdates.markLinkedPeople([corrected]);
+    const record = chain?.head && chain.head.update_id !== update.id ? corrected : original;
     const linked = new Set(heldMeetings(update).map((h) => h.record?.id).filter(Boolean));
     return {
       meeting: summary(update, meeting, present, chain),
