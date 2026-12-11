@@ -1,7 +1,7 @@
 /**
  * Unit tests for the run-finished notices (#246). Run with `npm run test:run-notices --workspace=ui`.
  */
-import { anotherTabInFront, claimNotice, cleanTitle, endedRunView, finishedRun, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
+import { anotherTabInFront, claimNotice, cleanTitle, endedRunView, finishedRun, type EndedRunFacts, type ProposalNow, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -30,15 +30,35 @@ check('one change, and none', words(noticeFor('CU-2026-0001', '/w', run('analyze
 check('the update not read: never said as "no changes"', words(noticeFor('CU-2026-0001', '/w', run('analyze', 'succeeded'), null))?.body === 'the analysis finished. Open it to review.');
 check('an apply: applied', words(noticeFor('CU-2026-0001', '/w', run('apply', 'succeeded'), sync))?.title === 'CU-2026-0001 is applied');
 {
-  // A failed dashboard run asks for action only while its step is still to do; afterwards it is history.
-  const views = (command: 'analyze' | 'apply', statuses: string[]) => statuses.map((s) => endedRunView(command, 'failed', s)).join(',');
-  check('a failed analysis asks for action while the update is ready or analyzing, history once reviewed or done',
-    views('analyze', ['ready', 'analyzing', 'in_review', 'approved', 'applying', 'done']) === 'action,action,history,history,history,history');
-  check('a failed apply asks for action while approved or applying, history once done',
-    views('apply', ['approved', 'applying', 'done']) === 'action,action,history');
+  // A failed dashboard run asks for action only while its step is still to do; afterwards it is history, unless what it
+  // left still needs the user.
+  const failed = (command: 'analyze' | 'apply', reason?: EndedRunFacts['reason']): EndedRunFacts => ({ command, status: 'failed', ...(reason ? { reason } : {}) });
+  const kinds = (run: EndedRunFacts, statuses: string[], proposals: ProposalNow[] = []) => statuses.map((s) => {
+    const v = endedRunView(run, s, proposals);
+    return v ? (v.kind === 'history' ? `history:${v.after}` : v.kind) : 'none';
+  }).join(',');
+  const accepted: ProposalNow[] = [{ id: 'P-01', decision: 'accepted', outcome: 'applied' }];
+  check('a failed analysis asks for action while ready or analyzing, history once analyzed another way',
+    kinds(failed('analyze'), ['ready', 'analyzing', 'in_review', 'approved', 'applying', 'done']) === 'action,action,history:completed,history:completed,history:completed,history:completed');
+  check('a failed apply asks for action while approved or applying, history once applied',
+    kinds(failed('apply'), ['approved', 'applying', 'done'], accepted) === 'action,action,history:completed');
+  check('a failed apply, then back to review or reopened: neutral history, never "done since"',
+    kinds(failed('apply'), ['in_review', 'ready', 'analyzing'], accepted) === 'history:earlier,history:earlier,history:earlier');
+  check('a failed apply, then the update closed without applying: said so',
+    kinds(failed('apply'), ['done'], [{ id: 'P-01', decision: 'rejected', outcome: 'skipped' }]) === 'history:closed');
   check('a stopped run follows the same rule; a run that succeeded or is going is neither',
-    endedRunView('analyze', 'cancelled', 'done') === 'history' && endedRunView('analyze', 'cancelled', 'ready') === 'action'
-    && endedRunView('apply', 'succeeded', 'done') === null && endedRunView('apply', 'running', 'applying') === null);
+    endedRunView({ command: 'analyze', status: 'cancelled' }, 'done')?.kind === 'history' && endedRunView({ command: 'analyze', status: 'cancelled' }, 'ready')?.kind === 'action'
+    && endedRunView({ command: 'apply', status: 'succeeded' }, 'done') === null && endedRunView({ command: 'apply', status: 'running' }, 'applying') === null);
+  // Outcomes that still need the user.
+  const missing = failed('apply', { code: 'outcomes_missing', proposals: ['P-01', 'P-02'] });
+  const still = endedRunView(missing, 'done', [{ id: 'P-01', decision: 'accepted', outcome: 'applied' }, { id: 'P-02', decision: 'accepted', outcome: '' }]);
+  check('a done update with accepted changes not recorded as applied keeps a review warning, for those still open',
+    still?.kind === 'review' && still.proposals.join(',') === 'P-02', JSON.stringify(still));
+  check('once each has its outcome, the earlier failure is history',
+    endedRunView(missing, 'done', [{ id: 'P-01', decision: 'accepted', outcome: 'applied' }, { id: 'P-02', decision: 'accepted', outcome: 'merged' }])?.kind === 'history');
+  const errorAtEnd = failed('analyze', { code: 'error_at_end' });
+  check('proposals from an analysis that ended with an error: a review warning while in review, history once approved',
+    kinds(errorAtEnd, ['in_review', 'approved', 'done'], accepted) === 'review,history:completed,history:completed');
 }
 check('a failure says to open it', words(noticeFor('CU-2026-0001', '/w', run('analyze', 'failed'), sync))?.title === 'The analysis of CU-2026-0001 did not finish');
 check('a run the user stopped, or still going, says nothing', noticeFor('CU-2026-0001', '/w', run('apply', 'cancelled'), sync) === null && noticeFor('CU-2026-0001', '/w', run('apply', 'running'), sync) === null);

@@ -769,6 +769,12 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
     target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
   }, [askedMeeting, revealed, data]);
 
+  /** An earlier run left changes to check: the proposals come into view. */
+  const showProposals = () => {
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    document.getElementById('review-proposals')?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  };
+
   /** A start from the sticky bar failed: the box, with its message, comes into view. */
   const showNextBox = () => {
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -1080,7 +1086,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
         {/* One primary action (#246): the dashboard runs it, the command one click away under "Or run it yourself";
             when the dashboard cannot run it, copying the command is the main action, with the reason. */}
         {['ready', 'analyzing', 'in_review'].includes(u.status) && (
-          <AnalysisRun ref={runRef} startable={!u.follow_up_problem} updateId={u.id} status={u.status} onChange={changed} onRunning={setRunning} onAction={setNextAction} onStartFailed={showNextBox}
+          <AnalysisRun ref={runRef} startable={!u.follow_up_problem} updateId={u.id} status={u.status} onChange={changed} onRunning={setRunning} onAction={setNextAction} onStartFailed={showNextBox} proposals={u.proposals} onReview={showProposals}
             {...(u.status === 'ready' && !u.follow_up_problem ? { manual: (emphasis: boolean) => (
               <>
                 {/* When the dashboard cannot run it, opening the assistant with the request sent is the main action. */}
@@ -1099,7 +1105,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
           </>
         )}
         {['approved', 'applying', 'done'].includes(u.status) && (
-          <AnalysisRun ref={runRef} startable={!u.follow_up_problem} updateId={u.id} status={u.status} onChange={changed} onRunning={setRunning} onAction={setNextAction} onStartFailed={showNextBox}
+          <AnalysisRun ref={runRef} startable={!u.follow_up_problem} updateId={u.id} status={u.status} onChange={changed} onRunning={setRunning} onAction={setNextAction} onStartFailed={showNextBox} proposals={u.proposals} onReview={showProposals}
             {...(u.status === 'approved' && !u.follow_up_problem ? { manual: (emphasis: boolean) => (
               <>
                 {/* When the dashboard cannot run it, opening the assistant with the request sent is the main action. */}

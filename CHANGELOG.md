@@ -31,6 +31,10 @@ minor versions may include breaking changes.
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
 - A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
   way: the failure is kept as a short note of what happened, with nothing to fix.
+- An update no longer asks you to fix an analysis or apply that failed earlier once the update has moved past that
+  step: the failure is kept as a short note in your language, saying what happened since (done another way, gone back
+  to an earlier step, or closed without applying). What still needs you stays a visible warning: accepted changes the
+  apply did not record as applied, or proposals from an analysis that ended with an error, with a way to check them.
 - A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
   correction itself does, instead of linking to the missing task. The recorded link is kept.
 - Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
