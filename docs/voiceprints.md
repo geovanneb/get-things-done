@@ -54,6 +54,19 @@ Stakeholders with a remembered voice carry a **Voice remembered** tag in the lis
 - **Backups.** System backups (Time Machine and the like) include `~/.gtd`, so a forgotten voice may still be in
   an older backup.
 
+## Which speakers are shown
+
+Speaker detection, set to tell similar voices apart, also splits one person into many voices, most of them a
+"yes" or one word (#481). After it, the worker joins them (`server/src/services/transcription/merge.ts`): each
+detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
+groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
+that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
+never joined. A voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short
+recording), get no label: short sounds and backchannels are not shown as speakers. Measured on six public AMI meetings
+with four people each: 25.5 labels per meeting before, 4.0 after, with the same share of speech under someone else's
+label (2.1%); a private two-person recording went from 79 labels to 2. Suggestions and remembered samples use the
+joined speakers, so they match the labels shown.
+
 ## Which speech is used
 
 Transcript lines are not clean samples: each decoded part gets one speaker even with a minority second voice,

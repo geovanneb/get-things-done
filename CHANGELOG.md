@@ -10,6 +10,12 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
+  two-person meeting could show dozens of labels, most holding a single word. Parts of a recording that sound like the
+  same person are now joined under one label, and short sounds and backchannels are no longer shown as speakers. On
+  public four-person test meetings the labels went from about 25 to about 4 per meeting with no more speech under the
+  wrong person; a private two-person recording went from 79 to 2.
+
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
   never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as

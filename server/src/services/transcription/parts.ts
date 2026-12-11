@@ -58,19 +58,28 @@ export interface SpeakerTurn { start: number; end: number; speaker: number }
 /** A voice heard for less than this in the whole recording is a sound, a cough or a click: it gets no label. */
 const LEAST_SPEECH = 2;
 
+/**
+ * The engine's turns with sound times only, ended at the end of the recording, in order. `speaker` is still the
+ * engine's own cluster number here, which may be 0 for a real voice: it is not yet the transcript's speaker 0.
+ */
+export function soundTurns(raw: readonly { start: number; end: number; speaker: number }[], seconds: number): SpeakerTurn[] {
+  return raw
+    .filter((t) => Number.isFinite(t.start) && Number.isFinite(t.end) && Number.isInteger(t.speaker) && t.start >= 0 && t.end > t.start && t.start < seconds)
+    .map((t) => ({ start: t.start, end: Math.min(t.end, seconds), speaker: t.speaker }))
+    .sort((a, b) => a.start - b.start);
+}
+
 /** The engine's turns in order, with sound times only, numbered by who speaks first. */
 export function speakerTurns(raw: readonly { start: number; end: number; speaker: number }[], seconds: number): SpeakerTurn[] {
   const labels = new Map<number, number>();
-  const sound = raw.filter((t) => Number.isFinite(t.start) && Number.isFinite(t.end) && Number.isInteger(t.speaker) && t.start >= 0 && t.end > t.start && t.start < seconds);
+  const sound = soundTurns(raw, seconds);
   const talk = new Map<number, number>();
-  for (const t of sound) talk.set(t.speaker, (talk.get(t.speaker) ?? 0) + Math.min(t.end, seconds) - t.start);
-  return sound
-    .sort((a, b) => a.start - b.start)
-    .map((t) => {
-      if (talk.get(t.speaker)! < LEAST_SPEECH) return { start: t.start, end: Math.min(t.end, seconds), speaker: 0 };
-      if (!labels.has(t.speaker)) labels.set(t.speaker, labels.size + 1);
-      return { start: t.start, end: Math.min(t.end, seconds), speaker: labels.get(t.speaker)! };
-    });
+  for (const t of sound) talk.set(t.speaker, (talk.get(t.speaker) ?? 0) + t.end - t.start);
+  return sound.map((t) => {
+    if (talk.get(t.speaker)! < LEAST_SPEECH) return { ...t, speaker: 0 };
+    if (!labels.has(t.speaker)) labels.set(t.speaker, labels.size + 1);
+    return { ...t, speaker: labels.get(t.speaker)! };
+  });
 }
 
 /** Where one voice gives way to another. */

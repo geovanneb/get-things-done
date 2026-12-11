@@ -23,8 +23,9 @@ const EDGE_SECONDS = 0.2;
  * The stretches where `voice` speaks and no other sound of the diarization does, cut to sample size. Diarization keeps
  * overlapping turns of two voices; the transcript does not (it gives each part one speaker), which is why samples are
  * taken from these turns and never from the transcript's lines. The longest go first, up to the caps, returned in time order.
+ * `limits`: other caps than a remembered voice's (joining the parts of one voice, see merge.ts, takes more samples).
  */
-export function cleanIntervals(turns: readonly SpeakerTurn[], voice: number): Interval[] {
+export function cleanIntervals(turns: readonly SpeakerTurn[], voice: number, limits: { samples: number; seconds: number } = { samples: MAX_VOICE_SAMPLES, seconds: MAX_VOICE_SECONDS }): Interval[] {
   if (voice <= 0) return [];
   const others = turns.filter((t) => t.speaker !== voice);
   const pieces: Interval[] = [];
@@ -49,7 +50,7 @@ export function cleanIntervals(turns: readonly SpeakerTurn[], voice: number): In
   const chosen: Interval[] = [];
   let total = 0;
   for (const p of [...pieces].sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start)) {
-    if (chosen.length >= MAX_VOICE_SAMPLES || total >= MAX_VOICE_SECONDS) break;
+    if (chosen.length >= limits.samples || total >= limits.seconds) break;
     chosen.push(p);
     total += p.end - p.start;
   }
