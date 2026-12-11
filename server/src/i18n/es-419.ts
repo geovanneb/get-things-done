@@ -676,6 +676,8 @@ export default {
   "analysisRun.oneRunAtATime": "El panel ejecuta una a la vez, así que esta empieza sola cuando le toque. Puedes salir de esta página. Las ejecuciones en espera no se conservan si el panel se reinicia: en ese caso, ejecútala de nuevo.",
   "analysisRun.waitingRunWasForgotten": "La ejecución en espera ya no está en la fila y no empezó, por ejemplo porque el panel se reinició o hay otro espacio de trabajo abierto. Las ejecuciones en espera no se conservan. Ejecútala de nuevo.",
   "analysisRun.didNotStart": "{noun}: no empezó",
+  "analysisRun.earlierRunDidNotFinish": "Antes, el {noun} desde el panel no terminó ({ended_at}). Este paso ya se completó después, así que no hay nada que corregir.",
+  "analysisRun.whatItSaid": "Mensaje",
   "diff.noDifferenceFromTheCurrent": "No hay diferencias con el archivo actual.",
   "diff.showUnchangedLines": "Mostrar {amount} líneas sin cambios",
   "importUpdateModal.isLargerThan50Mb": "{name} pesa más de 50 MB",

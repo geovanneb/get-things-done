@@ -29,6 +29,8 @@ minor versions may include breaking changes.
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
+- A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
+  way: the failure is kept as a short note of what happened, with nothing to fix.
 
 ## [1.1.0] - 2026-12-11
 

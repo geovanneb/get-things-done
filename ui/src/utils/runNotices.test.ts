@@ -1,7 +1,7 @@
 /**
  * Unit tests for the run-finished notices (#246). Run with `npm run test:run-notices --workspace=ui`.
  */
-import { anotherTabInFront, claimNotice, cleanTitle, finishedRun, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
+import { anotherTabInFront, claimNotice, cleanTitle, endedRunView, finishedRun, markFront, noticeFor, noticeKey, noticeWords, waitingOutcome, type RunRecord } from './runNotices';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -29,6 +29,17 @@ check('one change, and none', words(noticeFor('CU-2026-0001', '/w', run('analyze
   && words(noticeFor('CU-2026-0001', '/w', run('analyze', 'succeeded'), { ...sync, proposals: 0 }))?.body.endsWith('no changes.') === true);
 check('the update not read: never said as "no changes"', words(noticeFor('CU-2026-0001', '/w', run('analyze', 'succeeded'), null))?.body === 'the analysis finished. Open it to review.');
 check('an apply: applied', words(noticeFor('CU-2026-0001', '/w', run('apply', 'succeeded'), sync))?.title === 'CU-2026-0001 is applied');
+{
+  // A failed dashboard run asks for action only while its step is still to do; afterwards it is history.
+  const views = (command: 'analyze' | 'apply', statuses: string[]) => statuses.map((s) => endedRunView(command, 'failed', s)).join(',');
+  check('a failed analysis asks for action while the update is ready or analyzing, history once reviewed or done',
+    views('analyze', ['ready', 'analyzing', 'in_review', 'approved', 'applying', 'done']) === 'action,action,history,history,history,history');
+  check('a failed apply asks for action while approved or applying, history once done',
+    views('apply', ['approved', 'applying', 'done']) === 'action,action,history');
+  check('a stopped run follows the same rule; a run that succeeded or is going is neither',
+    endedRunView('analyze', 'cancelled', 'done') === 'history' && endedRunView('analyze', 'cancelled', 'ready') === 'action'
+    && endedRunView('apply', 'succeeded', 'done') === null && endedRunView('apply', 'running', 'applying') === null);
+}
 check('a failure says to open it', words(noticeFor('CU-2026-0001', '/w', run('analyze', 'failed'), sync))?.title === 'The analysis of CU-2026-0001 did not finish');
 check('a run the user stopped, or still going, says nothing', noticeFor('CU-2026-0001', '/w', run('apply', 'cancelled'), sync) === null && noticeFor('CU-2026-0001', '/w', run('apply', 'running'), sync) === null);
 check('a run waiting in line says nothing (#344)', noticeFor('CU-2026-0001', '/w', run('analyze', 'queued'), sync) === null);

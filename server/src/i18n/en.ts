@@ -675,6 +675,8 @@ export const en = {
   "analysisRun.oneRunAtATime": "The dashboard runs one at a time, so this one starts by itself when its turn comes. You can leave this page. Waiting runs are not kept if the dashboard restarts: then run it again.",
   "analysisRun.waitingRunWasForgotten": "The waiting run is no longer in line and did not start, for example because the dashboard restarted or another workspace is open. Waiting runs are not kept. Run it again.",
   "analysisRun.didNotStart": "{noun} did not start",
+  "analysisRun.earlierRunDidNotFinish": "Earlier, the {noun} from the dashboard did not finish ({ended_at}). This step has been done since, so there is nothing to fix.",
+  "analysisRun.whatItSaid": "What it said",
   "diff.noDifferenceFromTheCurrent": "No difference from the current file.",
   "diff.showUnchangedLines": "Show {amount} unchanged lines",
   "importUpdateModal.isLargerThan50Mb": "{name} is larger than 50 MB",
