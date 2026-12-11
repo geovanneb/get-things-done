@@ -104,7 +104,7 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
  * partial transcript), and removing it from the queue.
  */
 export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRemoved }: {
-  meeting: QueuedMeeting; job: MeetingDigest; onChanged: () => void; onRead: (file: string) => void; onRemoved: () => void;
+  meeting: QueuedMeeting; job: MeetingDigest; onChanged: () => void; /** Opens that very transcript (by its file name) to read. */ onRead: (file: string) => void; onRemoved: () => void;
 }) {
   const { t } = useLanguage();
   const recorder = useRecorder();
@@ -168,11 +168,11 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
             {f.recording?.status === 'done' && f.recording.transcript && (
               <div style={{ ...line, flexBasis: '100%', color: 'var(--color-text-secondary)' }}>
                 {t('queuedMeetingActions.transcriptReady')}{f.recording.accepted_live ? ' (the live one)' : ''}.
-                <Button size="sm" variant="ghost" onClick={() => onRead(f.name)}>{t('queuedMeetingActions.readIt')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => onRead(f.recording!.transcript ?? f.name)}>{t('queuedMeetingActions.readIt')}</Button>
               </div>
             )}
             {m.status === 'queued' && f.recording && f.recording.status !== 'done' && (
-              <RecordingLine meeting={m} file={f.name} state={f.recording} onRead={() => onRead(f.name)}
+              <RecordingLine meeting={m} file={f.name} state={f.recording} onRead={() => onRead(f.recording!.draft?.transcript ?? f.name)}
                 progress={job.transcription?.meeting === m.id && job.transcription.file === f.name ? job.transcription : null}
                 installed={job.installed_models} speeds={job.model_speeds} names={job.model_names ?? {}} chosen={job.chosen_model ?? null} runnable={job.runnable_models ?? {}}
                 disabled={busy !== null || m.in_digest}

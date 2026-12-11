@@ -34,7 +34,7 @@ import { MeetingNextStep } from '@/components/meetings/MeetingNextStep';
 import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
-import { readableTranscript, speakerLabelsOf, transcriptOnItsWay } from '@/utils/transcriptReading';
+import { queuedSourceFor, queuedSources, readableTranscript, speakerLabelsOf, transcriptOnItsWay, type QueuedSource } from '@/utils/transcriptReading';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
@@ -47,7 +47,6 @@ export interface MeetingsOutlet {
 
 type MeetingTab = 'transcript' | 'record' | 'tasks' | 'files';
 const BADGE: Record<StatusTone, string> = { critical: 'error', info: 'info', warning: 'warning', accent: 'accent-subtle', muted: 'muted', success: 'success' };
-const TEXT = /\.(vtt|txt|md|docx)$/i;
 /** A recording of a meeting, to play: the server sends only audio files of that meeting. */
 const audioUrl = (meeting: string, file: string) => `/api/meetings/${encodeURIComponent(meeting)}/audio/${encodeURIComponent(file)}`;
 /** A file of the meeting as it is, wherever it is kept now: in its own folder or still in its update. */
@@ -203,32 +202,31 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
   };
   const processing = queueProcessing(m, facts);
   const next = meetingNextStep({ queued: m }, { ...facts, digest: digestFacts(job), queue: job.queue });
-  // What can be read: each recording's transcript (or its live draft), and transcripts or notes added as files.
-  const sources = m.files.flatMap((f): { key: string; label: string; url: string; text: string; names: Record<string, string>; audio?: { url: string; label: string } }[] => {
+  // What can be read: each recording's transcript and its live draft (both, when the accurate one stopped part way),
+  // and transcripts or notes added as files. Each is named by its own file, so a search hit or Read it opens that one.
+  const sources = queuedSources(m).map((s): QueuedSource & { label: string; names: Record<string, string>; audio?: { url: string; label: string } } => {
+    const f = m.files.find((x) => x.name === (s.recording ?? s.key))!;
     const r = f.recording;
+    if (!s.recording || !r) return { ...s, label: s.key, names: {} };
     // The recording is in the queue until its digest takes it, so it can always be played with its transcript.
     const audio = { url: audioUrl(m.id, f.name), label: t('meetingDetail.recording', { name: f.name }) };
-    if (r?.transcript && r.transcript_sha256) {
-      const names = r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
-      return [{ key: f.name, label: t('meetingDetail.transcript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.transcript)}`, text: r.transcript, names: Object.fromEntries(names.map((n) => [n.label, n.name])), audio }];
-    }
-    if (r?.draft) return [{ key: f.name, label: t('meetingDetail.liveTranscript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.draft.transcript)}`, text: r.draft.transcript, names: {}, audio }];
-    if (!r && TEXT.test(f.name) && !m.files.some((o) => o.recording?.transcript === f.name || o.recording?.draft?.transcript === f.name)) {
-      return [{ key: f.name, label: f.name, url: `/api/meetings/${m.id}/text/${encodeURIComponent(f.name)}`, text: f.name, names: {} }];
-    }
-    return [];
+    const named = s.kind === 'final' && r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
+    return {
+      ...s, audio, names: Object.fromEntries(named.map((n) => [n.label, n.name])),
+      label: s.kind === 'final' ? t('meetingDetail.transcript', { name: f.name }) : t('meetingDetail.liveTranscript', { name: f.name }),
+    };
   });
   // Found by a search: open the file it was found in, with the words to find.
   const [params] = useSearchParams();
   const found = params.get('find') ?? '';
-  const [picked, setPicked] = useState<string>(() => sources.find((s) => s.text === params.get('file'))?.key ?? '');
+  const [picked, setPicked] = useState<string>(() => queuedSourceFor(sources, params.get('file'))?.key ?? '');
   const shown = sources.find((s) => s.key === picked) ?? sources[0];
   const recorded = m.files.some((f) => f.recording);
   const transcribed = m.files.filter((f) => f.recording).every((f) => f.recording!.status === 'done' || (f.recording!.status === 'partial' && f.recording!.accepted));
   const period = meetingPeriod(m);
 
   // The speakers of the recording's final transcript: named here, with suggestions from remembered voices.
-  const readable = shown ? readableTranscript(m, shown.key) : null;
+  const readable = shown?.kind === 'final' && shown.recording ? readableTranscript(m, shown.recording) : null;
   const speakerLabels = readable?.final ? speakerLabelsOf(m, readable.file, readable.sha256) : [];
 
   const main = tab === 'transcript' ? (
@@ -258,7 +256,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
     </div>
   ) : (
     <QueuedMeetingActions meeting={m} job={job} onChanged={onChanged} onRemoved={() => { onChanged(); onClose(); }}
-      onRead={(file) => { setPicked(file); setTab('transcript'); }} />
+      onRead={(file) => { setPicked(queuedSourceFor(sources, file)?.key ?? file); setTab('transcript'); }} />
   );
 
   const aside = (
