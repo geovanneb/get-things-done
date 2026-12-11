@@ -8,9 +8,28 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-11
+
+**Fixes you can click, and speakers you can name after the review.** When an assistant cannot run, the dashboard now
+offers the fix right where it says so: install it, sign in, choose the account, or open Claude Code in the workspace
+folder to answer its own "trust this folder" question. A reviewed meeting's transcript can have its speakers named and
+their voices remembered without transcribing it again. Settings is shorter: everyday settings first, every
+explanation one click away. Before this release the changes since 1.0.1 went through a regression review
+([docs/release-review-1.1.0.md](docs/release-review-1.1.0.md)).
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.1.0-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.1.0.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.1.0-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.1.0`, or **Update and restart** in Settings. No agent instruction or
+template changes, so your workspace needs no upgrade. The API only gained routes and optional fields
+([docs/api.md](docs/api.md)); nothing was removed or renamed.
+
 ### Added
 
-- **A button that fixes each assistant problem** (#522). Wherever the dashboard says an assistant cannot run (the
+- **A button that fixes each assistant problem** (#524). Wherever the dashboard says an assistant cannot run (the
   analysis and apply buttons, the hands-off switch, the Meeting digest settings, the chat and Settings → Assistant
   accounts), it now offers the fix: **Get Claude Code** (the install page) when it is not installed, **Sign in** (the
   in-app sign-in, for the account the dashboard uses) when it is not signed in or not with a plan, **Open account
@@ -22,7 +41,7 @@ minor versions may include breaking changes.
   again when you come back to the window. Nothing opens when the dashboard's own sign-in comes from a setting in its
   environment (a terminal could not use it), or when another workspace was opened since the problem was shown.
 
-- **Name speakers and remember voices after a meeting's review is done** (#517). A reviewed meeting's transcript now
+- **Name speakers and remember voices after a meeting's review is done** (#520). A reviewed meeting's transcript now
   has **Names on this transcript**: name its speakers, or choose **Remember voice**, without transcribing it again.
   The names given in the queue and where each speaker speaks alone (times only) now travel with the meeting through
   its digest into its own folder, one entry per recording, so two recordings that both have a "Speaker 1" stay apart.
@@ -31,7 +50,7 @@ minor versions may include breaking changes.
   release can be named too, starting from the names given in the queue; remembering a voice there still needs
   **Transcribe again** (no timings were kept). Taking a name back now removes only the voice sample of that very
   recording, also one taken while the meeting was queued.
-- **"The only expected person not named yet"** (#517). When one speaker is left unnamed, no remembered voice matches
+- **"The only expected person not named yet"** (#523). When one speaker is left unnamed, no remembered voice matches
   them, and exactly one of the people the meeting expected is not given to a speaker yet, the speaker's row offers that
   person with **Use name** and **Not them**. It comes from the meeting's own people (the queue's expected participants,
   or the attendees of a reviewed meeting's confirmed record), never from a voice, and names nobody by itself. A reviewed
@@ -45,7 +64,7 @@ minor versions may include breaking changes.
   `~/.claude-team` is "Team") that **Rename** can change, and sign-in, sign-out and removal prompts name it. When
   Claude Code still keeps the account of a signed-out setup (for example after a sign-in expired), the row also
   says who last used it. Which setup runs use, and the hands-off confirmation, work
-  exactly as before.
+  exactly as before. (#518)
 
 ### Changed
 
@@ -54,19 +73,30 @@ minor versions may include breaking changes.
   Experimental and About are under **Advanced settings**, closed until you open it. A link to fix a validation error
   opens it by itself. Notifications, Cleanup and the Agent Floor now show one short line, with the full
   explanation under a named question such as **What does System cleanup do?**. Nothing was removed: every explanation is still
-  there, one click away.
+  there, one click away. (#525)
 - **Transcription settings are shorter.** Each model shows its name, one line and its buttons; its pluses and minuses
   are under **What is it good and bad at?**. Language, live transcript, speaker detection, remembered voices and
   recordings each keep one plain line, with the full explanation under a named question. What matters before choosing
   stays in view: transcription runs offline and sends nothing, voices are remembered only with consent and never
-  shared, and **Keep recordings** says what happens to a recording with the current choice.
+  shared, and **Keep recordings** says what happens to a recording with the current choice. (#527)
 - **Assistant accounts, Updates and Instruction updates are shorter.** Each starts with one plain line; the rest is
   under a named question: **When does a change apply?**, **Folders and terminal sign-in** (was
   **Details**), **What does the check ask, and where?**, **How do I update by hand?** (the terminal commands, open by
   itself after a failed update) and **How do I choose?**. The update check still says in view that it does not upload
   your workspace files, and Instruction updates that your file stays as it is until you choose the app's version.
   Closing **Folders and terminal sign-in** while signing in now drops the per-use method it offered, so the sign-in
-  that starts is always the one in view.
+  that starts is always the one in view. (#528)
+- Dependency updates: Electron 45.6.1 in the desktop app, with Chromium and V8 security fixes from upstream (#521);
+  minimatch 11.0.10 for checking the code (#519).
+
+### Security
+
+- **`cross-spawn` updated to 7.1.2 in the tools that check the code.** 1.0.1 updated it in the desktop app's build
+  tools; ESLint still brought in 7.0.6, which has command and argument injections on Windows
+  ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m),
+  [GHSA-m6qr-m48x-3xhh](https://github.com/advisories/GHSA-m6qr-m48x-3xhh),
+  [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f)). It runs only when the code is checked on
+  a developer's computer: it never ships inside the app or the `npm` package. (#516)
 
 ## [1.0.1] - 2026-12-02
 
@@ -1884,7 +1914,8 @@ First public release on npm as
   commands), GitHub Copilot and OpenAI Codex.
 - Full-text search, live updates from a file watcher, optional git integration.
 
-[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/geovanneb/get-things-done/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/geovanneb/get-things-done/compare/v0.19.0...v1.0.0
 [0.19.0]: https://github.com/geovanneb/get-things-done/compare/v0.18.0...v0.19.0
