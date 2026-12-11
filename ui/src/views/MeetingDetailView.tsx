@@ -345,15 +345,17 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   // left alone, and the page looks again.
   const stopTranscription = async () => {
     const shownRequest = data.transcription?.request;
-    const said = data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.';
+    const said = data.transcription?.status === 'failed' ? t('meetingVersions.dismissed') : t('meetingVersions.stoppedNothingKept');
     setBusy(true);
     try {
       await apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions${shownRequest ? `?request=${encodeURIComponent(shownRequest)}` : ''}`);
       notify.success(said);
       changed();
     } catch (err) {
-      if ((err as { code?: string }).code === 'stale_request') { notify.warning(t('meetingVersions.changedInAnotherWindow')); changed(); }
-      else notify.error(err, 'Could not stop it. Try again.');
+      if ((err as { code?: string }).code === 'stale_request') notify.warning(t('meetingVersions.changedInAnotherWindow'));
+      else notify.error(err, t('meetingVersions.couldNotStop'));
+      // Whatever changed meanwhile (another window stopped it, or it ended), the page looks again.
+      if ((err as { status?: number }).status === 409) changed();
     } finally { setBusy(false); }
   };
   const done = h.update.status === 'done';
