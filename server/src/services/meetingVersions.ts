@@ -92,16 +92,18 @@ export async function requestTranscription(ws: string, id: string, input: Omit<T
 
 /**
  * Stops a transcription that waits or runs, or clears one that failed. Nothing it made is kept. With `request` (the
- * identity the page was showing), only that very request: one stopped and asked for again in another window meanwhile
- * is another request, left alone with a stale-action refusal.
+ * identity the page was showing), only that very request: one already stopped in another window, or stopped and asked
+ * for again meanwhile, is refused as a stale action and the new one is left alone.
  */
 export async function cancelTranscription(ws: string, id: string, request?: string): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
     const t = folder.manifest.transcribe;
-    if (!t) throw httpError(409, 'No transcription of this meeting waits or runs');
-    if (request !== undefined && requestIdentity(t) !== request) {
+    // The page showed a request that is gone or replaced (stopped, dismissed or asked for again in another window):
+    // nothing is stopped, and the page is told to look again.
+    if (request !== undefined && (!t || requestIdentity(t) !== request)) {
       throw Object.assign(httpError(409, 'This transcription changed in another window, so it was not stopped. Look at it again first.'), { details: { code: 'stale_request' } });
     }
+    if (!t) throw httpError(409, 'No transcription of this meeting waits or runs');
     const { transcribe: _gone, ...rest } = folder.manifest;
     await writeManifest(folder, rest);
     return rest;
