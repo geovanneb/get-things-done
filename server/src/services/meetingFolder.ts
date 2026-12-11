@@ -354,7 +354,10 @@ export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { 
  * Each folder is written under a hidden name and renamed into place only once every file is copied, checked and listed,
  * so a folder that exists is complete. Run again after a crash, it finds the folder and only finishes the removal.
  */
-export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: HeldMeeting[], keep: Set<string>, now = new Date()): Promise<Set<string>> {
+export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: HeldMeeting[], keep: Set<string>, now = new Date(), options: { keepMaterials?: boolean } = {}): Promise<Set<string>> {
+  // Kept materials stay editable files of their update: the folder gets its own copy of a recording then, never a link
+  // that an edit there would change under its recorded hash. Nothing is removable then either, so nothing is checked.
+  const keepMaterials = options.keepMaterials === true;
   const materials = path.join(ws, 'context-updates', u.id, 'materials');
   const root = await workspaceEntry(ws, meetingsRoot(ws), true).catch(() => null);
   if (!root) return new Set();
@@ -371,13 +374,26 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
     const existing = await folderOf(ws, u, m);
     if (existing?.state === 'ok') {
       // Moved before: the folder is complete. A file it does not list stays where it is.
+      // Removable only when the folder still holds the very bytes it listed: it may have been made weeks ago, and the
+      // file in materials/ can be the last good copy.
+      if (keepMaterials) continue;
       const first = existing.manifest.versions.find((v) => v.id === FIRST_VERSION);
-      for (const f of [...first?.files ?? [], ...existing.manifest.audio]) if (files.includes(f.name)) done.add(`${m.id}\0${f.name}`);
+      const held = [
+        ...(first?.files ?? []).map((f) => ({ ...f, at: path.join(existing.dir, FIRST_VERSION, f.name) })),
+        ...existing.manifest.audio.map((f) => ({ ...f, at: path.join(existing.dir, 'audio', f.name) })),
+      ];
+      for (const f of held) {
+        if (!files.includes(f.name)) continue;
+        // Only a file still in materials/ can be removed, so only then is its folder copy read: a recording can be
+        // gigabytes, and a meeting page reads its update's cleanup every time it opens.
+        if (!(await fsp.lstat(path.join(materials, f.name)).then((st) => st.isFile(), () => false))) continue;
+        if (await sameBytes(f.at, f.sha256)) done.add(`${m.id}\0${f.name}`);
+      }
       continue;
     }
     if (existing) continue;
     const speakers = handoff?.meetings.find((h) => h.meeting === m.id) ?? null;
-    const written = await writeFolder(ws, u, m, files, materials, now, (name) => recordedHash(u, name), speakers).catch(() => null);
+    const written = await writeFolder(ws, u, m, files, materials, now, (name) => recordedHash(u, name), speakers, keepMaterials ? 'copy' : 'link').catch(() => null);
     if (written) for (const name of written) done.add(`${m.id}\0${name}`);
   }
   const removable = new Set<string>();
@@ -386,7 +402,7 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
 }
 
 /** Writes one meeting's folder whole, or nothing. Returns the files it holds, or null when the folder was not made. */
-async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: string[], materials: string, now: Date, recorded: (name: string) => string | null, speakers: HandoffMeeting | null): Promise<string[] | null> {
+async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: string[], materials: string, now: Date, recorded: (name: string) => string | null, speakers: HandoffMeeting | null, audioMode: 'copy' | 'link'): Promise<string[] | null> {
   const root = meetingsRoot(ws);
   await fsp.mkdir(root, { recursive: true });
   await removeStaleDrafts(root, m.id, now);
@@ -398,10 +414,14 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
     const audio: FolderManifest['audio'] = [];
     for (const name of files) {
       const from = path.join(materials, name);
-      // Only a plain file of materials/, never a link or a folder with a kept name.
-      if (!(await fsp.lstat(from).then((st) => st.isFile(), () => false))) continue;
+      // Only a plain file of materials/, never a link or a folder with a kept name. One the handoff has speakers for
+      // must be there: without it the folder would be written without them for good, so it waits for the next cleanup.
+      if (!(await fsp.lstat(from).then((st) => st.isFile(), () => false))) {
+        if (speakers?.recordings.some((r) => r.transcript.name === name || r.audio?.name === name)) return null;
+        continue;
+      }
       const text = isMeetingText(name);
-      const sha256 = await place(from, path.join(draft, text ? FIRST_VERSION : 'audio', name), recorded(name), text ? 'copy' : 'link');
+      const sha256 = await place(from, path.join(draft, text ? FIRST_VERSION : 'audio', name), recorded(name), text ? 'copy' : audioMode);
       if (!sha256) return null;
       (text ? listed : audio).push({ name, sha256 });
     }
@@ -473,6 +493,12 @@ export async function place(from: string, to: string, recorded: string | null, h
   await fsp.copyFile(from, to, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
   const [a, b] = await Promise.all([hashFile(from), hashFile(to)]);
   return a.sha256 === b.sha256 && a.size === b.size && (!recorded || recorded === a.sha256) ? b.sha256 : null;
+}
+
+/** Whether a plain file is there with these bytes. */
+async function sameBytes(file: string, sha256: string): Promise<boolean> {
+  if (!(await fsp.lstat(file).then((st) => st.isFile(), () => false))) return false;
+  return (await hashFile(file).catch(() => null))?.sha256 === sha256;
 }
 
 async function removeStaleDrafts(root: string, id: string, now: Date): Promise<void> {

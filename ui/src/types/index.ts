@@ -1181,7 +1181,7 @@ export interface HistoryMeeting {
   meeting_date: string;
   people: string[];
   recorded: boolean;
-  update: { id: string; title: string; status: ContextUpdateStatus; created_at: string; analyzed_at: string | null; applied_at: string | null; context_changed: boolean };
+  update: { id: string; title: string; status: ContextUpdateStatus; created_at: string; analyzed_at: string | null; applied_at: string | null; context_changed: boolean; keeps_files?: boolean };
   record: { id: string; revision: string; confirmation: MeetingRecord['confirmation']; confirmed_at: string | null; link: 'explicit' | 'source' | 'only' | 'saved' | null } | null;
   unlinked_records: number;
   /** Whose record is shown: the original update's, or a correction's once one counts. The files stay the original's. */
@@ -1204,6 +1204,8 @@ export interface MeetingSource {
   readable: boolean;
   /** A recording whose audio is here to play, at /api/meetings/:id/audio/:file. False when only its transcript is kept. */
   playable: boolean;
+  /** A recording its meeting's folder holds: only those can be transcribed again. */
+  retranscribable?: boolean;
   missing: string | null;
 }
 

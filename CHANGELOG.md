@@ -8,6 +8,14 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
+  never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
+  **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
+  the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
+  the disk allows). Meetings already affected get their folders the next time their update is opened.
+
 ## [1.1.0] - 2026-12-11
 
 **Fixes you can click, and speakers you can name after the review.** When an assistant cannot run, the dashboard now

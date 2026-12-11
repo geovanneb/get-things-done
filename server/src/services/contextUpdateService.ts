@@ -2897,21 +2897,23 @@ export class ContextUpdateService {
   /**
    * What a done update no longer needs: its drafts, and its materials unless they are kept. With meeting text kept,
    * only the text of its meetings stays (not their audio, images or decks), until the user or System cleanup removes it.
+   * Its meetings get their own folders either way; kept materials stay as they are beside them.
    */
   private async cleanup(update: ContextUpdate, keepMaterials: boolean): Promise<void> {
     const dir = this.updateDir(update.id);
+    const materials = path.join(dir, 'materials');
+    const gone = new Set(update.deleted_meetings.map((d) => d.meeting));
+    const keep = update.keep_meeting_text ? meetingTextToKeep(update, gone) : new Set<string>();
+    // With Keep recordings, the recordings of its meetings stay too, and go to their folders with the text.
+    if (update.keep_recordings) for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (AUDIO_EXTENSIONS.has(path.extname(f).toLowerCase())) keep.add(f);
+    if (keep.size && update.meeting_folders && update.status === 'done') {
+      // Reviewed meeting text (and kept recordings) go to each meeting's own folder, also when the update keeps its
+      // files: without the folder its meeting cannot be named or transcribed again. Kept files stay here as they were
+      // (the folder gets copies). Otherwise what moved, and is still in its folder as listed, leaves materials/ below.
+      const moved = await moveMeetingText(workspaceService.getWorkspacePath(), update, heldMeetings(update).filter((m) => !gone.has(m.key)), keep, undefined, { keepMaterials });
+      for (const name of moved) keep.delete(name);
+    }
     if (!keepMaterials) {
-      const materials = path.join(dir, 'materials');
-      const gone = new Set(update.deleted_meetings.map((d) => d.meeting));
-      const keep = update.keep_meeting_text ? meetingTextToKeep(update, gone) : new Set<string>();
-      // With Keep recordings, the recordings of its meetings stay too, and go to their folders with the text.
-      if (update.keep_recordings) for (const m of heldMeetings(update)) if (!gone.has(m.key)) for (const f of m.files) if (AUDIO_EXTENSIONS.has(path.extname(f).toLowerCase())) keep.add(f);
-      if (keep.size && update.meeting_folders && update.status === 'done') {
-        // Reviewed meeting text (and kept recordings) leave context-updates/ for each meeting's own folder. What did
-        // not move stays here.
-        const moved = await moveMeetingText(workspaceService.getWorkspacePath(), update, heldMeetings(update).filter((m) => !gone.has(m.key)), keep);
-        for (const name of moved) keep.delete(name);
-      }
       if (keep.size === 0) await fsp.rm(materials, { recursive: true, force: true });
       else {
         for (const entry of await fsp.readdir(materials, { withFileTypes: true }).catch(() => [])) {
