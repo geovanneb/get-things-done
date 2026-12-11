@@ -8,8 +8,9 @@ import ProblemFix from '@/components/common/ProblemFix';
 import { assistantOf } from '@/utils/problemFix';
 import { usePageApi } from '@/hooks/usePageApi';
 import { formatRelativeDate } from '@/utils/format';
-import type { AgentRun, RunnerStatus } from '@/types';
-import { waitingOutcome } from '@/utils/runNotices';
+import type { AgentRun, RunnerStatus, RunReasonCode } from '@/types';
+import type { PlainMessageKey } from '../../../../server/src/i18n/messages';
+import { endedRunView, waitingOutcome, type ProposalNow } from '@/utils/runNotices';
 import RunProgress from './RunProgress';
 import { HelpBox } from './shared';
 
@@ -59,7 +60,11 @@ export default forwardRef<AnalysisRunHandle, {
   onAction?: (action: NextAction) => void;
   /** A start failed: the page brings the box (and its message) into view. */
   onStartFailed?: () => void;
-}>(function AnalysisRun({ updateId, status, onChange, onRunning, startable = true, manual, onAction, onStartFailed }, handle) {
+  /** The update's proposals as they are now: whether an earlier apply's missing outcomes were recorded since. */
+  proposals?: readonly ProposalNow[];
+  /** Brings the proposals into view, for an outcome that still needs checking. */
+  onReview?: () => void;
+}>(function AnalysisRun({ updateId, status, onChange, onRunning, startable = true, manual, onAction, onStartFailed, proposals, onReview }, handle) {
   const { t } = useLanguage();
   const assistant = useAssistant();
   // The page's requests: bound to the workspace it was opened for, when it was opened from a notice.
@@ -195,7 +200,6 @@ export default forwardRef<AnalysisRunHandle, {
   const accountText = who ? (details ? `${who} (${details})` : who) : '';
   const ended = run && !going ? run : null;
   const command = startable ? COMMAND_FOR[status] : undefined;
-  const noun = (ended ?? run)?.command === 'apply' ? t('analysisRun.apply') : t('analysisRun.analysis');
   // The dashboard runs it: one primary button, the command one click away. Otherwise copying it is the main action.
   const action: NextAction = going ? 'running'
     : !command ? 'none'
@@ -274,9 +278,7 @@ export default forwardRef<AnalysisRunHandle, {
         </p>
       )}
       {ended && ended.status !== 'succeeded' && !(ended.not_started && ended.started_at === removedHere.current) && (
-        <HelpBox tone={ended.status === 'cancelled' ? 'warning' : 'critical'} title={ended.not_started ? t('analysisRun.didNotStart', { noun }) : ended.status === 'cancelled' ? t('analysisRun.stopped', { noun }) : t('analysisRun.theDidNotFinishCleanly', { toLowerCase: noun.toLowerCase() })}>
-          {ended.message}
-        </HelpBox>
+        <EndedRunNote run={ended} status={status} proposals={proposals} onReview={onReview} />
       )}
       {ended && ended.status === 'succeeded' && (status === 'in_review' || status === 'done') && (
         <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
@@ -287,3 +289,61 @@ export default forwardRef<AnalysisRunHandle, {
     </div>
   );
 });
+
+const REASON_KEY: Record<Exclude<RunReasonCode, 'outcomes_missing'>, PlainMessageKey> = {
+  stopped: 'analysisRun.reasonStopped', stopped_half: 'analysisRun.reasonStoppedHalf', shutdown: 'analysisRun.reasonShutdown',
+  timeout: 'analysisRun.reasonTimeout', api_key: 'analysisRun.reasonApiKey', not_trusted: 'analysisRun.reasonNotTrusted',
+  error_at_end: 'analysisRun.reasonErrorAtEnd', sign_in: 'analysisRun.reasonSignIn',
+  max_turns: 'analysisRun.reasonMaxTurns', plan_limit: 'analysisRun.reasonPlanLimit', did_not_finish: 'analysisRun.reasonDidNotFinish',
+};
+
+/**
+ * A dashboard run that ended without succeeding, as the update now needs it said: what to do while its step is still to
+ * do; a warning with the way to check, while what it left still needs the user; otherwise a short history line, its
+ * details folded away. App-written explanations come from the run's reason, in the interface language; Claude Code's
+ * own words are quoted as they were, marked as quoted. Older records without a reason show their message as recorded.
+ */
+export function EndedRunNote({ run, status, proposals = [], onReview }: { run: AgentRun; status: string; proposals?: readonly ProposalNow[]; onReview?: () => void }) {
+  const { t } = useLanguage();
+  const view = endedRunView(run, status, proposals);
+  if (!view) return null;
+  const noun = run.command === 'apply' ? t('analysisRun.apply') : t('analysisRun.analysis');
+  const said = run.said ? <p style={{ margin: '4px 0 0' }}>{t('analysisRun.claudeSaid')} <q>{run.said}</q></p> : null;
+  if (view.kind === 'action') {
+    return (
+      <HelpBox tone={run.status === 'cancelled' ? 'warning' : 'critical'} title={run.not_started ? t('analysisRun.didNotStart', { noun }) : run.status === 'cancelled' ? t('analysisRun.stopped', { noun }) : t('analysisRun.theDidNotFinishCleanly', { toLowerCase: noun.toLowerCase() })}>
+        {run.message}
+      </HelpBox>
+    );
+  }
+  if (view.kind === 'review') {
+    const apply = run.command === 'apply';
+    return (
+      <HelpBox tone="warning" title={apply ? t('analysisRun.reviewApplyTitle') : t('analysisRun.reviewAnalyzeTitle')}>
+        <span data-run-review="">{apply ? t('analysisRun.reviewApplyBody', { proposals: view.proposals.join(', ') }) : t('analysisRun.reviewAnalyzeBody')}</span>
+        {said}
+        {onReview && <div style={{ marginTop: 8 }}><Button size="sm" variant="secondary" onClick={onReview}>{t('analysisRun.checkTheChanges')}</Button></div>}
+      </HelpBox>
+    );
+  }
+  // Not started (taken out of the line) and now past its step: nothing worth keeping.
+  if (run.not_started) return null;
+  const when = formatRelativeDate(run.ended_at ?? run.started_at);
+  const after = view.after === 'earlier' ? t('analysisRun.historyEarlier')
+    : view.after === 'closed' ? t('analysisRun.historyClosed')
+      : run.command === 'apply' ? t('analysisRun.historyAppliedSince') : t('analysisRun.historyAnalyzedSince');
+  const code = run.reason?.code;
+  const reason = !code ? null : code === 'outcomes_missing'
+    ? t('analysisRun.reasonOutcomesMissing', { proposals: (run.reason!.proposals ?? []).join(', ') })
+    : REASON_KEY[code] ? t(REASON_KEY[code]) : null;
+  return (
+    <div data-run-history="" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+      {run.command === 'apply' ? t('analysisRun.historyApply', { ended_at: when }) : t('analysisRun.historyAnalyze', { ended_at: when })} {after}
+      <details style={{ marginTop: 4 }}>
+        <summary style={{ cursor: 'pointer' }}>{t('analysisRun.whatHappened')}</summary>
+        {reason !== null ? <p style={{ margin: '4px 0 0' }}>{reason}</p> : <p style={{ margin: '4px 0 0' }}>{t('analysisRun.recordedMessage', { message: run.message })}</p>}
+        {said}
+      </details>
+    </div>
+  );
+}

@@ -1539,8 +1539,12 @@ export class ContextUpdateService {
     await this.write(file, data, update.notes, { proposals });
   }
 
-  /** Says for every linked person whether that stakeholder exists: the link is only the agent's claim. */
-  private async markLinkedPeople(records: MeetingRecord[]): Promise<void> {
+  /**
+   * Says for every linked person whether that stakeholder exists (the link is only the agent's claim), and for every
+   * action item's task whether it still exists. The recorded links stay as they are. Also used for a meeting's
+   * corrected record, so it shows the same as the update that holds it.
+   */
+  async markLinkedPeople(records: MeetingRecord[]): Promise<void> {
     const people = path.join(workspaceService.getWorkspacePath(), 'stakeholders', 'people');
     const found = new Map<string, boolean>();
     const check = async (p: MeetingPerson | null) => {

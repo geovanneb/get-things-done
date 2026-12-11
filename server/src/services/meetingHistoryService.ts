@@ -198,7 +198,7 @@ function seedsOf(u: ContextUpdate, m: HeldMeeting): OriginalSeed[] {
 const labelOrder = (a: string, b: string) => Number(a.slice(8)) - Number(b.slice(8));
 
 /** The originals of a meeting's reviewed version, as its page names them: stored ones, else from its update's record. */
-async function originalsView(ws: string, folder: Extract<FolderState, { state: 'ok' }>, u: ContextUpdate, m: HeldMeeting): Promise<OriginalSpeakersView[]> {
+export async function originalsView(ws: string, folder: Extract<FolderState, { state: 'ok' }>, u: ContextUpdate, m: HeldMeeting): Promise<OriginalSpeakersView[]> {
   const v1 = folder.manifest.versions.find((v) => v.made_from === 'review');
   if (!v1) return [];
   const current = folder.manifest.versions.find((v) => v.id === folder.manifest.current)!;
@@ -401,7 +401,10 @@ export class MeetingHistoryService {
     const original = meeting.record ? update.meeting_records.find((r) => r.id === meeting.record!.id) ?? null : null;
     const chain = chainOf(update, meeting, await contextUpdates.list());
     // The current version of the record: a correction's once one counts, else the original.
-    const record = chain?.head && chain.head.update_id !== update.id ? chain.head_record : original;
+    const corrected = chain?.head && chain.head.update_id !== update.id && chain.head_record ? structuredClone(chain.head_record) : null;
+    // A correction's record says which people and tasks still exist, as the original does (read through its update).
+    if (corrected) await contextUpdates.markLinkedPeople([corrected]);
+    const record = chain?.head && chain.head.update_id !== update.id ? corrected : original;
     const linked = new Set(heldMeetings(update).map((h) => h.record?.id).filter(Boolean));
     return {
       meeting: summary(update, meeting, present, chain),

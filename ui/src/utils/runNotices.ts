@@ -49,6 +49,52 @@ export function waitingOutcome(waitingSince: string, latest: Pick<RunRecord, 'st
   return latest && latest.started_at >= waitingSince ? 'known' : 'lost';
 }
 
+/** A run that ended, as the update page reads it to decide how to show it. */
+export interface EndedRunFacts {
+  command: RunRecord['command'];
+  status: RunRecord['status'];
+  reason?: { code: string; proposals?: string[] };
+}
+
+/** A proposal of the update as it is now: whether the apply recorded an outcome for it. */
+export interface ProposalNow { id: string; decision: 'accepted' | 'rejected' | null; outcome?: string | null }
+
+/**
+ * How the update page shows a dashboard run that ended without succeeding (null: it succeeded, or is still going):
+ * - `action`: its step is still to do (analyze: ready or analyzing; apply: approved or applying), with what to do;
+ * - `review`: the update moved on, but what the run left still needs the user: accepted changes not recorded as
+ *   applied (`proposals`, those still without an outcome), or proposals made by an analysis that ended with an
+ *   error, while they are in review;
+ * - `history`: nothing to do about it any more. `after` says what happened since: the step was `completed` another way,
+ *   the update went back to an `earlier` stage (back to review, reopened), or was `closed` without applying changes.
+ */
+export type EndedRunView =
+  | { kind: 'action' }
+  | { kind: 'review'; proposals: string[] }
+  | { kind: 'history'; after: 'completed' | 'earlier' | 'closed' };
+
+const RECORDED = new Set(['applied', 'merged']);
+
+export function endedRunView(run: EndedRunFacts, updateStatus: string, proposals: readonly ProposalNow[] = []): EndedRunView | null {
+  if (run.status !== 'failed' && run.status !== 'cancelled') return null;
+  if (run.command === 'analyze') {
+    if (updateStatus === 'ready' || updateStatus === 'analyzing') return { kind: 'action' };
+    if (updateStatus === 'in_review' && run.reason?.code === 'error_at_end') return { kind: 'review', proposals: [] };
+    return { kind: 'history', after: 'completed' };
+  }
+  if (updateStatus === 'approved' || updateStatus === 'applying') return { kind: 'action' };
+  if (updateStatus !== 'done') return { kind: 'history', after: 'earlier' };
+  if (!proposals.some((p) => p.decision === 'accepted')) return { kind: 'history', after: 'closed' };
+  if (run.reason?.code === 'outcomes_missing') {
+    const still = (run.reason.proposals ?? []).filter((id) => {
+      const p = proposals.find((x) => x.id === id);
+      return !p || p.decision !== 'accepted' || !RECORDED.has(p.outcome ?? '');
+    });
+    if (still.length) return { kind: 'review', proposals: still };
+  }
+  return { kind: 'history', after: 'completed' };
+}
+
 /** A finished run as a notice, or null when nothing is said (waiting, still running, or stopped by the user, who knows). */
 export function noticeFor(update_id: string, workspace: string, run: RunRecord, update: { title: string; proposals: number } | null): RunNotice | null {
   if (run.status === 'queued' || run.status === 'running' || run.status === 'cancelled') return null;

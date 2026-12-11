@@ -93,7 +93,20 @@ export interface AgentRun {
   position?: number;
   /** A queued run that was removed or dropped before it started: `message` says why. In memory only. */
   not_started?: boolean;
+  /**
+   * Why a run did not succeed, as data, so the page can say it in the interface language and tell an outcome that
+   * still needs the user (accepted changes not recorded as applied) from one the update has moved past. Absent on
+   * records saved before it existed.
+   */
+  reason?: RunReason;
+  /** Claude Code's own words when it ended with an error, quoted as it said them (never translated). */
+  said?: string;
 }
+
+/** Why a run ended without succeeding. `proposals`: for `outcomes_missing`, the accepted changes with no outcome. */
+export type RunReasonCode = 'stopped' | 'stopped_half' | 'shutdown' | 'timeout' | 'api_key' | 'not_trusted'
+  | 'outcomes_missing' | 'error_at_end' | 'sign_in' | 'max_turns' | 'plan_limit' | 'did_not_finish';
+export interface RunReason { code: RunReasonCode; proposals?: string[] }
 
 export type { RunStep };
 
@@ -583,7 +596,7 @@ const WORDS: Record<RunCommand, { noun: string; again: string }> = {
 };
 
 /** Turns what the tool left behind, and where the update ended up, into a status and a plain message. */
-export function explainOutcome(outcome: RunOutcome, updateStatus: string | null, command: RunCommand = 'analyze', apply?: ApplyFacts): Pick<AgentRun, 'status' | 'message' | 'refused' | 'turns' | 'usage_usd'> {
+export function explainOutcome(outcome: RunOutcome, updateStatus: string | null, command: RunCommand = 'analyze', apply?: ApplyFacts): Pick<AgentRun, 'status' | 'message' | 'refused' | 'turns' | 'usage_usd' | 'reason' | 'said'> {
   const r = outcome.result;
   const w = WORDS[command];
   const facts = {
@@ -591,7 +604,11 @@ export function explainOutcome(outcome: RunOutcome, updateStatus: string | null,
     turns: typeof r?.num_turns === 'number' ? r.num_turns : null,
     usage_usd: typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : null,
   };
-  const failed = (message: string) => ({ ...facts, status: 'failed' as const, message });
+  // Reset per outcome below; the quoted words are added once known.
+  let quoted: string | null = null;
+  const failed = (message: string, code: RunReasonCode, proposals?: string[]) => ({
+    ...facts, status: 'failed' as const, message, reason: { code, ...(proposals?.length ? { proposals } : {}) }, ...(quoted ? { said: quoted } : {}),
+  });
   switch (outcome.stopped) {
     case 'cancelled': {
       const half = command === 'analyze' && updateStatus === 'analyzing'
@@ -599,41 +616,42 @@ export function explainOutcome(outcome: RunOutcome, updateStatus: string | null,
         : command === 'apply' && updateStatus === 'applying'
         ? ' Some accepted changes may already be written. Apply again: it continues where it stopped, and changes already made are merged, not repeated.'
         : '';
-      return { ...facts, status: 'cancelled', message: `Stopped.${half}` };
+      return { ...facts, status: 'cancelled', message: `Stopped.${half}`, reason: { code: half ? 'stopped_half' : 'stopped' } };
     }
-    case 'shutdown': return failed(`The dashboard stopped while the ${w.noun} was running. ${capital(w.again)}.`);
-    case 'timeout': return failed(`The ${w.noun} took longer than 30 minutes and was stopped. ${capital(w.again)}, or run the command in Claude Code yourself.`);
-    case 'api_key': return failed('Claude Code started with an API key instead of your Claude plan, so the run was stopped as soon as it reported this. Remove the API key from your Claude Code setup, then try again.');
-    case 'not_trusted': return failed(`Claude Code has not trusted this workspace folder, so it would ignore the workspace's permission rules; the run was stopped. Open a terminal in the workspace folder, run claude once and accept "trust this folder", then ${w.again}.`);
+    case 'shutdown': return failed(`The dashboard stopped while the ${w.noun} was running. ${capital(w.again)}.`, 'shutdown');
+    case 'timeout': return failed(`The ${w.noun} took longer than 30 minutes and was stopped. ${capital(w.again)}, or run the command in Claude Code yourself.`, 'timeout');
+    case 'api_key': return failed('Claude Code started with an API key instead of your Claude plan, so the run was stopped as soon as it reported this. Remove the API key from your Claude Code setup, then try again.', 'api_key');
+    case 'not_trusted': return failed(`Claude Code has not trusted this workspace folder, so it would ignore the workspace's permission rules; the run was stopped. Open a terminal in the workspace folder, run claude once and accept "trust this folder", then ${w.again}.`, 'not_trusted');
     default: break;
   }
   const clean = outcome.exit_code === 0 && r?.subtype === 'success' && r.is_error !== true;
   // Claude Code ended the run with an error of its own (a usage limit, an outage): its short text, said as it is.
   const said = r?.is_error === true ? shortText(r.result, 300) : null;
   const saidNote = said ? ` Claude Code said: "${said}".` : '';
+  quoted = said;
   if (command === 'analyze') {
     if (updateStatus === 'in_review' && clean) return { ...facts, status: 'succeeded', message: 'The analysis finished. Review the proposals below.' };
-    if (updateStatus === 'in_review') return failed(`Proposals are ready to review, but Claude Code reported an error at the end of the run.${saidNote} Check them carefully.`);
+    if (updateStatus === 'in_review') return failed(`Proposals are ready to review, but Claude Code reported an error at the end of the run.${saidNote} Check them carefully.`, 'error_at_end');
   } else {
     const missing = apply?.not_applied ?? [];
     const blocked = apply?.refused_writes.length ? ` Writes refused because you had not accepted them: ${apply.refused_writes.join(', ')}.` : '';
     if (updateStatus === 'done' && clean && missing.length === 0) return { ...facts, status: 'succeeded', message: `Your accepted changes are written.${blocked}` };
     if (updateStatus === 'done') {
-      return failed(`The update is finished, but ${missing.length ? `these accepted changes are not recorded as applied: ${missing.join(', ')}` : 'Claude Code reported an error at the end of the run'}.${saidNote} Check the outcome of each change below.${blocked}`);
+      return failed(`The update is finished, but ${missing.length ? `these accepted changes are not recorded as applied: ${missing.join(', ')}` : 'Claude Code reported an error at the end of the run'}.${saidNote} Check the outcome of each change below.${blocked}`, missing.length ? 'outcomes_missing' : 'error_at_end', missing.map((m) => m.split(' ')[0]!));
     }
   }
   const text = `${r?.result ?? ''}\n${outcome.stderr}`;
   if (/failed to authenticate|oauth session expired|not logged in|please run \/login/i.test(text)) {
-    return failed(`Claude Code needs you to sign in again. Open a terminal, run claude, sign in, then ${w.again}.`);
+    return failed(`Claude Code needs you to sign in again. Open a terminal, run claude, sign in, then ${w.again}.`, 'sign_in');
   }
-  if (r?.subtype === 'error_max_turns') return failed(`The ${w.noun} stopped after ${MAX_TURNS} steps without finishing. ${capital(w.again)}, or run the command in Claude Code yourself.`);
+  if (r?.subtype === 'error_max_turns') return failed(`The ${w.noun} stopped after ${MAX_TURNS} steps without finishing. ${capital(w.again)}, or run the command in Claude Code yourself.`, 'max_turns');
   const where = updateStatus ? ` The update is now "${updateStatus}".` : '';
   // Classified on the whole text: a qualifier past the quoted 300 characters still counts.
   if (said && typeof r?.result === 'string' && isPlanLimit(r.result)) {
-    return failed(`Claude Code stopped: "${said}". The Claude account it is signed in to has reached a usage limit.${where} ${capital(w.again)} once the limit resets, or run the command in Claude Code yourself with another account.`);
+    return failed(`Claude Code stopped: "${said}". The Claude account it is signed in to has reached a usage limit.${where} ${capital(w.again)} once the limit resets, or run the command in Claude Code yourself with another account.`, 'plan_limit');
   }
-  if (said) return failed(`The ${w.noun} did not finish. Claude Code said: "${said}".${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`);
-  return failed(`The ${w.noun} did not finish.${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`);
+  if (said) return failed(`The ${w.noun} did not finish. Claude Code said: "${said}".${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`, 'did_not_finish');
+  return failed(`The ${w.noun} did not finish.${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`, 'did_not_finish');
 }
 
 /**
@@ -790,7 +808,7 @@ export class AgentRunnerService {
     if (processAlive(run.pid)) {
       return { ...run, message: `A run started before the dashboard restarted may still be going (process ${run.pid}). Wait for it to end, or end it yourself, before starting another.` };
     }
-    return { ...run, status: 'failed', message: 'The dashboard stopped while this was running. Start it again.' };
+    return { ...run, status: 'failed', message: 'The dashboard stopped while this was running. Start it again.', reason: { code: 'shutdown' } };
   }
 
   /** The accepted creates and updates of an approved update: what an apply may write. Removals are the dashboard's. */

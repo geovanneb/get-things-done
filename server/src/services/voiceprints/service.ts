@@ -19,7 +19,8 @@ import { fileInside, topLevelName } from '../../utils/files';
 import type { SpeakerName } from '../speakerData';
 import { MATCH_RULES, suggestSpeakers, type KnownVoice } from './matching';
 import { CONSENT_VERSION, consentText, printVoice, sampleKey, VOICE_REF, VoiceprintStore, type MovedBinding, type SampleSource } from './store';
-import { MeetingHistoryService } from '../meetingHistoryService';
+import { MeetingHistoryService, originalsView } from '../meetingHistoryService';
+import { correctionChain } from '../meetingCorrections';
 import { EventEmitter } from 'events';
 
 /**
@@ -244,16 +245,28 @@ export class VoiceprintService {
   }
 
   /**
-   * Who a kept meeting expected, for a Transcribe again: the people of its record (attendees and speakers) and anyone
-   * named in one of its versions. Empty when that cannot be read: then only a very high score suggests anyone.
+   * Who a kept meeting expected, for a Transcribe again: the people of its current record (attendees and speakers) and
+   * anyone named in one of its versions (for an older reviewed version without stored names, those its update recorded,
+   * as the meeting page shows them). The current record is a finished, confirmed correction's once one counts (as
+   * the meeting page shows it); a correction still open changes nothing. Empty when that cannot be read: then only a
+   * very high score suggests anyone.
    */
   async expectedForFolder(meetingId: string): Promise<string[]> {
     try {
       const folder = await readFolder(this.workspace(), meetingId);
       if (folder.state !== 'ok') return [];
       const refs = new Set<string>(folder.manifest.versions.flatMap((v) => [...v.speakers?.names ?? [], ...(v.originals ?? []).flatMap((o) => o.names ?? [])].map((n) => n.ref).filter((r): r is string => Boolean(r))));
-      const update = (await new ContextUpdateService().list()).find((u) => u.id === folder.manifest.update_id);
-      const record = update ? heldMeetings(update).find((m) => m.id === meetingId)?.record : null;
+      const all = await new ContextUpdateService().list();
+      const update = all.find((u) => u.id === folder.manifest.update_id);
+      const held = update ? heldMeetings(update).find((m) => m.id === meetingId) : undefined;
+      const original = held?.record ?? null;
+      // The reviewed version's names as the meeting page shows them: stored ones, and for an older version without
+      // them, the names its update recorded for that very transcript (checked by hash and speaker labels).
+      if (update && held) {
+        for (const o of await originalsView(this.workspace(), folder, update, held).catch(() => [])) for (const n of o.names) if (n.ref) refs.add(n.ref);
+      }
+      const chain = update && original ? correctionChain(meetingId, { update_id: update.id, record_id: original.id }, all) : null;
+      const record = chain?.head && chain.head.update_id !== update!.id ? chain.head_record : original;
       for (const p of record?.attendees ?? []) if (p.ref) refs.add(p.ref);
       for (const s of record?.speakers ?? []) if (s.person?.ref) refs.add(s.person.ref);
       return [...refs];
