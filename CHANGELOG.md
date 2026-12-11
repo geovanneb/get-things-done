@@ -77,6 +77,15 @@ minor versions may include breaking changes.
   read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
   recording left, never for one with nothing left.
 
+### Added
+
+- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
+  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
+  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
+  never stops the recording by itself. Speech from the computer's sound counts too; steady background noise and
+  typing do not. When the dashboard is not in front, a notification asks too (in the desktop app with the same two
+  buttons on macOS, and **Keep recording** in the menu-bar menu).
+
 ## [1.1.0] - 2026-12-11
 
 **Fixes you can click, and speakers you can name after the review.** When an assistant cannot run, the dashboard now

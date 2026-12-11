@@ -60,3 +60,13 @@ test('an answer to a language suggestion is a language command: it never replace
   assert.equal(commands.take(), null, 'the recording ended: it does not reach the next one');
   now += 1;
 });
+
+test('Keep recording after a quiet while never replaces a Stop, and goes with the recording', () => {
+  const commands = new RecordingCommands(() => 1000);
+  commands.leave('stop');
+  commands.leave('quiet:keep:1765500000000-1');
+  assert.equal(commands.take(), 'stop');
+  commands.leave('quiet:keep:1765500000000-1');
+  commands.dropLanguage();
+  assert.equal(commands.take(), null);
+});

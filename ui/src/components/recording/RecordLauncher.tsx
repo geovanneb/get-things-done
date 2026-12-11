@@ -37,6 +37,7 @@ export function RecordLauncherProvider({ children }: { children: React.ReactNode
   useEffect(() => onRecordingCommand((command) => {
     if (command === 'open') openRecordDialog();
     else if (command === 'stop') { if (latest.current.status === 'recording') void latest.current.stop(); }
+    else if (command.startsWith('quiet:keep:')) latest.current.keepRecording(command.slice('quiet:keep:'.length));
     else if (command.startsWith('suggestion:')) {
       const [, answer, id] = command.split(':');
       void latest.current.answerSuggestion(answer as 'switch' | 'keep', id!);

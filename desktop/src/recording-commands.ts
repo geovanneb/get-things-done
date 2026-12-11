@@ -3,10 +3,14 @@
 // was closed, or still loading) is taken when it is, unless it is old by then: a click from minutes ago must not open
 // the record dialog out of nowhere.
 
-/** `language:ja`: the language being spoken from now on. `suggestion:switch:<id>` or `:keep:`: an answer to a suggestion. */
-export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}`;
+/**
+ * `language:ja`: the language being spoken from now on. `suggestion:switch:<id>` or `:keep:`: an answer to a suggestion.
+ * `quiet:keep:<id>`: keep recording, the answer to the question asked after a quiet while.
+ */
+export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:keep:${string}`;
 
-const aboutLanguage = (command: string) => command.startsWith('language:') || command.startsWith('suggestion:');
+/** About the running recording only: never replaces a Stop, and goes with its recording. */
+const aboutLanguage = (command: string) => command.startsWith('language:') || command.startsWith('suggestion:') || command.startsWith('quiet:');
 
 /** How long a command waits for the page. */
 export const COMMAND_TTL_MS = 30_000;
