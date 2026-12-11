@@ -42,9 +42,22 @@ export const voiceRecordingLimits = {
   maxBytes: 20 * 1024 ** 3,
   /** And new ones may take at most this share of the free disk space, so a small disk keeps room for everything else. */
   freeShare: 0.25,
-  /** And never when the disk would have less than this free afterwards (or `spareShare` of the disk, if more). */
+  /**
+   * And never when the disk would have less than this free afterwards: `spareShare` of the disk, but at least
+   * `spareBytes` (a small disk still keeps room for the system) and at most `maxSpareBytes` (5% of a 2 TB disk would be
+   * 100 GB, which would refuse a 100 MB recording on a disk with 50 GB free).
+   */
   spareBytes: 2 * 1024 ** 3,
   spareShare: 0.05,
+  maxSpareBytes: 10 * 1024 ** 3,
+};
+
+/** How the free and total space of a disk is read; tests set it, so they never depend on the computer's own disk. */
+export const diskReader = {
+  read: async (dir: string): Promise<{ free: number; total: number }> => {
+    const d = await fsp.statfs(dir).catch(() => null);
+    return d ? { free: d.bavail * d.bsize, total: d.blocks * d.bsize } : { free: 0, total: 0 };
+  },
 };
 
 /**
@@ -54,7 +67,7 @@ export const voiceRecordingLimits = {
  */
 export function roomFor(size: number, disk: { used: number; free: number; total: number }, copies = 2): boolean {
   if (!Number.isFinite(size) || !Number.isFinite(disk.used)) return false;
-  const spare = Math.max(voiceRecordingLimits.spareBytes, disk.total * voiceRecordingLimits.spareShare);
+  const spare = Math.max(voiceRecordingLimits.spareBytes, Math.min(disk.total * voiceRecordingLimits.spareShare, voiceRecordingLimits.maxSpareBytes));
   return disk.used + size <= voiceRecordingLimits.maxBytes
     && size * copies <= disk.free * voiceRecordingLimits.freeShare
     && disk.free - size * copies >= spare;
@@ -62,8 +75,7 @@ export function roomFor(size: number, disk: { used: number; free: number; total:
 
 /** Free and total bytes of the disk holding `dir`; none free when it cannot be told. */
 export async function diskOf(dir: string): Promise<{ free: number; total: number }> {
-  const d = await fsp.statfs(dir).catch(() => null);
-  return d ? { free: d.bavail * d.bsize, total: d.blocks * d.bsize } : { free: 0, total: 0 };
+  return diskReader.read(dir).catch(() => ({ free: 0, total: 0 }));
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

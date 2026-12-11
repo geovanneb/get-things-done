@@ -190,7 +190,8 @@ update's kept files (`voiceRetention.ts`, `voiceRecordings.ts`):
   with the speaker handoff as for a kept recording. Only with meeting text kept: naming after review needs the
   transcript. Each needs room: the total of such recordings still on disk (kept, waiting for removal, in the trash or
   in a draft) stays within 20 GB, two copies of it take at most a quarter of the free space, and the disk keeps at
-  least 2 GB or 5% of its size free afterwards. Without room the recording leaves with the queue as before
+  5% of its size free afterwards, at least 2 GB (a small disk keeps room for the system) and at most 10 GB (5% of a
+  large disk would otherwise refuse a small recording with plenty of space free). Without room the recording leaves with the queue as before
   (`audio_not_kept: no_room`), and the digest's result, the review and the meeting's page say so. If the disk still
   fills while the digest copies it, the digest is made again keeping none, and says so.
 - **Carried with its deadline**: when the review is done, the meeting's folder lists it in `audio` with `until` and
