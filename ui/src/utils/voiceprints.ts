@@ -18,6 +18,11 @@ export interface SpeakerRow {
   remembered: boolean;
 }
 
+/** Who a suggestion names, as the page writes it: your own voice in the reader's language (`you`), else the person's name. */
+export function suggestedName(suggestion: { ref: string; name: string }, you: string): string {
+  return suggestion.ref === 'me' ? you : suggestion.name;
+}
+
 export function speakerRows(input: {
   labels: string[]; names: SpeakerName[]; suggestions: SpeakerSuggestion[]; rememberable: string[];
   people: Pick<Stakeholder, 'id' | 'name'>[]; prints: Pick<RememberedVoice, 'ref' | 'damaged'>[]; enabled: boolean;

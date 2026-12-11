@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, voiceTag } from './voiceprints';
+import { consentFor, speakerRows, speechLength, suggestedName, voiceTag } from './voiceprints';
+import { translator } from '../../../server/src/i18n/messages';
+import { en } from '../../../server/src/i18n/en';
+import ja from '../../../server/src/i18n/ja';
+import es419 from '../../../server/src/i18n/es-419';
+import ptBR from '../../../server/src/i18n/pt-BR';
 
 const people = [{ id: 'STK-0001', name: 'Jane Doe' }, { id: 'STK-0002', name: 'Kim Park' }];
 const base = { labels: ['Speaker 1', 'Speaker 2', 'Speaker 3'], names: [], suggestions: [], rememberable: ['Speaker 1', 'Speaker 2'], people, prints: [], enabled: true };
@@ -121,3 +126,13 @@ assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }])
 assert.equal(rowsOf([{ label: 'Speaker 2', name: 'Kim Park', ref: 'STK-0002' }])[1]!.canRemember, false, 'no speech of their own');
 assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }], false)[0]!.canRemember, false, 'recognition off');
 console.log('original transcript names: ok');
+
+// A suggestion of your own voice reads in the page's language, never the English "you" inside a translated sentence.
+// A default export reads as the module under some loaders: take the catalog either way.
+const catalogOf = <T extends object>(m: T): T => ((m as { default?: T }).default ?? m);
+for (const [catalog, locale, you] of [[en, 'en', 'you'], [catalogOf(ja), 'ja', 'あなた'], [catalogOf(es419), 'es-419', 'tú'], [catalogOf(ptBR), 'pt-BR', 'você']] as const) {
+  const t = translator(catalog, locale);
+  const row = speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'me', score: 0.9 }] })[0]!;
+  assert.equal(suggestedName(row.suggestion!, t('speakerNaming.you')), you, locale);
+  assert.equal(suggestedName({ ref: 'STK-0002', name: 'Kim Park' }, t('speakerNaming.you')), 'Kim Park');
+}

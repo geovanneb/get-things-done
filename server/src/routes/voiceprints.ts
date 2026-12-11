@@ -5,6 +5,8 @@ import { dismissVersionSuggestion, nameVersionSpeakers } from '../services/meeti
 import { WorkspaceService } from '../services/workspace';
 import { namesFor } from '../services/meetingDigestService';
 import { parseVoiceSource, VoiceprintService } from '../services/voiceprints/service';
+import { MeetingHistoryService } from '../services/meetingHistoryService';
+import { suggestibleRefs } from '../services/voiceprints/eligible';
 
 /**
  * Recognize known voices (docs/voiceprints.md). Remembered voices never leave this computer and are never part of
@@ -14,6 +16,7 @@ import { parseVoiceSource, VoiceprintService } from '../services/voiceprints/ser
 const router = Router();
 const voiceprints = new VoiceprintService();
 const transcription = new MeetingTranscriptionService();
+const history = new MeetingHistoryService();
 
 const body = (req: Request): Record<string, unknown> =>
   (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -46,9 +49,11 @@ router.delete('/moved/:key', async (req: Request, res: Response) => {
 });
 
 /**
- * POST /api/voiceprints/suggestions/(use|dismiss)  { source, label, ref?, model_sha256? }
- * Use names the speaker as the suggested stakeholder, through the confirm path of where it is (the queue, or a kept
- * meeting's version), refused when the suggestion changed; Not them hides it, and records nothing about the voice.
+ * POST /api/voiceprints/suggestions/(use|dismiss)  { source, label, ref?, model_sha256? }  (both needed to dismiss on a
+ * reviewed meeting's original transcript: only the suggestion the page showed is hidden)
+ * Use names the speaker as the suggested stakeholder, through the confirm path of where it is (the queue, a kept
+ * meeting's version, or with `recording` one recording's original transcript of a reviewed meeting), refused when the
+ * suggestion changed; Not them hides it, and records nothing about the voice.
  */
 router.post('/suggestions/:action', async (req: Request, res: Response) => {
   const b = body(req);
@@ -58,6 +63,7 @@ router.post('/suggestions/:action', async (req: Request, res: Response) => {
   const ws = new WorkspaceService().getWorkspacePath();
   if (action === 'dismiss') {
     if (source.kind === 'queue') await transcription.dismissSuggestion(source.meeting, source.file, source.transcript_sha256, label);
+    else if (source.recording !== undefined) await history.dismissOriginalSuggestion(source.meeting, source.version, { recording: source.recording, transcript_sha256: source.transcript_sha256 }, label, { ref: b['ref'], model_sha256: b['model_sha256'] });
     else await dismissVersionSuggestion(ws, source.meeting, { version: source.version, transcript_sha256: source.transcript_sha256 }, label);
     res.status(204).send();
     return;
@@ -65,11 +71,15 @@ router.post('/suggestions/:action', async (req: Request, res: Response) => {
   if (action !== 'use') { res.status(404).json({ error: 'Not found', message: 'Use use or dismiss' }); return; }
   const ref = typeof b['ref'] === 'string' ? b['ref'] : '';
   const person = await voiceprints.suggestedPerson(ref, b['model_sha256']);
+  // A voice forgotten, or recognition turned off, since the suggestion was made: it names no one any more.
+  if (!(await suggestibleRefs(ws)).has(ref)) throw Object.assign(new Error('This suggestion is no longer there: the voice is not remembered any more, or Recognize known voices is off'), { statusCode: 409 });
   const suggestion = { label, ref, model_sha256: b['model_sha256'] as string };
   let names;
   if (source.kind === 'queue') {
     const meeting = await transcription.nameSpeakers(source.meeting, source.file, { transcript_sha256: source.transcript_sha256, names: { [label]: person } }, suggestion);
     names = namesFor(meeting.files.find((f) => f.name === source.file)?.recording);
+  } else if (source.recording !== undefined) {
+    names = (await history.nameOriginalSpeakers(source.meeting, source.version, { recording: source.recording, transcript_sha256: source.transcript_sha256 }, { [label]: person }, suggestion)).after;
   } else {
     names = (await nameVersionSpeakers(ws, source.meeting, { version: source.version, transcript_sha256: source.transcript_sha256 }, { [label]: person }, suggestion)).after;
   }

@@ -140,12 +140,14 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   reviewing: boolean;
   onSet: (speaker: MeetingSpeaker, person: { ref?: string; name: string } | null) => void;
 }) {
+  const { t } = useLanguage();
   const version = useDataVersion('stakeholders');
   const { data } = useApi<Stakeholder[]>('/api/stakeholders', [version], useContext(PageWorkspace));
   const people = data ?? [];
   return (
     <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
       <div style={{ fontWeight: 600 }}>{title}</div>
+      {reviewing && <p style={{ margin: '2px 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('updateDetail.speakersCarryOver')}</p>}
       <datalist id="speaker-people">{people.map((p) => <option key={p.id} value={personOption(p)} />)}</datalist>
       <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
         {speakers.map((s) => <SpeakerRow key={`${s.source}/${s.label}`} speaker={s} reviewing={reviewing} people={people} onSet={(person) => onSet(s, person)} />)}

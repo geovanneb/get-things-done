@@ -12,7 +12,7 @@ import { apiPost } from '@/utils/api';
 import { speakerChoices } from '@/utils/speakerChoices';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
-  consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
+  consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
   type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
@@ -124,7 +124,7 @@ export function SpeakerNaming({ source, labels, names, suggestions = [], remembe
               onPick={(person) => void run(() => onName(row.label, person))}
               onPickValue={(value) => personOf(value, choices, names)}
               onUse={() => void run(() => use(row))}
-              onDismiss={() => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label }))}
+              onDismiss={() => void run(() => apiPost('/api/voiceprints/suggestions/dismiss', { source, label: row.label, ref: row.suggestion?.ref, model_sha256: modelSha }))}
               onRemember={() => { setError(null); setAsking(row); }} />
           ))}
         </ul>
@@ -160,6 +160,8 @@ function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, 
   };
   const saveTyped = () => { if (typed.trim()) { onPick({ name: typed.trim() }); setTyping(false); } };
   const name = row.named?.ref === 'me' ? t('updateDetail.you2') : row.named?.name;
+  // Your own voice, in the reader's language: never the English word inside a translated sentence.
+  const suggested = row.suggestion ? suggestedName(row.suggestion, t('speakerNaming.you')) : null;
   return (
     <li className="gtd-list__row" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)' }}>
       <div style={{ flex: '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
@@ -183,11 +185,11 @@ function SpeakerRowView({ row, evidence, editable, busy, invitee, onUseInvitee, 
         )}
       </div>
       <div style={{ flex: '0 1 300px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-        {editable && row.suggestion && (
+        {editable && row.suggestion && suggested && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', background: 'var(--color-accent-subtle)', fontSize: 'var(--text-sm)' }}>
-            <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{row.suggestion.name}</strong> })}</span>
-            <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: row.suggestion.name })} onClick={onUse}>{t('speakerNaming.use')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: row.suggestion.name })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
+            <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{suggested}</strong> })}</span>
+            <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: suggested })} onClick={onUse}>{t('speakerNaming.use')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: suggested })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
           </div>
         )}
         {editable && invitee && (
@@ -281,6 +283,7 @@ function RememberVoiceDialog({ row, evidence, consentText, busy, minSeconds, onC
         <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>
           {rich(t, 'speakerNaming.itStaysOnThisComputer', { value: me ? t('speakerNaming.inSettingsTranscription') : t('speakerNaming.onSPage', { name: row.named!.name }) })}
         </p>
+        <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>{t('rememberedVoices.suggestionsGoWithTheDigest')}</p>
       </div>
     </Modal>
   );
