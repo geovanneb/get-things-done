@@ -37,8 +37,8 @@ export interface DesktopBridge {
   onRecordingCommand?(listener: () => void): () => void;
   /**
    * Takes the menu's pending recording command, once: `open` the record dialog, `stop` the recording, `language:<code>`,
-   * or `suggestion:switch:<id>` / `suggestion:keep:<id>` for a suggested spoken language, or `quiet:keep:<id>` to keep
-   * recording after the quiet question.
+   * or `suggestion:switch:<id>` / `suggestion:keep:<id>` for a suggested spoken language, or `quiet:stop:<id>` /
+   * `quiet:keep:<id>` to answer the quiet question and `quiet:focus:<id>` to bring the user to its Stop button.
    */
   takeRecordingCommand?(): Promise<string | null>;
   /** Names a finished run; the app reads it from its server and keeps its notice ready. A token, or null when not to say. */
@@ -114,7 +114,7 @@ export async function checkDesktopUpdate(): Promise<void> {
   await desktopBridge()?.checkForUpdate?.();
 }
 
-export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:keep:${string}`;
+export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:${'stop' | 'keep' | 'focus'}:${string}`;
 
 /** The quiet question as the desktop app says it: which one, and its words. */
 export interface RecordingQuietNotice { id: string; title: string; body: string; stop: string; keep: string }
@@ -166,7 +166,7 @@ export function onRecordingCommand(handler: (command: RecordingCommand) => void)
   if (!bridge?.onRecordingCommand || !bridge.takeRecordingCommand) return () => undefined;
   const take = () => {
     void bridge.takeRecordingCommand!().then((command) => {
-      if (command === 'open' || command === 'stop' || command?.startsWith('language:') || /^suggestion:(switch|keep):[\w-]{1,64}$/.test(command ?? '') || /^quiet:keep:[\w-]{1,64}$/.test(command ?? '')) handler(command as RecordingCommand);
+      if (command === 'open' || command === 'stop' || command?.startsWith('language:') || /^suggestion:(switch|keep):[\w-]{1,64}$/.test(command ?? '') || /^quiet:(stop|keep|focus):[\w-]{1,64}$/.test(command ?? '')) handler(command as RecordingCommand);
     }).catch(() => undefined);
   };
   const unsubscribe = bridge.onRecordingCommand(take);

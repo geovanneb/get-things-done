@@ -6,7 +6,7 @@ import type React from 'react';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { Link, useLocation } from 'react-router-dom';
-import { QUIET_STOP_ID, useRecorder } from './RecordingProvider';
+import { focusRecordingStop, QUIET_STOP_ID, useRecorder } from './RecordingProvider';
 import Button from '@/components/common/Button';
 import { savingChoice } from '@/utils/recordingUpload';
 
@@ -80,19 +80,19 @@ function SavingProgress() {
 }
 
 /**
- * Nobody has spoken for a while: has the meeting ended? Stop and save, or keep recording (asked again only after
- * speech resumes and it goes quiet again). Announced politely, once per reminder: the words change only then; the focus
- * stays where the user is working.
+ * Nobody has spoken for a while: has the meeting ended? The banner's own Stop and save answers it; Keep recording asks
+ * again only after speech resumes and it goes quiet again. Announced by the banner's live region, once per reminder;
+ * the focus stays where the user is working, and after Keep goes to Stop and save.
  */
 function QuietQuestion() {
   const { t } = useLanguage();
   const r = useRecorder();
   const q = r.quiet!;
   return (
-    <Notice tone="warning" title={t('recordingQuiet.question', { minutes: q.minutes })}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-        <Button id={QUIET_STOP_ID} size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>
-        <Button size="sm" variant="ghost" onClick={() => r.keepRecording(q.id)}>{t('recordingQuiet.keep')}</Button>
+    <Notice tone="warning" announce={false} title={t('recordingQuiet.question', { minutes: q.minutes })}>
+      <p style={{ margin: '2px 0 6px', fontSize: 'var(--text-xs)' }}>{t('recordingQuiet.keepHint')}</p>
+      <div>
+        <Button size="sm" variant="secondary" onClick={() => { r.answerQuiet('keep', q.id); focusRecordingStop(); }}>{t('recordingQuiet.keep')}</Button>
       </div>
     </Notice>
   );
@@ -166,6 +166,8 @@ export function RecordingBanner() {
               </select>
             </label>
           )}
+          {/* Mounted for the whole recording, so the first question is announced too, and each reminder once. */}
+          <p role="status" className="sr-only">{r.status === 'recording' && r.quiet ? t('recordingQuiet.question', { minutes: r.quiet.minutes }) : ''}</p>
           {r.status === 'recording' && r.quiet && <QuietQuestion />}
           {r.status === 'recording' && r.suggestion && <LanguageSuggestion />}
           {r.languageError && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.languageError}</p>}
@@ -173,7 +175,7 @@ export function RecordingBanner() {
           {r.lost.map((text) => <p key={text} role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{text}</p>)}
           {r.warning && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.warning}</p>}
           <div style={{ display: 'flex', gap: 8 }}>
-            {r.status === 'recording' && <Button size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
+            {r.status === 'recording' && <Button id={QUIET_STOP_ID} size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
             {choice === 'stop-trying' && (
               <Button size="sm" variant="primary"
                 onClick={async () => { if (await confirm({ title: t('recordingBanner.finishWithSavedTitle'), message: t('recordingBanner.finishWithSavedMessage', { saved: duration(r.saved, t('recordingBanner.lessThanASecond')), unsent: duration(r.unsent, t('recordingBanner.lessThanASecond')) }), confirmLabel: t('recordingBanner.finishWithSavedConfirm'), tone: 'danger' })) r.finishWithSaved(); }}>
