@@ -255,9 +255,29 @@ export function whenLabel(row: MeetingRow, now: Date): string {
   return new Date(y, m - 1, d).toLocaleDateString(currentLocale(), { month: 'short', day: 'numeric', ...(y !== now.getFullYear() ? { year: 'numeric' } : {}) });
 }
 
-/** Whether a row offers Open folder: a meeting with its own dialog whose files are still on this computer. */
+/**
+ * Whether a row offers Open folder: a meeting with its own dialog whose files are still on this computer, a recording
+ * alone included.
+ */
 export function canOpenFolder(row: MeetingRow): boolean {
-  return row.href.startsWith('/meetings/') && !row.inTrash && !row.textGone;
+  return row.href.startsWith('/meetings/') && !row.inTrash && (row.held ? row.held.has_files : true);
+}
+
+/**
+ * When System cleanup's Meetings rule would remove a reviewed meeting's text (`until`, YYYY-MM-DD), or what keeps it
+ * from doing so: `update_files`, its update keeps all its original files; `meeting`, the user keeps this meeting.
+ * Nothing to say (both null) while it is reviewed, deleted, has no files left, or cleanup does not remove meeting text.
+ */
+export function meetingCleanup(h: HistoryMeeting, retention: { keep_text: boolean | null; enabled: boolean; days: number } | null): { until: string | null; protectedBy: 'update_files' | 'meeting' | null } {
+  // Any file of it counts, a kept recording alone too: the Meetings rule removes that as well.
+  if (h.update.status !== 'done' || !h.has_files || h.deleted) return { until: null, protectedBy: null };
+  // The same order as System cleanup: kept files of the update come first, whatever the meeting's own choice.
+  if (h.update_keeps_files) return { until: null, protectedBy: 'update_files' };
+  if (h.kept) return { until: null, protectedBy: 'meeting' };
+  if (!retention?.keep_text || !retention.enabled || !h.retention_start) return { until: null, protectedBy: null };
+  const [y, m, d] = h.retention_start.split('-').map(Number);
+  if (!y || !m || !d) return { until: null, protectedBy: null };
+  return { until: iso(new Date(y, m - 1, d + retention.days)), protectedBy: null };
 }
 
 /**
