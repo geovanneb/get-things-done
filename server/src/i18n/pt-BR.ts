@@ -676,6 +676,8 @@ export default {
   "analysisRun.oneRunAtATime": "O painel executa uma de cada vez, então esta começa sozinha quando chegar a vez dela. Você pode sair desta página. Execuções em espera não são mantidas se o painel reiniciar: nesse caso, execute de novo.",
   "analysisRun.waitingRunWasForgotten": "A execução em espera não está mais na fila e não começou, por exemplo porque o painel reiniciou ou outro espaço de trabalho está aberto. Execuções em espera não são mantidas. Execute de novo.",
   "analysisRun.didNotStart": "{noun}: não começou",
+  "analysisRun.earlierRunDidNotFinish": "Antes, a {noun} pelo painel não terminou ({ended_at}). Esta etapa já foi concluída depois, então não há nada a corrigir.",
+  "analysisRun.whatItSaid": "Mensagem",
   "diff.noDifferenceFromTheCurrent": "Nenhuma diferença do arquivo atual.",
   "diff.showUnchangedLines": "Mostrar {amount} linhas sem alteração",
   "importUpdateModal.isLargerThan50Mb": "{name} tem mais de 50 MB",

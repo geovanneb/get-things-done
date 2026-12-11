@@ -15,6 +15,8 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+- A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
+  way: the failure is kept as a short note of what happened, with nothing to fix.
 
 ## [1.1.0] - 2026-12-11
 

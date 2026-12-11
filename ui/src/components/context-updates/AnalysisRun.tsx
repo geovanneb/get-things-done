@@ -9,7 +9,7 @@ import { assistantOf } from '@/utils/problemFix';
 import { usePageApi } from '@/hooks/usePageApi';
 import { formatRelativeDate } from '@/utils/format';
 import type { AgentRun, RunnerStatus } from '@/types';
-import { waitingOutcome } from '@/utils/runNotices';
+import { endedRunView, waitingOutcome } from '@/utils/runNotices';
 import RunProgress from './RunProgress';
 import { HelpBox } from './shared';
 
@@ -195,6 +195,8 @@ export default forwardRef<AnalysisRunHandle, {
   const accountText = who ? (details ? `${who} (${details})` : who) : '';
   const ended = run && !going ? run : null;
   const command = startable ? COMMAND_FOR[status] : undefined;
+  // A run that ended without succeeding: something to act on while its step is still to do, otherwise history.
+  const endedView = ended ? endedRunView(ended.command, ended.status, status) : null;
   const noun = (ended ?? run)?.command === 'apply' ? t('analysisRun.apply') : t('analysisRun.analysis');
   // The dashboard runs it: one primary button, the command one click away. Otherwise copying it is the main action.
   const action: NextAction = going ? 'running'
@@ -273,10 +275,22 @@ export default forwardRef<AnalysisRunHandle, {
           {rich(t, 'analysisRun.couldNotVerifyThatTrusts', { label: runner.label })}
         </p>
       )}
-      {ended && ended.status !== 'succeeded' && !(ended.not_started && ended.started_at === removedHere.current) && (
+      {ended && endedView === 'action' && !(ended.not_started && ended.started_at === removedHere.current) && (
         <HelpBox tone={ended.status === 'cancelled' ? 'warning' : 'critical'} title={ended.not_started ? t('analysisRun.didNotStart', { noun }) : ended.status === 'cancelled' ? t('analysisRun.stopped', { noun }) : t('analysisRun.theDidNotFinishCleanly', { toLowerCase: noun.toLowerCase() })}>
           {ended.message}
         </HelpBox>
+      )}
+      {/* The update moved past the step that run was for (finished another way): kept as history, nothing to fix. */}
+      {ended && endedView === 'history' && !ended.not_started && (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+          {t('analysisRun.earlierRunDidNotFinish', { noun: noun.toLowerCase(), ended_at: formatRelativeDate(ended.ended_at ?? ended.started_at) })}
+          {ended.message && (
+            <details style={{ marginTop: 4 }}>
+              <summary style={{ cursor: 'pointer' }}>{t('analysisRun.whatItSaid')}</summary>
+              <p style={{ margin: '4px 0 0' }}>{ended.message}</p>
+            </details>
+          )}
+        </div>
       )}
       {ended && ended.status === 'succeeded' && (status === 'in_review' || status === 'done') && (
         <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>

@@ -49,6 +49,18 @@ export function waitingOutcome(waitingSince: string, latest: Pick<RunRecord, 'st
   return latest && latest.started_at >= waitingSince ? 'known' : 'lost';
 }
 
+/**
+ * How the update page shows a dashboard run that ended without succeeding: as something to act on while its step is
+ * still to do (analyze: ready or analyzing; apply: approved or applying), and as history once the update has moved
+ * past that step (for example the analysis was finished by hand, or the update is done): then nothing asks the user
+ * to fix it. A run that succeeded, or is still going, is neither.
+ */
+export function endedRunView(command: RunRecord['command'], runStatus: RunRecord['status'], updateStatus: string): 'action' | 'history' | null {
+  if (runStatus !== 'failed' && runStatus !== 'cancelled') return null;
+  const due = command === 'analyze' ? ['ready', 'analyzing'] : ['approved', 'applying'];
+  return due.includes(updateStatus) ? 'action' : 'history';
+}
+
 /** A finished run as a notice, or null when nothing is said (waiting, still running, or stopped by the user, who knows). */
 export function noticeFor(update_id: string, workspace: string, run: RunRecord, update: { title: string; proposals: number } | null): RunNotice | null {
   if (run.status === 'queued' || run.status === 'running' || run.status === 'cancelled') return null;

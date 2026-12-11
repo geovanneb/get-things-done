@@ -674,6 +674,8 @@ export default {
   "analysisRun.oneRunAtATime": "ダッシュボードは一度に 1 つずつ実行するため、順番が来るとこの実行は自動で始まります。このページを離れても構いません。ダッシュボードが再起動すると待機中の実行は保持されないため、その場合はもう一度実行してください。",
   "analysisRun.waitingRunWasForgotten": "待機中の実行は待機列から外れ、開始されませんでした (ダッシュボードの再起動や、別のワークスペースを開いたときなど)。待機中の実行は保持されません。もう一度実行してください。",
   "analysisRun.didNotStart": "{noun} は開始されませんでした",
+  "analysisRun.earlierRunDidNotFinish": "以前、ダッシュボードからの{noun}は完了しませんでした（{ended_at}）。この手順はその後完了しているため、対応は不要です。",
+  "analysisRun.whatItSaid": "メッセージ",
   "diff.noDifferenceFromTheCurrent": "現在のファイルとの差分はありません。",
   "diff.showUnchangedLines": "変更のない {amount} 行を表示",
   "importUpdateModal.isLargerThan50Mb": "{name} は 50 MB を超えています",
