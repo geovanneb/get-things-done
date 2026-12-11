@@ -29,6 +29,9 @@ minor versions may include breaking changes.
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
+  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
 
 ## [1.1.0] - 2026-12-11
 

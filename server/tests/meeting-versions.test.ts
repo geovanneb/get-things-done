@@ -471,3 +471,26 @@ test('a confirmation left open for a Transcribe again that ended never stops the
   await MeetingTranscriptionService.settled();
   assert.deepEqual(calls, ['again', a, b], 'A ran once, to the end');
 });
+
+test('a stale Dismiss from another window never clears the replacement Transcribe again', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, engine(speaks([])).engine).tick();
+  await MeetingTranscriptionService.settled();
+  // Window A shows the failed request, with the identity it sends back on Dismiss.
+  const shown = (await history.detail('MQ-2026-0003')).transcription;
+  assert.equal(shown?.status, 'failed');
+  assert.equal(shown?.request, requestIdentity((await manifest(ws)).transcribe!));
+  // Window B dismisses it and asks again.
+  await cancelTranscription(ws, 'MQ-2026-0003', shown!.request);
+  await ask(ws, 'sense-voice');
+  // Window A's old Dismiss arrives: refused as stale, and the new request still waits.
+  await assert.rejects(cancelTranscription(ws, 'MQ-2026-0003', shown!.request),
+    (err: { statusCode?: number; details?: { code?: string } }) => err.statusCode === 409 && err.details?.code === 'stale_request');
+  const m = await manifest(ws);
+  assert.deepEqual([m.transcribe?.status, m.transcribe?.model], ['pending', 'sense-voice']);
+  // Stopping the request the page now shows still works.
+  await cancelTranscription(ws, 'MQ-2026-0003', (await history.detail('MQ-2026-0003')).transcription!.request);
+  assert.equal((await manifest(ws)).transcribe, undefined);
+});

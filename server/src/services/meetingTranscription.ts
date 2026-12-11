@@ -813,12 +813,12 @@ export class MeetingTranscriptionService {
   }
 
   /** Stops a Transcribe again of a reviewed meeting, or clears one that failed. Nothing it made is kept. */
-  async stopFolder(meetingId: string): Promise<void> {
+  async stopFolder(meetingId: string, request?: string): Promise<void> {
     // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
-    // that started after.
+    // that started after. With `request`, only that very request (a stale one is refused before anything stops).
     const ws = new WorkspaceService().getWorkspacePath();
     const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId);
+    await cancelTranscription(ws, meetingId, request);
     if (job && active === job) job.abort.abort();
   }
 
