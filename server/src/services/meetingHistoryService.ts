@@ -5,7 +5,7 @@ import { MeetingDigestService } from './meetingDigestService';
 import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING_ID, recordedHash, retentionStart, reviewState, type HeldMeeting, type RecordLink, type ReviewState } from './meetingLibrary';
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
-import { MAX_CONVERT_BYTES } from '../utils/transcript';
+import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
 import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
 import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
@@ -516,6 +516,14 @@ export class MeetingHistoryService {
    * meeting, and only text: never a way to read any file of the workspace.
    */
   async text(id: string, name: unknown): Promise<string> {
+    return (await this.textWithDigest(id, name)).text;
+  }
+
+  /**
+   * The same text, with the SHA-256 of the file's bytes it was made from: what a transcript's `transcript_sha256` is,
+   * so the page can tell the text it shows is that very transcript even when decoding changed its bytes (a BOM, UTF-16).
+   */
+  async textWithDigest(id: string, name: unknown): Promise<{ text: string; sha256: string }> {
     const asked = topLevelName(name as string);
     // From here on, the name as the meeting stores it, never the one from the request: a converted transcript holds
     // its file's name, and a response should not echo what the request sent.
@@ -648,13 +656,14 @@ export class MeetingHistoryService {
     return out;
   }
 
-  private async readAsText(full: string, name: string): Promise<string> {
+  private async readAsText(full: string, name: string): Promise<{ text: string; sha256: string }> {
     if (!isMeetingText(name)) throw httpError(415, 'Only transcripts and notes can be read here; open the file instead');
     // A Word file is converted whole; anything over the limit is not read into memory at all.
     if ((await fsp.stat(full)).size > MAX_CONVERT_BYTES) throw httpError(413, 'The file is too large to show here; open the file instead');
-    const text = readableText(name, await fsp.readFile(full));
+    const buffer = await fsp.readFile(full);
+    const text = readableText(name, buffer);
     if (text === null) throw httpError(415, 'This file cannot be shown as text; open the file instead');
-    return text;
+    return { text, sha256: sha256(buffer) };
   }
 
   // ---- keep, delete, restore: one meeting of an update ------------------------------------------------------------

@@ -8,6 +8,16 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
+  is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
+  (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same
+  checks as the list of speakers, for exactly the recording and transcript shown, and the name appears on every line of
+  that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
+  be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
+  closes the box and returns to the label.
+
 ### Fixed
 
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
