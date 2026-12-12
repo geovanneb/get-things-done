@@ -37,7 +37,7 @@ import { meetingPeriod } from '@/utils/meetingQueue';
 import { transcriptOnItsWay } from '@/utils/transcriptReading';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
-import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
+import type { MeetingDetail, MeetingDigest, MeetingSource, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
 export interface MeetingsOutlet {
@@ -324,11 +324,13 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const navigate = useNavigate();
   // While a Transcribe again waits or runs, look again every few seconds: its progress, and its new version.
   const transcribing = data?.transcription && data.transcription.status !== 'failed';
+  // Also while an older meeting is being given its own folder in the background: the page shows the result when done.
+  const upgrading = data?.upgrade?.state === 'pending';
   useEffect(() => {
-    if (!transcribing) return;
+    if (!transcribing && !upgrading) return;
     const timer = window.setInterval(refetch, 3000);
     return () => window.clearInterval(timer);
-  }, [transcribing, refetch]);
+  }, [transcribing, upgrading, refetch]);
 
   if (error && !data) {
     const message = (() => { try { return (JSON.parse(error) as { message?: string }).message ?? error; } catch { return error; } })();
@@ -430,9 +432,21 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
       names={Object.fromEntries(shownNames.map((n) => [n.label, n.name]))}
       {...(shown.playable ? { audio: { url: audioUrl(h.id, shown.file), label: t('meetingDetail.recording', { name: shown.name }) } } : {})} />
   ) : null;
+  const upgrade = data.upgrade ?? null;
+  const upgradeNotice = upgrade && !h.deleted && (upgrade.state === 'pending'
+    ? <Notice tone="info">{t('meetingDetail.upgradePending')}</Notice>
+    : upgrade.problem ? <Notice tone="info">{t(upgrade.problem === 'blocked' ? 'meetingDetail.upgradeBlocked' : 'meetingDetail.upgradeFailed')}</Notice> : null);
+  /** Why a file of an older meeting stayed in its update when the meeting got its own folder: one plain sentence each. */
+  const leftAsItWas = (s: MeetingSource): string[] => (upgrade?.state === 'done' ? upgrade.skipped : []).filter((x) => x.file === s.file).map((x) => (
+    x.reason === 'changed' ? t(s.kind === 'recording' ? 'meetingDetail.upgradeChangedRecording' : s.kind === 'notes' ? 'meetingDetail.upgradeChangedNotes' : 'meetingDetail.upgradeChangedTranscript')
+      : x.reason === 'no_room' ? t('meetingDetail.upgradeNoRoom')
+        : x.reason === 'shared' ? t('meetingDetail.upgradeShared')
+          : x.reason === 'unsafe' ? t('meetingDetail.upgradeUnsafe') : t('meetingDetail.upgradeUnverified')
+  ));
   const main = (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
+      {upgradeNotice}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
         onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
       {tab === 'transcript' && (shown ? (
@@ -563,6 +577,9 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
               {s.playable && !s.retranscribable && !h.deleted && (
                 <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.playsFromItsUpdate')}</em>
               )}
+              {!h.deleted && leftAsItWas(s).map((why) => (
+                <em key={why} style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{why}</em>
+              ))}
               {s.present && (s.kind !== 'recording' || s.playable)
                 ? <a href={fileUrl(h.id, s.file)} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingDetail.open3')}</a>
                 : s.present

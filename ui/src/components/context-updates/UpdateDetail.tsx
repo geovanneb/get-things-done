@@ -1016,10 +1016,12 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
     // A digest's meetings left the queue when it was made, so its folder (or, once done, their own folders, which go
     // with it) is their only copy.
     const meetings = u.digest_meetings?.length ?? 0;
-    const onlyCopy = u.origin === 'meetings' && meetings > 0 && (u.status !== 'done' || u.keep_materials || u.meeting_folders)
+    // Meetings kept before meeting folders may have got theirs since, in the background: those go with it too.
+    const folders = u.meeting_folders || (u.meeting_upgrades ?? []).some((x) => x.result === 'installed');
+    const onlyCopy = u.origin === 'meetings' && meetings > 0 && (u.status !== 'done' || u.keep_materials || folders)
       ? t('updateDetail.theQueueSoThisIs', { value: meetings === 1 ? t('updateDetail.itsMeetingAlreadyLeft') : t('updateDetail.itsMeetingsAlreadyLeft', { meetings }) })
       : '';
-    if (!(await confirm({ title: u.status === 'done' ? t('updateDetail.deleteThisRecord') : t('updateDetail.deleteThisUpdate'), message: t('updateDetail.theUpdateSFolderTo', { msg, onlyCopy, value: u.meeting_folders ? t('updateDetail.andItsMeetingsFoldersGo') : ' goes' }), confirmLabel: u.status === 'done' ? t('updateDetail.deleteRecord') : t('updateDetail.deleteUpdate'), tone: 'danger' }))) return;
+    if (!(await confirm({ title: u.status === 'done' ? t('updateDetail.deleteThisRecord') : t('updateDetail.deleteThisUpdate'), message: t('updateDetail.theUpdateSFolderTo', { msg, onlyCopy, value: folders ? t('updateDetail.andItsMeetingsFoldersGo') : ' goes' }), confirmLabel: u.status === 'done' ? t('updateDetail.deleteRecord') : t('updateDetail.deleteUpdate'), tone: 'danger' }))) return;
     void (async () => {
       try { await api.del(`/api/context-updates/${u.id}`); notify('success', t('updateDetail.updateMovedToTheTrash')); onBack(); changed(); } catch (err) {
         notify('error', err instanceof Error ? err.message : t('updateDetail.couldNotDelete'));

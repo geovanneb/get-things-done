@@ -130,6 +130,7 @@
     "keep_recordings": {"type": "boolean", "description": "Set by the dashboard on a meeting digest made with Keep recordings on, never by an agent. Its recordings are kept after review, in each meeting's folder."},
     "kept_meetings": {"type": "array", "maxItems": 50, "items": {"type": "string"}, "description": "Set by the dashboard: meetings the executive keeps out of System cleanup."},
     "deleted_meetings": {"type": "array", "maxItems": 50, "items": {"type": "object"}, "description": "Set by the dashboard: meetings whose text was deleted, and the trash entry holding it until it is deleted for good."},
+    "meeting_upgrades": {"type": "array", "maxItems": 50, "items": {"type": "object"}, "description": "Set by the dashboard, never by an agent: meetings kept before meeting folders that it gave their own folder in the background (copies only; materials stay as they are), and which files it left in the update and why."},
     "proposals": {"type": "array", "maxItems": 50, "items": {"$ref": "#/definitions/proposal"}},
     "meeting_records": {"type": "array", "maxItems": 20, "description": "One reviewed account per meeting in the material: drafted by the analysis, confirmed or rejected by the executive apart from the proposals. A confirmed record keeps the update out of System cleanup.", "items": {"$ref": "#/definitions/meetingRecord"}},
     "skipped": {
