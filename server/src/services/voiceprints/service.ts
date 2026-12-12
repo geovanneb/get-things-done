@@ -141,8 +141,8 @@ export interface VoiceprintsView {
 }
 
 /**
- * A person named in a recent meeting whose voice is not remembered yet, and the one source it could be remembered
- * from: "Voices to learn". `source` is exactly what the naming panel of that transcript sends; the files are for its
+ * A person named in recent meetings whose voice can be learned there: "Voices to learn". One per person, from their
+ * newest such recording. `source` is exactly what the naming panel of that transcript sends; the files are for its
  * Listen (the recording) and first words (the transcript), as the meeting page reads them.
  */
 export interface VoiceToLearn {
@@ -159,6 +159,15 @@ export interface VoiceToLearn {
   audio_file: string;
   /** A queued recording's transcript file (`GET /api/meeting-queue/:id/transcripts/:file`); null for a kept meeting, read through its recording. */
   transcript_file: string | null;
+  /** How many other meetings the person's voice could be learned from too. */
+  others: number;
+  /**
+   * Their voice is remembered already, with too little speech to suggest their name: this recording adds to it (no
+   * consent asked again; the one they gave stands). False: a first voice, which asks for their consent.
+   */
+  adding: boolean;
+  /** For an addition: seconds of clean speech the voice still needs before their name is suggested. */
+  seconds_needed: number | null;
 }
 
 export interface VoicesToLearnView {
@@ -167,10 +176,9 @@ export interface VoicesToLearnView {
   items: VoiceToLearn[];
 }
 
-/** At most this many (person, recording) pairs are listed, newest meeting first. */
+/** At most this many people are listed, those with the newest meetings first. */
 export const VOICES_TO_LEARN_MAX = 20;
 
-/** The meetings an update holds, as Voices to learn needs them. */
 type HeldList = () => Promise<Pick<HistoryMeeting, 'id' | 'title' | 'meeting_date' | 'linkable' | 'deleted'>[]>;
 
 export class VoiceprintService {
@@ -191,6 +199,8 @@ export class VoiceprintService {
   }
 
   private async people(): Promise<Map<string, string>> {
+    // Read only: a workspace without a people folder has no stakeholders, and listing them would make the folder.
+    if (!await fsp.stat(path.join(this.workspace(), 'stakeholders', 'people')).then((st) => st.isDirectory(), () => false)) return new Map();
     const list = await this.stakeholders.listStakeholders('people').catch(() => []);
     return new Map(list.map((p) => [p.id, p.name] as const));
   }
@@ -240,21 +250,30 @@ export class VoiceprintService {
   }
 
   /**
-   * Voices to learn: people named with a stakeholder (or `me`) on a transcript whose voice could be remembered there now
-   * and is not remembered yet. Each pair is one the naming panel would offer Remember voice for: the source can still
-   * be named (a queued meeting not in a digest, a kept meeting not deleted, the transcript its page shows), its
-   * recording is still here, and the speaker has clean speech of their own. A person with a remembered voice (even one
-   * that cannot be read) is never listed: their voice learns from each later naming by itself, and a sample of this
-   * very recording (same meeting, same audio) means it was learned already. Read only; never reads a recording, only
-   * checks that it is there. Newest meeting first, at most VOICES_TO_LEARN_MAX.
+   * Voices to learn: people named with a stakeholder (or `me`) on transcripts whose voice could be learned there now.
+   * Each pair is one the naming panel accepts Remember voice for: the source can still be named (a queued meeting no
+   * digest holds, a kept meeting not deleted, the transcript its page shows, both present), its recording is still
+   * here, and the speaker has clean speech of their own. A person qualifies with no remembered voice yet (a first
+   * voice, with consent), or with one too short to suggest their name (an addition), for a recording none of their
+   * samples came from (same meeting, same audio). A ready voice learns from each later naming by itself.
+   * Read only: never reads a recording, never makes a folder. One item per person, newest meeting first, at most
+   * VOICES_TO_LEARN_MAX, with how many other meetings could teach the same voice.
    */
   async toLearn(): Promise<VoicesToLearnView> {
     if (!await this.enabled().catch(() => false)) return { enabled: false, items: [] };
     const ws = this.workspace();
     const people = await this.people();
     const prints = await this.store.list(ws).catch(() => []);
-    const remembered = new Set(prints.map((p) => p.ref));
-    const learned = new Set(prints.flatMap((p) => ('damaged' in p ? [] : p.samples.map((s) => `${p.ref}|${s.source.meeting}|${s.source.audio_sha256}`))));
+    // Who can be learned, and whether as an addition: never a damaged print, one of another model, or a ready one.
+    const status = new Map<string, { adding: boolean; needed: number | null }>();
+    const learned = new Set<string>();
+    for (const p of prints) {
+      if ('damaged' in p || p.model.sha256 !== VOICE_MODEL.sha256) { status.set(p.ref, { adding: false, needed: null }); continue; }
+      const seconds = printVoice(p).seconds;
+      status.set(p.ref, seconds < MATCH_RULES.printSeconds ? { adding: true, needed: Math.round((MATCH_RULES.printSeconds - seconds) * 10) / 10 } : { adding: false, needed: null });
+      for (const s of p.samples) learned.add(`${p.ref}|${s.source.meeting}|${s.source.audio_sha256}`);
+    }
+    const eligible = (ref: string | undefined): ref is string => Boolean(ref && VOICE_REF.test(ref) && (ref === 'me' || people.has(ref)) && (!status.has(ref) || status.get(ref)!.adding));
     type Candidate = Pick<VoiceToLearn, 'source' | 'audio_file' | 'transcript_file'> & { names: readonly SpeakerName[]; voices: Resolved['voices']; audio_sha256: string };
     type Meeting = { id: string; title: string; meeting_date: string; candidates: () => Promise<Candidate[]> };
     const meetings: Meeting[] = [];
@@ -272,8 +291,14 @@ export class VoiceprintService {
           const out: Candidate[] = [];
           for (const f of m.files) {
             const r = f.recording;
-            if (!r?.transcript || !r.transcript_sha256 || (r.status !== 'done' && r.status !== 'partial') || m.live?.name === f.name || !await exists(dir, f.name)) continue;
-            out.push({ source: { kind: 'queue' as const, meeting: m.id, file: f.name, transcript_sha256: r.transcript_sha256 }, audio_file: f.name, transcript_file: r.transcript, names: namesFor(r), voices: voicesFor(r), audio_sha256: f.sha256 });
+            if (!r?.transcript || !r.transcript_sha256 || (r.status !== 'done' && r.status !== 'partial') || m.live?.name === f.name) continue;
+            const names = namesFor(r);
+            if (!names.some((n) => eligible(n.ref)) || !await exists(dir, f.name)) continue;
+            // The transcript named is the one on disk (a small text, never the recording): the row's first words and
+            // Listen come from it.
+            const text = await fileInside(dir, r.transcript).then((file) => hashFile(file), () => null);
+            if (text?.sha256 !== r.transcript_sha256) continue;
+            out.push({ source: { kind: 'queue' as const, meeting: m.id, file: f.name, transcript_sha256: r.transcript_sha256 }, audio_file: f.name, transcript_file: r.transcript, names, voices: voicesFor(r), audio_sha256: f.sha256 });
           }
           return out;
         },
@@ -292,7 +317,7 @@ export class VoiceprintService {
           const current = folder.version;
           // The current Transcribe again version names its own speakers, as the meeting page shows them.
           const audio = kept(current.from);
-          if (current.speakers && audio && await exists(folder.audioDir, audio.name)) {
+          if (current.speakers && audio && (current.speakers.names ?? []).some((n) => eligible(n.ref)) && await exists(folder.audioDir, audio.name)) {
             out.push({ source: { kind: 'folder' as const, meeting: h.id, version: current.id, transcript_sha256: current.speakers.transcript_sha256 }, audio_file: audio.name, transcript_file: null, names: current.speakers.names ?? [], voices: current.speakers.voices, audio_sha256: audio.sha256 });
           }
           // Each recording's original transcript, while the page shows that very transcript (it is in the current version).
@@ -301,7 +326,7 @@ export class VoiceprintService {
             const from = kept(o.from);
             if (!from || from.sha256 !== o.source.sha256 || !current.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256)) continue;
             if (current.speakers && current.from?.name === from.name) continue;
-            if (!o.voices.some((v) => v.intervals.length) || !(o.names ?? []).length || !await exists(folder.audioDir, from.name)) continue;
+            if (!o.voices.some((v) => v.intervals.length) || !(o.names ?? []).some((n) => eligible(n.ref)) || !await exists(folder.audioDir, from.name)) continue;
             // Only labels of the transcript itself, as Remember reads them.
             const text = await readVersionFile(ws, h.id, v1!.id, o.transcript).catch(() => null);
             if (text === null) continue;
@@ -316,27 +341,32 @@ export class VoiceprintService {
       });
     }
 
+    // Every meeting, so each person's count is whole and no one person's many recordings crowd the others out.
     meetings.sort((a, b) => b.meeting_date.localeCompare(a.meeting_date) || b.id.localeCompare(a.id));
-    const items: VoiceToLearn[] = [];
+    const byPerson = new Map<string, { item: Omit<VoiceToLearn, 'others' | 'adding' | 'seconds_needed'>; meetings: Set<string> }>();
     for (const m of meetings) {
-      if (items.length >= VOICES_TO_LEARN_MAX) break;
       for (const c of await m.candidates().catch(() => [])) {
         for (const n of c.names) {
           const ref = n.ref;
-          if (!ref || !VOICE_REF.test(ref) || (ref !== 'me' && !people.has(ref)) || remembered.has(ref) || learned.has(`${ref}|${m.id}|${c.audio_sha256}`)) continue;
+          if (!eligible(ref) || learned.has(`${ref}|${m.id}|${c.audio_sha256}`)) continue;
           const voice = c.voices.find((v) => v.label === n.label);
           if (!voice?.intervals.length) continue;
-          // One row per person and recording: a person named on two labels of it is listed once.
-          if (items.some((i) => i.ref === ref && i.meeting === m.id && i.audio_file === c.audio_file)) continue;
-          items.push({
-            ref, name: ref === 'me' ? 'You' : people.get(ref)!, meeting: m.id, title: m.title, meeting_date: m.meeting_date,
-            source: c.source, label: n.label, seconds: Math.round(voice.seconds * 10) / 10, audio_file: c.audio_file, transcript_file: c.transcript_file,
+          const known = byPerson.get(ref);
+          if (known) { known.meetings.add(m.id); continue; }
+          byPerson.set(ref, {
+            meetings: new Set([m.id]),
+            item: {
+              ref, name: ref === 'me' ? 'You' : people.get(ref)!, meeting: m.id, title: m.title, meeting_date: m.meeting_date,
+              source: c.source, label: n.label, seconds: Math.round(voice.seconds * 10) / 10, audio_file: c.audio_file, transcript_file: c.transcript_file,
+            },
           });
-          if (items.length >= VOICES_TO_LEARN_MAX) break;
         }
-        if (items.length >= VOICES_TO_LEARN_MAX) break;
       }
     }
+    const items = [...byPerson.values()].slice(0, VOICES_TO_LEARN_MAX).map(({ item, meetings: seen }): VoiceToLearn => {
+      const s = status.get(item.ref);
+      return { ...item, others: seen.size - 1, adding: Boolean(s?.adding), seconds_needed: s?.adding ? s.needed : null };
+    });
     return { enabled: true, items };
   }
 
@@ -406,12 +436,15 @@ export class VoiceprintService {
     const ws = this.workspace();
     if (source.kind === 'queue') {
       const read = async () => {
+        // A digest being made holds the meeting: its names are read-only, so nothing is learned from them meanwhile.
+        if ((await this.queue.reserved().catch(() => [source.meeting])).includes(source.meeting)) return null;
         const meeting: QueuedMeeting = await this.queue.loadMeeting(source.meeting);
         const entry = meeting.files.find((f) => f.name === source.file && f.recording);
         const r: RecordingState | undefined = entry?.recording;
         if (!entry || !r || r.transcript_sha256 !== source.transcript_sha256) return null;
         return { entry, r };
       };
+      if ((await this.queue.reserved().catch(() => [source.meeting])).includes(source.meeting)) throw httpError(409, 'A digest is being made from this meeting; try again in a moment');
       const found = await read();
       if (!found) throw httpError(409, 'The transcript changed meanwhile; look again');
       const audio = await fileInside(await this.queue.meetingFolder(source.meeting), found.entry.name);
