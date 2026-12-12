@@ -129,8 +129,11 @@ interface Job { meeting: string; file: string; generation: string; token: string
   relabelled?: string }
 /** The job this dashboard runs; null when none. */
 let active: Job | null = null;
-/** Transcribe again jobs stopped after they were claimed but before they became the active job: they end at once. */
-const stoppedBeforeStart = new Set<string>();
+/**
+ * The Transcribe again claimed by the check under way, until it becomes the active job or is given back; `stopped`
+ * when a Stop came in meanwhile, so it ends at once. Only one claim runs at a time (the transcription lock).
+ */
+let pendingClaim: { generation: string; stopped: boolean } | null = null;
 /** Checks still choosing a job; tests wait for them too. */
 let ticking = 0;
 /** Recordings whose live transcript is about to start: no transcription starts meanwhile. */
@@ -312,7 +315,8 @@ export class MeetingTranscriptionService {
             if (job!.folder) setAside.set(path.join(job!.folder.dir, job!.file), Date.now() + SET_ASIDE_MS);
             console.error(`[transcription] ${job!.meeting}/${job!.file}: ${err.message}`);
           });
-          if (job.folder) { endTranscriptionJob(job.generation); stoppedBeforeStart.delete(job.generation); }
+          if (job.folder) endTranscriptionJob(job.generation);
+          if (pendingClaim?.generation === job.generation) pendingClaim = null;
           job = null;
         }
       } finally {
@@ -320,7 +324,10 @@ export class MeetingTranscriptionService {
       }
       if (!job) return;
       active = job;
-      if (job.folder && stoppedBeforeStart.delete(job.generation)) job.abort.abort();
+      if (pendingClaim?.generation === job.generation) {
+        if (pendingClaim.stopped) job.abort.abort();
+        pendingClaim = null;
+      }
       // Other dashboards see the job from its first step on, however long that step lasts.
       this.saveProgress(job, true);
     } finally {
@@ -816,6 +823,7 @@ export class MeetingTranscriptionService {
       const use = onlySpeakers ? { model, language: w.request.language, changes: [] as LanguageChange[] } : { model, ...languagesFor(model, w.request.language) };
       const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: onlySpeakers ? recorded : use.model, language: use.language }, expect);
       if (!claimed) continue;
+      pendingClaim = { generation, stopped: false };
       if (claimed.only === 'speakers') {
         return {
           meeting: w.id, file: claimed.file, generation, token, abort: new AbortController(), lock, model: use.model, language: use.language, changes: [],
@@ -850,7 +858,7 @@ export class MeetingTranscriptionService {
     await cancelTranscription(ws, meetingId, request, (taken) => {
       if (taken.status !== 'running' || !taken.generation || taken.owner?.pid !== process.pid) return;
       if (active?.folder && active.generation === taken.generation) active.abort.abort();
-      else stoppedBeforeStart.add(taken.generation);
+      else if (pendingClaim?.generation === taken.generation) pendingClaim.stopped = true;
     });
   }
 
@@ -1133,6 +1141,11 @@ export class MeetingTranscriptionService {
   }
 
   /** For tests: waits until no transcription runs in this process. */
+  /** The claim waiting to become the active job, if any (for tests: a Stop never leaves one behind). */
+  static pendingClaim(): { generation: string; stopped: boolean } | null {
+    return pendingClaim ? { ...pendingClaim } : null;
+  }
+
   static async settled(): Promise<void> {
     while (active || ticking) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 20));
