@@ -2626,7 +2626,7 @@ export default {
   "meetingDetail.keep": "Conservar",
   "meetingDetail.keepThisMeeting": "Conservar esta reunión",
   "meetingDetail.systemCleanupNeverMovesIt": "Limpieza del sistema nunca la mueve a la papelera. Aún puedes eliminarla tú.",
-  "meetingDetail.itsUpdateKeepsAllIts": "Su actualización {update_id} conserva todos sus archivos originales, así que Limpieza del sistema no toca esta reunión. Liberar archivos en esa actualización borra esos archivos de inmediato; la transcripción y las notas de esta reunión solo se quedan si Conservar transcripciones está activado en Reuniones.",
+  "meetingDetail.itsUpdateKeepsAllIts": "Su actualización {update_id} conserva todos sus archivos originales, así que Limpieza del sistema no toca esta reunión. Liberar archivos en esa actualización borra esos archivos de inmediato; la transcripción y las notas de esta reunión solo se quedan si Conservar transcripciones y notas tras la revisión está activado en Limpieza del sistema.",
   "meetingDetail.keptUntil": "Se conserva hasta",
   "meetingDetail.deleteMeeting": "Eliminar reunión",
   "meetingDetail.speakersOfNumberedAnewBy": "Hablantes de {version}, numerados de nuevo por su transcripción. Los nombres dados aquí son para esta versión; el registro conserva los suyos.",

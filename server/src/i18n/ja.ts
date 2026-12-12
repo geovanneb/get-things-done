@@ -2624,7 +2624,7 @@ export default {
   "meetingDetail.keep": "保持",
   "meetingDetail.keepThisMeeting": "この会議を保持",
   "meetingDetail.systemCleanupNeverMovesIt": "システムクリーンアップがゴミ箱に移動することはありません。手動での削除は可能です。",
-  "meetingDetail.itsUpdateKeepsAllIts": "更新 {update_id} がすべての元ファイルを保持しているため、システムクリーンアップはこの会議を削除しません。その更新で「ファイルを解放」を選ぶと、それらのファイルはすぐに削除されます。この会議の文字起こしとメモが残るのは、会議の「文字起こしを保持」がオンのときだけです。",
+  "meetingDetail.itsUpdateKeepsAllIts": "更新 {update_id} がすべての元ファイルを保持しているため、システムクリーンアップはこの会議を削除しません。その更新で「ファイルを解放」を選ぶと、それらのファイルはすぐに削除されます。この会議の文字起こしとメモが残るのは、システムクリーンアップの「確認後も会議の文字起こしとメモを保持」がオンのときだけです。",
   "meetingDetail.keptUntil": "保持期限",
   "meetingDetail.deleteMeeting": "会議を削除",
   "meetingDetail.speakersOfNumberedAnewBy": "{version} の話者です。文字起こしで番号が振り直されています。ここで付けた名前はこのバージョン用で、記録には独自の名前が残ります。",
