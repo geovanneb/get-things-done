@@ -1630,7 +1630,7 @@ export default {
   "rememberedVoices.turnOnTellSpeakersApart": "Ative primeiro Distinguir falantes.",
   "rememberedVoices.recognizeKnownVoices": "Reconhecer vozes conhecidas",
   "rememberedVoices.suggestsASpeakerSName": "Sugere o nome de um falante quando uma transcrição tem uma voz que você pediu ao app para lembrar, com o consentimento da pessoa. Apenas sugere: nada é nomeado até você escolher Usar. As vozes ficam neste computador, fora do espaço de trabalho, e nunca são compartilhadas nem entregues a ferramentas de IA. Uma voz pode errar com alguém que nunca ouviu, então verifique cada sugestão. Veja e gerencie a voz de uma parte interessada na página dela.",
-  "rememberedVoices.suggestionsGoWithTheDigest": "Quando uma reunião entra em um resumo, as sugestões em aberto vão junto: o assistente que revisa o resumo vê com quem um falante parece e quão forte é a correspondência (nunca a voz em si), e pode propor essa pessoa no registro da reunião para você confirmar.",
+  "rememberedVoices.suggestionsGoWithTheDigest": "Quando uma reunião entra em um resumo, as sugestões em aberto vão junto: o assistente que revisa o resumo vê com quem a voz de um falante se parece e quão forte é a correspondência (nunca a voz em si), e pode propor essa pessoa no registro da reunião para você confirmar.",
   "rememberedVoices.short": "Sugere o nome de um falante a partir de uma voz que você escolheu lembrar, com o consentimento da pessoa. As vozes ficam neste computador e nunca são compartilhadas; verifique cada sugestão antes de usar.",
   "rememberedVoices.more": "Como funciona e onde as vozes ficam guardadas?",
   "rememberedVoices.voicesOfAWorkspaceThat": "Vozes de um espaço de trabalho movido",
