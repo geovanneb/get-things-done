@@ -1321,7 +1321,7 @@ export default {
   "queuedMeetingActions.aboutOfWork": "、約 {minutes} の処理",
   "queuedMeetingActions.liveTranscriptReadyTheMore": "ライブ文字起こしの準備ができました。より正確な文字起こし{value}: {accurate}{estimate}",
   "queuedMeetingActions.use": "{name} を使用",
-  "queuedMeetingActions.readPartial": "途中までのものを読む",
+  "queuedMeetingActions.readPartial": "途中までの文字起こしを読む",
   "queuedMeetingActions.readIt": "読む",
   "queuedMeetingActions.useTheLiveTranscript": "ライブ文字起こしを使用",
   "queuedMeetingActions.useThisTranscript": "この文字起こしを使用",
