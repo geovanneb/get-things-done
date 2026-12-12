@@ -22,7 +22,8 @@ minor versions may include breaking changes.
   **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
   never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
   steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
-  a browser once notifications are allowed; in the desktop app with the same two buttons on macOS, and in the
+  a browser once notifications are allowed, which the recording banner offers once at the first recording with
+  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
   menu-bar menu).
 
 ## [1.1.0] - 2026-12-11

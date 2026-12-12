@@ -951,8 +951,8 @@ settings, or **Prepare meetings for review automatically** (below).
   never stops the recording by itself. Speech is estimated from how loud the sound is: the
   other side of a call, heard through the computer's sound, counts too, and steady
   background noise and typing usually do not. When the dashboard is not in front, a
-  notification asks too: in a browser only once you allow notifications (Settings >
-  Notifications offers it), in the desktop app with **Stop and save** and **Keep recording**
+  notification asks too: in a browser only once you allow notifications (the banner
+  offers it once during your first recording, and Settings > Notifications too), in the desktop app with **Stop and save** and **Keep recording**
   on macOS (a click brings you to **Stop and save**), and in its menu-bar menu. Choose Off, 3, 5, 10 or 15 minutes in **Settings >
   Notifications** (kept in this browser or the desktop app).
 - Every change to the queue takes one lock for the workspace, so two dashboards on the

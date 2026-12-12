@@ -42,6 +42,26 @@ export const READING_MAX_MS = 400;
 const LATER_REMINDERS = [15, 30];
 const REPEAT_MINUTES = 30;
 
+/** "Not now" to allowing notifications from the recording banner, remembered in this browser. */
+export const NOTIFICATIONS_DECLINED_KEY = 'gtd:recording-notifications-declined';
+
+export function notificationsDeclined(): boolean {
+  try { return localStorage.getItem(NOTIFICATIONS_DECLINED_KEY) === '1'; } catch { return false; }
+}
+
+export function declineNotifications(): void {
+  try { localStorage.setItem(NOTIFICATIONS_DECLINED_KEY, '1'); } catch { /* not kept: asked again next recording */ }
+}
+
+/**
+ * Whether the recording banner offers to allow notifications, so the quiet question can reach someone in another app
+ * or tab: in a browser only (the desktop app has its own), while the question is on, when the browser has not been
+ * asked yet, and not after "Not now". Only ever from this offer, never the browser's prompt on its own.
+ */
+export function offerNotifications(o: { desktop: boolean; permission: NotificationPermission | null; quietMinutes: number; declined: boolean }): boolean {
+  return !o.desktop && o.permission === 'default' && o.quietMinutes > 0 && !o.declined;
+}
+
 /** The tag of a recording's notification: a repeat replaces its own, never another recording's (another tab). */
 export function quietNoticeTag(meetingId: string): string {
   return `gtd-recording-quiet-${meetingId}`;

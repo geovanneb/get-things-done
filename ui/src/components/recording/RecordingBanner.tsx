@@ -1,11 +1,13 @@
 import { languageName } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
-import type React from 'react';
+import React from 'react';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { Link, useLocation } from 'react-router-dom';
 import { focusRecordingStop, QUIET_STOP_ID, useRecorder } from './RecordingProvider';
+import { isDesktopApp } from '@/utils/desktop';
+import { declineNotifications, notificationsDeclined, offerNotifications, quietMinutes } from '@/utils/quietReminder';
 import Button from '@/components/common/Button';
 
 function clock(seconds: number): string {
@@ -68,6 +70,26 @@ function QuietQuestion() {
   );
 }
 
+/**
+ * In a browser that was never asked: offer, once, to allow notifications, so the quiet question also reaches someone
+ * in another app or tab. The browser's own prompt comes only from Allow; Not now is remembered in this browser.
+ */
+function NotificationOffer() {
+  const { t } = useLanguage();
+  const [answered, setAnswered] = React.useState(false);
+  const permission = typeof Notification === 'undefined' ? null : Notification.permission;
+  if (answered || !offerNotifications({ desktop: isDesktopApp(), permission, quietMinutes: quietMinutes(), declined: notificationsDeclined() })) return null;
+  return (
+    <Notice tone="info">
+      <p style={{ margin: '0 0 6px', fontSize: 'var(--text-xs)' }}>{t('recordingQuiet.offerText')}</p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <Button size="sm" variant="secondary" onClick={() => { void Notification.requestPermission().catch(() => undefined).finally(() => setAnswered(true)); }}>{t('recordingQuiet.offerAllow')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => { declineNotifications(); setAnswered(true); }}>{t('recordingQuiet.offerLater')}</Button>
+      </div>
+    </Notice>
+  );
+}
+
 /** Shows on every view while a recording runs: what is captured, what is really saved, and how to stop. */
 export function RecordingBanner() {
   const { t } = useLanguage();
@@ -120,6 +142,7 @@ export function RecordingBanner() {
           {/* Mounted for the whole recording, so the first question is announced too, and each reminder once. */}
           <p role="status" className="sr-only">{r.status === 'recording' && r.quiet ? t('recordingQuiet.question', { minutes: r.quiet.minutes }) : ''}</p>
           {r.status === 'recording' && r.quiet && <QuietQuestion />}
+          {r.status === 'recording' && !r.quiet && <NotificationOffer />}
           {r.status === 'recording' && r.suggestion && <LanguageSuggestion />}
           {r.languageError && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.languageError}</p>}
           {!onMeetings && <Link to="/meetings" className="gtd-link" style={{ fontSize: 'var(--text-xs)' }}>{t('recordingBanner.openMeetingsForTheTranscript')}</Link>}
