@@ -16,7 +16,7 @@ import { compactRowGate, consentStillAllowed, labelTarget, namingLabels, namingS
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
-  consentWording, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
+  consentWording, currentSuggestions, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
   type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
@@ -132,7 +132,7 @@ function OwnNamingData(props: SpeakerNamingOptions & { children: React.ReactNode
 
 function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { children: React.ReactNode; data: NamingData }) {
   const { t } = useLanguage();
-  const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
+  const { source, names, suggestions: stored = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
   const { people, voices, refetchVoices } = data;
   const read = useTranscriptText(transcriptUrl, source.transcript_sha256, (status) => t('meetingText.theTextCouldNotBe', { status }));
   const text = React.useMemo(() => {
@@ -150,6 +150,8 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
   // One clip at a time, across every naming that shares the data: keyed by the source and the speaker.
   const clipKey = (label: string) => `${namingSourceKey(source)}|${label}`;
 
+  // A voice forgotten meanwhile (here, in Settings or on a stakeholder) suggests no one any more.
+  const suggestions = currentSuggestions(stored, voices?.prints);
   const labels = namingLabels(options.labels, text.labels, text.verified);
   const rows = speakerRows({ labels, names, suggestions, rememberable, people: people ?? [], prints: voices?.prints ?? [], enabled: Boolean(voices?.enabled) && editable });
   const choices = speakerChoices(participants, people ?? []);
