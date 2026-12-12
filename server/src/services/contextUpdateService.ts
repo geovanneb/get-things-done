@@ -18,7 +18,7 @@ import { decodeText, MAX_CONVERT_BYTES, parseWebVtt, sha256, transcriptMarkdown 
 import { TaskService } from './taskService';
 import { readManifest } from './scaffold';
 import { heldMeetings, isMeetingId, isMeetingText, meetingLinks, meetingTextToKeep, ownFiles, type HeldMeeting } from './meetingLibrary';
-import { discardDraft, draftLegacyFolder, folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, publishDraft, receiptHolds, trashFoldersOf, UPGRADE_SKIPS, type LegacyFile, type MigrationReceipt } from './meetingFolder';
+import { discardDraft, draftLegacyFolder, draftRecordings, installRecordings, folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, publishDraft, receiptHolds, trashFoldersOf, UPGRADE_SKIPS, type LegacyFile, type MigrationReceipt } from './meetingFolder';
 import { copyFits, readDiskSpace, type DiskReader } from '../utils/diskSpace';
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
@@ -27,7 +27,7 @@ import { parseSpeakerNames } from './speakerData';
 import { readHandoff, retireHandoff, type HandoffMeeting } from './speakerHandoff';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
-import { writeCorrectedVersion } from './meetingVersions';
+import { withFolderLock, writeCorrectedVersion } from './meetingVersions';
 import { effectiveSensitivity } from './contextService';
 import { orgChartService } from './orgChartService';
 import { BUILTIN_CATEGORIES, categoryIds } from './contextCategories';
@@ -1206,6 +1206,15 @@ async function legacySelection(ws: string, update: ContextUpdate, meeting: HeldM
     files.push({ name, sha256: hashes[0]!, kind });
   }
   return { files, skipped };
+}
+
+/** An upgraded older meeting with recordings left out for lack of disk room, while it is not deleted; null otherwise. */
+export function topUpTarget(u: ContextUpdate, meetingId: string): HeldMeeting | null {
+  if (!keptBeforeFolders(u)) return null;
+  const m = heldMeetings(u).find((h) => h.id === meetingId);
+  if (!m || !m.linkable || u.deleted_meetings.some((d) => d.meeting === m.key)) return null;
+  const outcome = u.meeting_upgrades.find((x) => x.meeting === m.key);
+  return outcome?.result === 'installed' && outcome.skipped.some((x) => x.reason === 'no_room') ? m : null;
 }
 
 /** Every hash the update recorded for one material file (digest files, recordings, readable copies), without repeats. */
@@ -3100,6 +3109,88 @@ export class ContextUpdateService {
     } finally {
       // Gone already once renamed into place.
       if (drafted.draft) await discardDraft(drafted.draft);
+    }
+  }
+
+  /** Upgraded older meetings whose recordings were left out for lack of disk room: they are copied once there is room. */
+  async legacyTopUps(): Promise<{ update_id: string; meeting: string }[]> {
+    const out: { update_id: string; meeting: string }[] = [];
+    for (const u of await this.list()) for (const m of heldMeetings(u)) if (topUpTarget(u, m.id)) out.push({ update_id: u.id, meeting: m.id });
+    return out;
+  }
+
+  /**
+   * Copies the recordings an upgrade left out for lack of disk room into the meeting's folder, now that there is room:
+   * with the same rules as the upgrade (only its own, ordinary, hash-verified files; copies only; the update's materials
+   * unchanged). Under the corrections lock and the update's queue the choice is made; the copy runs with no lock held;
+   * then, with the same choice made afresh from the very same files, the copies are added under the folder's lock and
+   * the outcome is updated. `later`: still no room. `nothing`: none can be copied any more (the page then says why, or
+   * that it is gone). Throws when a file cannot be read now, so the job tries again later.
+   */
+  async topUpLegacyRecording(id: string, meetingId: string, options: { now?: Date; disk?: DiskReader; afterCopy?: () => Promise<void> } = {}): Promise<{ meeting: string; update_id: string; result: 'installed' | 'later' | 'waiting' | 'nothing'; added: string[] }> {
+    const now = options.now ?? new Date();
+    const ws = workspaceService.getWorkspacePath();
+    const locked = <T>(fn: () => Promise<T>) => withCorrectionsLock(() => this.serialized(id, fn));
+    const answer = (result: 'installed' | 'later' | 'waiting' | 'nothing', added: string[] = []) => ({ meeting: meetingId, update_id: id, result, added });
+    const materials = path.join(this.updateDir(id), 'materials');
+    // The recordings still to copy, as the update is now: their choice, or null when the meeting is not one to top up.
+    const choose = async (update: ContextUpdate) => {
+      const meeting = topUpTarget(update, meetingId);
+      const folder = meeting ? await folderOf(ws, update, meeting) : null;
+      if (!meeting || folder?.state !== 'ok' || folder.manifest.migration?.meeting !== meeting.id || folder.manifest.migration.update_id !== update.id) return null;
+      const outcome = update.meeting_upgrades.find((x) => x.meeting === meeting.key)!;
+      const wanted = outcome.skipped.filter((x) => x.reason === 'no_room').map((x) => x.name).filter((n) => !folder.manifest.audio.some((a) => a.name === n));
+      const selection = await legacySelection(ws, update, meeting, materials);
+      return { meeting, outcome, wanted, files: selection.files.filter((f) => f.kind === 'audio' && wanted.includes(f.name)), skipped: selection.skipped.filter((x) => wanted.includes(x.name)) };
+    };
+    const plan = await locked(async () => {
+      const { update, data, file } = await this.read(id);
+      const chosen = await choose(update);
+      if (!chosen) return null;
+      // One that can no longer be copied says why now (or nothing, once it is gone), and is not tried again.
+      const left = chosen.wanted.filter((n) => !chosen.files.some((f) => f.name === n));
+      if (left.length) {
+        const skipped = chosen.outcome.skipped.flatMap((x) => (x.reason === 'no_room' && left.includes(x.name) ? chosen.skipped.filter((y) => y.name === x.name) : [x]));
+        await this.write(file, data, update.notes, { meeting_upgrades: update.meeting_upgrades.map((x) => (x === chosen.outcome ? { ...x, skipped } : x)) });
+      }
+      return { update, meeting: chosen.meeting, files: chosen.files };
+    });
+    if (!plan) return answer('waiting');
+    if (!plan.files.length) return answer('nothing');
+    let bytes = 0;
+    for (const f of plan.files) bytes += (await fsp.lstat(path.join(materials, f.name))).size;
+    if (!copyFits(await (options.disk ?? readDiskSpace)(meetingsRoot(ws)), bytes)) return answer('later');
+    const drafted = await draftRecordings(ws, plan.update, plan.meeting, plan.files, now);
+    try {
+      await options.afterCopy?.();
+      return await locked(async () => {
+        const { update, data, file } = await this.read(id);
+        const chosen = await choose(update);
+        if (!chosen || await this.correctionFinishing(meetingId)) return answer('waiting');
+        const same = chosen.files.length === plan.files.length && chosen.files.every((f) => plan.files.some((p) => p.name === f.name && p.sha256 === f.sha256));
+        if (!same) return answer('waiting');
+        for (const st of drafted.stamps) {
+          const at = await fsp.lstat(path.join(materials, st.name)).catch(() => null);
+          if (!at || at.ino !== st.ino || at.size !== st.size || at.mtimeMs !== st.mtimeMs) return answer('waiting');
+        }
+        const digest = chosen.meeting.origin === 'digest' ? update.digest_meetings.find((d) => d.id === chosen.meeting.id) : undefined;
+        const sourceOf = (name: string) => digest?.recordings?.find((r) => r.file === name)?.source ?? null;
+        const added = await withFolderLock(ws, chosen.meeting.id, async () => {
+          const folder = await readFolder(ws, chosen.meeting.id);
+          if (folder.state !== 'ok') throw new Error('The meeting\'s folder cannot be read now');
+          return installRecordings(folder, drafted.dir, drafted.copied, sourceOf);
+        });
+        const changed = new Set(drafted.changed);
+        const skipped = chosen.outcome.skipped.flatMap((x) => {
+          if (x.reason !== 'no_room') return [x];
+          if (added.includes(x.name)) return [];
+          return changed.has(x.name) ? [{ name: x.name, reason: 'changed' as const }] : [x];
+        });
+        await this.write(file, data, update.notes, { meeting_upgrades: update.meeting_upgrades.map((x) => (x === chosen.outcome ? { ...x, skipped } : x)) });
+        return answer(added.length ? 'installed' : 'nothing', added);
+      });
+    } finally {
+      await fsp.rm(drafted.dir, { recursive: true, force: true });
     }
   }
 

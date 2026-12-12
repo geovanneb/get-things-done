@@ -338,7 +338,7 @@ function upgradeView(u: ContextUpdate, m: HeldMeeting, folder: Extract<FolderSta
   const receipt = folder?.manifest.migration;
   const recorded = u.meeting_upgrades.find((x) => x.meeting === m.key);
   if (receipt || recorded) {
-    const skipped = (receipt?.skipped ?? recorded?.skipped ?? []).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
+    const skipped = (recorded?.skipped ?? receipt?.skipped ?? []).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
       .filter((x, i, all) => all.findIndex((y) => y.file === x.file && y.kind === x.kind && y.reason === x.reason) === i);
     const problem = recorded?.result === 'blocked' || recorded?.result === 'failed' ? recorded.result : null;
     return { state: 'done', problem, skipped };

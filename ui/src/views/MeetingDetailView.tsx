@@ -1,5 +1,5 @@
 import { useLanguage } from '@/i18n/LanguageProvider';
-import { rowSentences } from '@/utils/meetingUpgrade';
+import { rowSentences, voiceNextStep } from '@/utils/meetingUpgrade';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -424,6 +424,8 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const original = versionSpeakers ? null : originalFor(data.originals, shown, pickedRecording);
   const originalChoices = versionSpeakers ? [] : originalsFor(data.originals, shown);
   const shownNames = versionSpeakers?.names ?? original?.names ?? [];
+  // An upgraded older meeting kept no voice stretches: say plainly how to get them, with the action itself.
+  const voiceStep = versionSpeakers ? null : voiceNextStep({ upgrade: data.upgrade, original, source: original ? sources.find((s) => s.file === original.file) : undefined });
   // Where a name given on this page goes: the version's or the original's transcript of the recording shown. The same
   // naming serves the panel and the speaker labels of the transcript.
   const naming = heldNaming({ meeting: h.id, deleted: Boolean(h.deleted), version: versionSpeakers && current ? { id: current.id, speakers: versionSpeakers } : null, original });
@@ -452,6 +454,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
           {originalChoices.length > 1 && original && (
             <Select label={t('queuedMeetingActions.recording')} size="sm" value={original.recording} onChange={setPickedRecording}
               options={originalChoices.map((c) => ({ value: c.recording, label: c.recording }))} />
+          )}
+          {voiceStep && original && (
+            <Notice tone="info" action={voiceStep === 'transcribe_again' && !h.deleted
+              ? <Button size="sm" variant="secondary" disabled={busy || Boolean(transcribing)} onClick={() => setAgain(original.file)}>{t('meetingDetail.transcribeAgain')}</Button> : undefined}>
+              {t(voiceStep === 'transcribe_again' ? 'meetingDetail.upgradeVoicesTranscribeAgain' : 'meetingDetail.upgradeVoicesAfterCopy')}
+            </Notice>
           )}
           {naming && versionSpeakers ? (
             // Keyed by its source: nothing open, typed, heard or waiting for consent carries over to another source.

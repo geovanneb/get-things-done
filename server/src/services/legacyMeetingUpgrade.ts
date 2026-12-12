@@ -15,7 +15,8 @@ import { readDiskSpace, type DiskReader } from '../utils/diskSpace';
  * A meeting whose attempt fails is tried again no sooner than RETRY_MS later, however often its page asks; after
  * MAX_FAILURES failures it is left as it was, and its page says so. The failures are kept in a small file of the
  * workspace (`.situation-board/legacy-meeting-upgrades.json`), so a restart neither forgets them nor retries forever.
- * Once no meeting waits, the job looks again only hourly (a restored meeting can wait again) or when a page asks.
+ * Recordings an upgrade left out for lack of disk room are copied later, at the lowest priority, once there is room
+ * (checked again every RETRY_MS while one waits). Once no meeting waits, the job looks again only hourly (a restored meeting can wait again) or when a page asks.
  */
 
 const contextUpdates = new ContextUpdateService();
@@ -72,7 +73,7 @@ export interface UpgradeOptions {
   pause?: () => Promise<void>;
 }
 
-export type JobResult = LegacyUpgradeResult | { meeting: string; update_id: string; result: 'retry' | 'later'; error?: string };
+export type JobResult = LegacyUpgradeResult | { meeting: string; update_id: string; result: 'retry' | 'later' | 'topped_up' | 'top_up_waiting' | 'top_up_nothing'; error?: string };
 
 const yieldTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
@@ -104,6 +105,23 @@ export async function upgradeLegacyMeetings(options: UpgradeOptions = defaults):
         const gaveUp = await contextUpdates.giveUpLegacyUpgrade(update_id, meeting, now()).then(() => true, () => false);
         if (gaveUp) delete failures[key];
       }
+      await writeFailures(failures).catch(() => {});
+      out.push({ meeting, update_id, result: 'retry', error: (err as Error).message });
+    }
+    await pause();
+  }
+  // Then, at the lowest priority, recordings an upgrade left out for lack of disk room, once there is room.
+  for (const { update_id, meeting } of await contextUpdates.legacyTopUps()) {
+    const key = `${update_id}/${meeting}-AUDIO`;
+    const failed = failures[key];
+    if (failed && (failed.count >= MAX_FAILURES || now().getTime() - Date.parse(failed.last_at) < RETRY_MS)) { out.push({ meeting, update_id, result: 'later' }); continue; }
+    try {
+      const done = await contextUpdates.topUpLegacyRecording(update_id, meeting, { now: now(), disk: options.disk ?? readDiskSpace });
+      out.push({ meeting, update_id, result: done.result === 'installed' ? 'topped_up' : done.result === 'later' ? 'later' : done.result === 'waiting' ? 'top_up_waiting' : 'top_up_nothing' });
+      if (failed) { delete failures[key]; await writeFailures(failures).catch(() => {}); }
+    } catch (err) {
+      // After MAX_FAILURES the recording simply stays in its update, playable there; it is not tried again.
+      failures[key] = { count: (failed?.count ?? 0) + 1, last_at: now().toISOString() };
       await writeFailures(failures).catch(() => {});
       out.push({ meeting, update_id, result: 'retry', error: (err as Error).message });
     }

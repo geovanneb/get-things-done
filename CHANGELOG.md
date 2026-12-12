@@ -24,7 +24,8 @@ minor versions may include breaking changes.
   review saw, and leaves the update's files and any links to them as they were. While it works, the meeting says
   “Getting this meeting ready for naming speakers and new transcripts…” and reads as before. A file it had to leave
   (changed since review, shared with another meeting, or a recording when the disk is nearly full) says why in
-  **Files**.
+  **Files**. A recording left out for lack of disk space is copied later by itself, once there is room. Where an older
+  meeting kept no voice timings, its transcript says how to remember voices and offers **Transcribe again** right there.
 
 ### Fixed
 

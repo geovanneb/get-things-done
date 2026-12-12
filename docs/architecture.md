@@ -55,7 +55,9 @@ A meeting's files live in one of two places, and every reader asks `meetingFiles
   only with a receipt that covers exactly its first version and recordings; any other folder there is `blocked`, left
   as it is, and the meeting is read from its update. A failed attempt is retried no sooner than five minutes later,
   three times at most, counted in `.situation-board/legacy-meeting-upgrades.json` so a restart neither forgets nor
-  repeats them. While an upgraded meeting is in the trash, what of it stayed in the update stays until it is deleted
+  repeats them. A recording left out for lack of room is copied later, at the lowest priority, once there is room,
+  with the same checks (the choice made again under the locks, the copy added under the folder's lock, the receipt
+  extended). While an upgraded meeting is in the trash, what of it stayed in the update stays until it is deleted
   for good.
 
 `meetings/` is private: git-ignored, never task input unless a task's pinned sources name a file

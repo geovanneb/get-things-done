@@ -557,6 +557,78 @@ function plainName(name: string): boolean {
     && !name.includes('\0') && !name.includes('/') && !name.includes('\\') && name !== '..';
 }
 
+/**
+ * A recording an upgrade left out for lack of disk room, copied later into a private draft (its audio/ only), checked
+ * against the hash the review recorded. Returns what was copied, what differed (left out), and which file each copy
+ * came from, for the caller to check before installing it. Throws when a file cannot be read now; nothing is installed.
+ */
+export async function draftRecordings(ws: string, u: ContextUpdate, m: HeldMeeting, files: LegacyFile[], now: Date): Promise<{ dir: string; copied: { name: string; sha256: string }[]; changed: string[]; stamps: { name: string; ino: number; size: number; mtimeMs: number }[] }> {
+  const materials = await workspaceEntry(ws, path.join(ws, 'context-updates', u.id, 'materials'));
+  const dir = await newDraft(ws, m.id, now);
+  try {
+    const copied: { name: string; sha256: string }[] = [];
+    const changed: string[] = [];
+    const stamps: { name: string; ino: number; size: number; mtimeMs: number }[] = [];
+    const into = path.join(dir, 'audio');
+    for (const f of files) {
+      if (f.kind !== 'audio' || !plainName(f.name)) throw new Error('Invalid file name');
+      const from = path.join(materials, f.name);
+      const to = path.join(into, f.name);
+      if (path.dirname(from) !== materials || path.dirname(to) !== into) throw new Error('Invalid path traversal');
+      const st = await fsp.lstat(from);
+      if (!st.isFile()) throw new Error(`${f.name} is no longer an ordinary file of its update`);
+      const sha256 = await place(from, to, f.sha256, 'copy');
+      if (!sha256) { await fsp.rm(to, { force: true }); changed.push(f.name); continue; }
+      stamps.push({ name: f.name, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
+      copied.push({ name: f.name, sha256 });
+    }
+    return { dir, copied, changed, stamps };
+  } catch (err) {
+    await fsp.rm(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/**
+ * Adds recordings copied by draftRecordings to an upgraded meeting's folder, under the folder's lock (the caller holds
+ * it): each moved into audio/, listed with its hash, tied to its recording's original transcript in v1 (`sourceOf`
+ * names the recording as queued), and added to the receipt. A recording already listed is left as it is; a file of
+ * that name already in audio/ counts only when it has the same bytes (a crash before meeting.json was written).
+ * Returns the names added.
+ */
+export async function installRecordings(folder: Extract<FolderState, { state: 'ok' }>, dir: string, copied: { name: string; sha256: string }[], sourceOf: (name: string) => string | null): Promise<string[]> {
+  const manifest = folder.manifest;
+  const receipt = manifest.migration;
+  if (!receipt) throw new Error('This meeting was not upgraded');
+  const added: { name: string; sha256: string }[] = [];
+  await fsp.mkdir(folder.audioDir, { recursive: true });
+  for (const f of copied) {
+    if (manifest.audio.some((a) => a.name === f.name) || manifest.versions.some((v) => v.files.some((x) => x.name === f.name))) continue;
+    const to = path.join(folder.audioDir, f.name);
+    if (path.dirname(to) !== folder.audioDir) throw new Error('Invalid path traversal');
+    const there = await fsp.lstat(to).catch(() => null);
+    if (there) {
+      if (!(await sameBytes(to, f.sha256))) throw new Error(`${f.name} is already in the meeting's folder with other bytes`);
+    } else await fsp.rename(path.join(dir, 'audio', f.name), to);
+    added.push(f);
+  }
+  if (!added.length) return [];
+  const first = manifest.versions.find((v) => v.id === FIRST_VERSION);
+  const originals = (first?.originals ?? []).map((o) => {
+    const a = added.find((x) => sourceOf(x.name) === o.source.name && x.sha256 === o.source.sha256);
+    return a && o.from === null ? { ...o, from: a } : o;
+  });
+  const names = new Set(added.map((a) => a.name));
+  const next: FolderManifest = {
+    ...manifest,
+    versions: manifest.versions.map((v) => (v === first && first.originals ? { ...v, originals } : v)),
+    audio: [...manifest.audio, ...added],
+    migration: { ...receipt, sources: [...receipt.sources, ...added], skipped: receipt.skipped.filter((x) => !(names.has(x.name) && x.reason === 'no_room')) },
+  };
+  await writeManifest(folder, next);
+  return [...names];
+}
+
 /** Renames a complete draft into place. Throws when a folder of that meeting appeared meanwhile: that one is left as it is. */
 export async function publishDraft(ws: string, id: string, draft: LegacyDraft): Promise<void> {
   await fsp.rename(draft.dir, folderPath(ws, id));
