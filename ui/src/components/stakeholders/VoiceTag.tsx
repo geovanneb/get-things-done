@@ -1,3 +1,4 @@
+import { settingsPath } from '@/utils/settingsSections';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import React from 'react';
@@ -91,7 +92,7 @@ export function StakeholderVoiceCard({ id, name, headingLevel }: { id: string; n
                   action={{ label: t('voiceTag.openMeetings'), onClick: () => navigate('/meetings') }} />
                 : <EmptyState size="compact" title={t('voiceTag.noVoiceRemembered')}
                   description={t('voiceTag.recognizeKnownVoicesIsOff')}
-                  action={{ label: t('voiceTag.openSettings'), onClick: () => navigate('/settings') }} />
+                  action={{ label: t('voiceTag.openSettings'), onClick: () => navigate(settingsPath('voices')) }} />
             ) : voice.damaged ? (
               <Notice tone="warning" title={t('voiceTag.thisVoiceSFileCannot')}>{t('voiceTag.itIsNeverUsedForget')}</Notice>
             ) : (

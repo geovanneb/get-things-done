@@ -9,18 +9,19 @@ import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { useConfirm } from '@/components/common/ConfirmDialog';
-import { VoicesToLearn } from '@/components/meetings/VoicesToLearn';
 import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiDelete, apiPost } from '@/utils/api';
+import { settingsPath } from '@/utils/settingsSections';
 import { speechLength, voiceTag } from '@/utils/voiceprints';
 import type { Voiceprints } from '@/types';
 
 const hintStyle: React.CSSProperties = { margin: 0, maxWidth: 560, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' };
 
 /**
- * Settings > Transcription, Recognize known voices: the switch (off by default), the voices remembered on this
- * computer with their consent, Forget and Forget all, and voices of a workspace that was moved.
+ * Settings > Voices, Recognize known voices: the switch (off by default), the voices remembered on this computer with
+ * their consent, Forget and Forget all, and voices of a workspace that was moved. What is kept and where is told under
+ * it (VoiceSettings); what the switch needs first is set in Settings > Transcription.
  */
 export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boolean; speakersOn: boolean; saving: boolean; onToggle: (on: boolean) => void }) {
   const { t } = useLanguage();
@@ -53,7 +54,7 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
 
   if (error) return <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{error}</p>;
   if (!data) return null;
-  const blocked = !data.speaker_model ? t('rememberedVoices.downloadTheSpeakerModelAbove') : !speakersOn ? t('rememberedVoices.turnOnTellSpeakersApart') : null;
+  const blocked = !data.speaker_model ? t('rememberedVoices.needsSpeakerModel') : !speakersOn ? t('rememberedVoices.needsSpeakers') : null;
 
   return (
     <section aria-labelledby="remembered-voices" className="gtd-stack" style={{ gap: 'var(--space-2)', fontSize: 'var(--text-sm)' }}>
@@ -65,12 +66,8 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
       <p style={hintStyle}>{t('rememberedVoices.short')}</p>
       <MoreInfo summary={t('rememberedVoices.more')}>
         <p>{t('rememberedVoices.suggestsASpeakerSName')}</p>
-        <p>{rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}</p>
       </MoreInfo>
-      {blocked && <p role="note" style={hintStyle}>{blocked}</p>}
-      {/* Right under what it is for: with many voices remembered, registering a new one stays in view. */}
-      {data.enabled && <div style={{ maxWidth: 640 }}><VoicesToLearn headingLevel={3} /></div>}
-      {/* Right under what it is for: with many voices remembered, registering a new one stays in view. */}
+      {blocked && <p role="note" style={hintStyle}>{blocked} <Link to={settingsPath('transcription')} className="gtd-link">{t('rememberedVoices.openTranscription')}</Link></p>}
       {notice && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{notice}</Notice>}
       {data.moved.map((m) => (
         <Notice key={m.key} tone="info" title={t('rememberedVoices.voicesOfAWorkspaceThat')}

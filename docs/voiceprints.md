@@ -10,8 +10,8 @@ name is worse than none, because it would land quietly in records, tasks and del
 
 ## How it works for the user
 
-1. **Settings > Transcription > Recognize known voices.** Off by default. It needs the speaker model and
-   Tell speakers apart.
+1. **Settings > Voices > Recognize known voices** (`/settings/voices`). Off by default. It needs the speaker
+   model and Tell speakers apart (Settings > Transcription).
 2. **Name a speaker with a stakeholder** (or yourself) as today. Next to the name, **Remember voice** asks
    for that person's consent: "Kim Park agreed that their voice is remembered on this computer…". Nothing is
    saved until the box is ticked.
@@ -33,8 +33,8 @@ Stakeholders with a remembered voice carry a **Voice remembered** tag in the lis
 
 ### Voices to learn
 
-While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, and in Settings right under
-Recognize known voices) lists people named in recent meetings whose voice can be learned there: one row per person,
+While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, with **Manage voices**, and at the top of
+Settings > Voices) lists people named in recent meetings whose voice can be learned there: one row per person,
 from their newest such meeting ("also in 2 other meetings"), with **Listen** and **Remember voice** (the same consent
 dialog), or **Add this meeting to their voice** for a voice remembered with too little speech (no consent asked again,
 with the seconds it still needs). The row acts only once its transcript was read and verified, so the voice can be

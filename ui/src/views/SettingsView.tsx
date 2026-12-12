@@ -19,7 +19,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
 import { openWorkspaceFolder, pickFolder } from '@/utils/desktop';
 import { formatDate, formatRelativeDate } from '@/utils/format';
 import { useAppState, useAppDispatch } from '@/store';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useApi } from '@/hooks/useApi';
 import { cleanupSummary } from '@/components/routines/SystemCleanup';
 import WorkspaceAvatar from '@/components/layout/WorkspaceAvatar';
@@ -30,6 +30,8 @@ import RunNoticeSettings from '@/components/settings/RunNoticeSettings';
 import AssistantAccountsSettings from '@/components/settings/AssistantAccountsSettings';
 import RunnerProblem from '@/components/settings/RunnerProblem';
 import TranscriptionSettings from '@/components/settings/TranscriptionSettings';
+import VoiceSettings from '@/components/settings/VoiceSettings';
+import { linkedSettingsSection, opensAdvanced } from '@/utils/settingsSections';
 import DeviceSettings from '@/components/settings/DeviceSettings';
 import SidebarSettings from '@/components/settings/SidebarSettings';
 import { ACCENTS, accentSwatch, resolveTheme } from '@/utils/theme';
@@ -554,12 +556,13 @@ export default function SettingsView() {
     setSearchParams({}, { replace: true });
   }, [config, searchParams]);
 
-  // Links into Settings name a part of it (#transcription from a meeting waiting for a model, #483; #updates;
-  // #assistant-accounts from an assistant problem; #workspace-checks from a validation error). A part under Advanced
-  // opens it first, then the page scrolls there.
+  // Links into Settings name a part of it, as /settings/voices or #transcription (from a meeting waiting for a model,
+  // #483; #updates; #assistant-accounts from an assistant problem; #workspace-checks from a validation error). A part
+  // under Advanced opens it first, then the page scrolls there.
   const location = useLocation();
-  const linked = location.hash.slice(1);
-  const advancedLinked = linked === 'advanced' || linked === 'workspace-checks';
+  const { section } = useParams<{ section?: string }>();
+  const linked = linkedSettingsSection(section, location.hash);
+  const advancedLinked = opensAdvanced(linked);
   useEffect(() => {
     if (!loading && linked) document.getElementById(linked)?.scrollIntoView({ block: 'start' });
   }, [loading, linked, location.key]);
@@ -828,6 +831,12 @@ export default function SettingsView() {
       <div id="transcription">
         <Card title={t('transcription')}>
           <TranscriptionSettings />
+        </Card>
+      </div>
+
+      <div id="voices">
+        <Card title={t('voices')}>
+          <VoiceSettings />
         </Card>
       </div>
 
