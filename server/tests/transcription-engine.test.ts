@@ -496,7 +496,7 @@ test('the speakers job is told how many people were expected, a count only, and 
   const dir = await tmp(t);
   const asked = path.join(dir, 'asked.jsonl');
   const replies: Record<string, string> = {
-    speakers: `require('fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(m) + '\\n'); process.send({ type: 'turns', turns: [] }); process.send({ type: 'done', seconds: 1, segments: 0 })`,
+    speakers: `require('fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(m) + '\\n'); process.send({ type: 'heard-twice', similarity: 0.912, overlap: 12.54 }); process.send({ type: 'turns', turns: [] }); process.send({ type: 'done', seconds: 1, segments: 0 })`,
     transcribe: "process.send({ type: 'segment', start: 0, end: 1, text: 'Fictional words.' }); process.send({ type: 'done', seconds: 1, segments: 1 })",
   };
   const script = path.join(dir, 'worker.cjs');
@@ -518,8 +518,11 @@ test('the speakers job is told how many people were expected, a count only, and 
   head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
   await fsp.writeFile(wav, Buffer.concat([head, data]));
 
+  const logged = t.mock.method(console, 'error', () => {});
   await engine.transcribeWithSpeakers(wav, { expected: 3 });
   await engine.transcribeWithSpeakers(wav);
+  // A successful job's stderr is not kept: a join of one voice heard twice comes as a message, and is logged.
+  assert.equal(logged.mock.calls.filter((c) => /one voice heard twice \(similarity 0\.91, overlap 12\.5 s\)/.test(String(c.arguments[0]))).length, 2);
   const requests = (await fsp.readFile(asked, 'utf-8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
   assert.equal(requests[0]!['expected'], 3);
   assert.equal('expected' in requests[1]!, false);

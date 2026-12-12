@@ -47,7 +47,8 @@ export const MERGE_SAMPLES_TOTAL = 1200;
  * Two groups that talk at the same time are two people, however alike they sound: they are never joined when they
  * overlap for at least `OVERLAP_SECONDS` and for at least `OVERLAP_SHARE` of the smaller group's speech. Both are
  * needed, so the brief overlaps the detection leaves where one voice gives way to another never block a join. A pair
- * found apart stays apart when either side grows, and two grown groups are checked again before they join.
+ * found apart stays apart when either side grows; a group is checked against all others each time it grows, and two
+ * grown groups again before they join.
  * Measured on the AMI set: wrong and unlabeled speech as without the guard, 4.0 labels instead of 3.8 (in one meeting
  * the detection had one person overlap themselves for about 20 s, so they kept two labels until `DUPLICATE_SIMILAR`).
  * A lower guard splits people more (1 s and 5%: 4.8 labels). Looser guards (10 s and 20%, 20 s and 30%) changed nothing
@@ -153,6 +154,15 @@ export interface MergeSettings {
  * Speech is counted as time (the union of a group's turns), so a stretch two of its clusters share counts once.
  */
 export function mergeClusters(clusters: readonly Cluster[], options: MergeSettings = {}): Map<number, number> {
+  return groupClusters(clusters, options).groupOf;
+}
+
+/**
+ * `mergeClusters`, and which clusters joined their group only for the expected count (`EXPECTED_JOIN`): they sound only
+ * somewhat like it, so their speech keeps the label in the transcript but is never a sample of that voice.
+ */
+export function groupClusters(clusters: readonly Cluster[], options: MergeSettings = {}): { groupOf: Map<number, number>; byCount: Set<number> } {
+  const byCount = new Set<number>();
   const join = options.join ?? JOIN_SIMILAR;
   const groups: (Group | null)[] = [];
   const groupOf = new Map<number, number>();
@@ -166,7 +176,8 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
   const n = groups.length;
   const guard = options.guard !== false;
   // Pairs found to talk over each other stay apart for good: a group that grows still holds the two people it had.
-  // Every pair of clusters is checked at the start; a pair of grown groups when it is the next to join.
+  // Every pair of clusters is checked at the start, a group against all others each time it grows (`joinInto`), and a
+  // pair of grown groups when it is the next to join.
   const apart = groups.map(() => new Set<number>());
   const part = (i: number, j: number) => { apart[i]!.add(j); apart[j]!.add(i); };
   const overlapping = (i: number, j: number) => talkOver(overlapOf(groups[i]!.time, groups[j]!.time), groups[i]!.seconds, groups[j]!.seconds, options)
@@ -187,6 +198,9 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
     groups[j] = { members: [...a.members, ...b.members], sum, mean: normalize(sum) ?? a.mean, time, seconds: lengthOf(time) };
     groups[i] = null;
     for (const k of apart[i]!) if (k !== j) part(j, k);
+    // The grown group may now talk over a group neither part did enough alone: apart for good, before anything else
+    // joins either and the overlap becomes too small a share to see.
+    if (guard) for (let k = 0; k < n; k++) if (k !== j && groups[k] && !apart[j]!.has(k) && overlapping(j, k)) part(j, k);
   };
   // alike[i][j] for j < i, and each row's best, so a join costs about one pass over the rows, not over every pair.
   const alike: number[][] = groups.map((_, i) => groups.map((__, j) => (j < i ? score(i, j) : -Infinity)));
@@ -243,6 +257,7 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
         if (s > top) { top = s; to = k; }
       }
       if (to === -1 || top < lower) { kept.add(small); continue; }
+      for (const id of groups[small]!.members) byCount.add(id);
       const [j, i] = to < small ? [to, small] : [small, to];
       // The joined group sounds different now: it is looked at again, as any group not yet kept.
       joinInto(j, i);
@@ -254,21 +269,22 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
     const kept = g.seconds >= least ? ++number : 0;
     for (const id of g.members) groupOf.set(id, kept);
   }
-  return groupOf;
+  return { groupOf, byCount };
 }
 
 /**
  * The turns the transcript uses: each cluster under its group, numbered by who speaks first (Speaker 1 first), and 0 for
  * a cluster with no label. Two clusters of one group may overlap: both turns are kept, so the stretch they share is still
- * known as two sounds at once and never taken as a clean sample (voices.ts, `cleanIntervals`).
+ * known as two sounds at once and never taken as a clean sample (voices.ts, `cleanIntervals`). A cluster in `byCount`
+ * (joined only for the expected count) is marked `unsure`: its turns keep the label but give no sample of the voice.
  */
-export function mergedSpeakerTurns(raw: readonly { start: number; end: number; speaker: number }[], groupOf: ReadonlyMap<number, number>, seconds: number): SpeakerTurn[] {
+export function mergedSpeakerTurns(raw: readonly { start: number; end: number; speaker: number }[], groupOf: ReadonlyMap<number, number>, seconds: number, byCount: ReadonlySet<number> = new Set()): SpeakerTurn[] {
   const labels = new Map<number, number>();
   return soundTurns(raw, seconds).map((t) => {
     const group = groupOf.get(t.speaker) ?? 0;
     if (group === 0) return { ...t, speaker: 0 };
     if (!labels.has(group)) labels.set(group, labels.size + 1);
-    return { ...t, speaker: labels.get(group)! };
+    return { ...t, speaker: labels.get(group)!, ...(byCount.has(t.speaker) ? { unsure: true as const } : {}) };
   });
 }
 

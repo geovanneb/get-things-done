@@ -878,7 +878,8 @@ export class MeetingTranscriptionService {
           if (now - notified >= NOTIFY_MS) { notified = now; meetingTranscriptionEvents.emit('change'); }
         },
       };
-      // Voices are compared only when Recognize known voices is on and some are remembered: otherwise no voice is computed.
+      // Voices are compared with remembered people only when Recognize known voices is on and some are remembered. With
+      // speakers on, the worker still compares the recording's voices with each other, locally, to join one person's parts.
       const identify = job.speakers && await this.voiceprints.enabled().catch(() => false) && (await this.voiceprints.known().catch(() => [])).length > 0;
       // How many people were expected (a count only): the queued meeting's participants, or a Transcribe again's record.
       const expected = job.speakers ? expectedSpeakers(job.folder ? await this.voiceprints.attendeesForFolder(job.meeting)

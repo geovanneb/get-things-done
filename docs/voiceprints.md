@@ -96,18 +96,20 @@ Speaker detection, set to tell similar voices apart, also splits one person into
 detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
 groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
 that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
-never joined, also after either of them has joined others, unless their voices are at least 0.85 alike: then the
-detection heard one voice twice over the same stretch, and the job's log says so for each such join. In the
+never joined, also after either of them has joined others (a group is checked again each time it grows), unless
+their voices are at least 0.85 alike: then the detection heard one voice twice over the same stretch, and the
+dashboard's log says so for each such join (its similarity and overlap only). In the
 measurements below, of the pairs of detected voices with 20 s or more each, two different people were at most 0.59
 alike (rooms with a speakerphone, reverb or a heavy codec were not measured and may bring voices closer). When the
 meeting says how many people it expected (a queued meeting's participants, or for **Transcribe again** the attendees
 of its record, plus you), only that count goes to the worker, never who; a group among them makes the count unknown,
-and none is sent. If more labels than one beyond it are left, the smallest, if heard less than 60 s, joins the
-remaining speaker it sounds most like, when they are at least 0.5 alike and do not talk over each other; one alike with
-nobody keeps its label, and anyone with more speech is never joined this way. So one person nobody listed still gets a
-label; if two or more came who were not listed, one heard only briefly who sounds like someone else may be joined into
-them. A voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short
-recording), get no label. So a voice heard only in short sounds or backchannels usually gets no label of its own; a
+and none is sent. If at least two more labels than expected are left, the smallest, if heard less than 60 s, joins
+the remaining speaker it sounds most like, when they are at least 0.5 alike and do not talk over each other; one alike
+with nobody keeps its label, and anyone with more speech is never joined this way. The app cannot tell which label is
+a guest: a guest who spoke briefly may share someone else's label. Such a joined part keeps the label in the
+transcript but is never used as that voice's sample: not for suggestions, and not when you remember the voice. A
+voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short recording),
+get no label. So a voice heard only in short sounds or backchannels usually gets no label of its own; a
 short fragment may also join a speaker it sounds like, and a guest who says very little may be left unlabeled. Where
 two joined parts overlap, that stretch is never a clean sample. If joining fails, or there is no clean speech to
 compare, the speakers stay as the detection found them.

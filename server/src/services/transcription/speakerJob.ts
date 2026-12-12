@@ -1,7 +1,7 @@
 import type { HeardVoiceReply } from './protocol';
 import { soundTurns, speakerTurns, type SpeakerTurn } from './parts';
 import { centroid, cleanIntervals, compact, secondsOf, type Interval } from './voices';
-import { MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, type Cluster, type MergeSettings } from './merge';
+import { groupClusters, MERGE_SAMPLES, mergedSpeakerTurns, shareSamples, type Cluster, type MergeSettings } from './merge';
 
 /**
  * What a speakers job does after the detection, without the models: the worker gives it the detection's turns and a
@@ -48,7 +48,8 @@ export function refinedTurns(raw: readonly { start: number; end: number; speaker
     intervals: own.filter((t) => t.speaker === n + 1),
   }));
   if (clusters.every((c) => c.embeddings.length === 0)) throw new Error(`no embedding from any of ${total} clean stretches`);
-  return mergedSpeakerTurns(raw, mergeClusters(clusters, settings), seconds);
+  const { groupOf, byCount } = groupClusters(clusters, settings);
+  return mergedSpeakerTurns(raw, groupOf, seconds, byCount);
 }
 
 /**
@@ -87,18 +88,25 @@ export function expectedSpeakers(people: readonly { ref?: string | null; name?: 
   return others.size ? others.size + 1 : undefined;
 }
 
+/** The log line for a join of one voice heard twice. */
+export const heardTwiceNote = (similarity: number, overlap: number) => `Joining speakers: one voice heard twice (similarity ${similarity.toFixed(2)}, overlap ${overlap.toFixed(1)} s)`;
+
 /**
  * A speakers job's result. Joining and suggestions are only a help: when joining fails, or has nothing to judge by,
  * the speakers are as the detection found them; when suggestions fail, the speakers are still told apart.
  */
-export function speakersOf(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, options: { identify?: boolean; expected?: number; onPart?: (part: number) => void; log?: (message: string) => void } = {}): { turns: SpeakerTurn[]; voices?: HeardVoiceReply[] } {
+export function speakersOf(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, options: {
+  identify?: boolean; expected?: number; onPart?: (part: number) => void; log?: (message: string) => void;
+  /** Each join of one voice heard twice (see merge.ts, `heardTwice`): its numbers only, for the dashboard's log. */
+  onHeardTwice?: (similarity: number, overlapSeconds: number) => void;
+} = {}): { turns: SpeakerTurn[]; voices?: HeardVoiceReply[] } {
   const log = options.log ?? (() => {});
   const cached = cachedEmbed(embed);
   let turns: SpeakerTurn[] | null = null;
   try {
     turns = refinedTurns(raw, seconds, cached, options.onPart, {
       ...(options.expected ? { expected: options.expected } : {}),
-      onHeardTwice: (similarity, overlap) => log(`Joining speakers: one voice heard twice (similarity ${similarity.toFixed(2)}, overlap ${overlap.toFixed(1)} s)`),
+      onHeardTwice: options.onHeardTwice ?? ((similarity, overlap) => log(heardTwiceNote(similarity, overlap))),
     });
     if (!turns) log('Joining speakers: no clean speech to compare, kept as detected');
   } catch (err) {

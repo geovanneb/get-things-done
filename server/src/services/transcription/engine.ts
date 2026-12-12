@@ -9,6 +9,7 @@ import { whisperHelperPath } from './whisperHelper';
 import type { LanguageChange } from './languages';
 import type { SpeakerTurn } from './parts';
 import { cleanIntervals, secondsOf, type Interval } from './voices';
+import { heardTwiceNote } from './speakerJob';
 import type { EngineModel, HeardVoiceReply, WorkerControl, WorkerReply, WorkerRequest } from './protocol';
 
 /**
@@ -275,6 +276,7 @@ export class TranscriptionEngine {
             if (reply.type === 'progress') options.onPhase?.('speakers', reply.done, reply.total);
             if (reply.type === 'turns') turns = reply.turns;
             if (reply.type === 'voices') heard = reply.voices;
+            if (reply.type === 'heard-twice' && Number.isFinite(reply.similarity) && Number.isFinite(reply.overlap)) console.error(`[transcription] ${heardTwiceNote(reply.similarity, reply.overlap)}`);
           }, options.signal, undefined, true);
         } catch (err) {
           if (options.signal?.aborted || closing) throw err;

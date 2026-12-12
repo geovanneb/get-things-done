@@ -394,6 +394,8 @@ async function findSpeakers(sherpa: Sherpa, request: Extract<WorkerRequest, { ty
     ...(request.expected ? { expected: request.expected } : {}),
     onPart: (part) => progress(DIARIZATION_SHARE + JOINING_SHARE * part),
     log: (message) => process.stderr.write(`${message}\n`),
+    // Sent, not written to stderr: the dashboard keeps stderr only when the job fails.
+    onHeardTwice: (similarity, overlap) => send({ type: 'heard-twice', similarity, overlap }),
   });
   send({ type: 'turns', turns });
   if (voices) send({ type: 'voices', voices });
