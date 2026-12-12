@@ -1,4 +1,5 @@
 import { tr } from '@/i18n/current';
+import type { MessageKey, Translate } from '../../../server/src/i18n/messages';
 import type { OriginalSpeakers, RememberedVoice, SpeakerName, SpeakerSuggestion, Stakeholder } from '@/types';
 
 /**
@@ -63,6 +64,22 @@ export function consentWording({ me, person, consentText, consentVersion, t }: {
 }): string {
   if (me) return t('speakerNaming.iAgreeThatMyVoice');
   return consentVersion === LOCALIZED_CONSENT_VERSION ? t('speakerNaming.personAgreed', { person }) : consentFor(consentText, person);
+}
+
+/**
+ * The words for controls and checks about one named person. The viewer's own row has its own sentences ("your
+ * voice", "Check this is you"): a localized "You" in a name slot reads "You's voice" or "comprueba que es Tú".
+ */
+export function personWords(t: Translate, who: { me: boolean; name: string }) {
+  return {
+    addToVoice: who.me ? t('voicesToLearn.addToYourVoice') : t('voicesToLearn.addToVoice', { name: who.name }),
+    notNowFor: who.me ? t('voicesToLearn.notNowForYou') : t('voicesToLearn.notNowFor', { name: who.name }),
+    rememberTheVoiceOf: who.me ? t('speakerNaming.rememberTheVoiceOfYou') : t('speakerNaming.rememberTheVoiceOf', { name: who.name }),
+    /** The check before remembering a voice, for `rich` (`{strong}`, `{words}`, and `{person}` when not yours). */
+    checkKey: (said: boolean): MessageKey => who.me
+      ? (said ? 'speakerNaming.checkFromSaidYou' : 'speakerNaming.checkFromYou')
+      : (said ? 'speakerNaming.checkFromSaid' : 'speakerNaming.checkFrom'),
+  };
 }
 
 /** How much speech, for people: "45 s", "2 min 5 s". */

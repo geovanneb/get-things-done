@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { newerThan, notNowMark, readNotNow, saveNotNow, visibleVoices, voiceToLearnUrls } from './voicesToLearn';
 import type { VoiceToLearn } from '@/types';
+import { personWords } from './voiceprints';
+import { en } from '../../../server/src/i18n/en';
+import ja from '../../../server/src/i18n/ja';
+import es419 from '../../../server/src/i18n/es-419';
+import ptBR from '../../../server/src/i18n/pt-BR';
+import { translator, type Catalog } from '../../../server/src/i18n/messages';
+import type { Locale } from '../../../server/src/i18n/locale';
+
+/** A server catalog imported from this ES module package can arrive wrapped in `default`. */
+const catalog = (imported: unknown): Catalog => ((imported as { default?: Catalog }).default ?? imported) as Catalog;
 
 const sha = (c: string) => c.repeat(64);
 const item = (ref: string, meeting: string, date: string, extra: Partial<VoiceToLearn> = {}): VoiceToLearn => ({
@@ -55,4 +65,35 @@ test('Not now is kept per workspace, bounded, and survives storage that cannot b
 test('where the row reads and listens', () => {
   assert.deepEqual(voiceToLearnUrls(item('STK-0001', 'MQ-2026-0001', '')), { transcript: '/api/meeting-queue/MQ-2026-0001/transcripts/call.transcript.md', audio: '/api/meetings/MQ-2026-0001/audio/call.wav' });
   assert.deepEqual(voiceToLearnUrls({ meeting: 'MQ-2026-0051', audio_file: 'MQ-2026-0051-a b.wav', transcript_file: null }), { transcript: '/api/meetings/MQ-2026-0051/text/MQ-2026-0051-a%20b.wav', audio: '/api/meetings/MQ-2026-0051/audio/MQ-2026-0051-a%20b.wav' });
+});
+
+test('your own row says "your voice", never a localized "You" in a name slot; seconds are plural', () => {
+  const catalogs: [Locale, Catalog][] = [['en', en], ['ja', catalog(ja)], ['es-419', catalog(es419)], ['pt-BR', catalog(ptBR)]];
+  for (const [locale, catalog] of catalogs) {
+    const t = translator(catalog, locale);
+    const you = t('updateDetail.you2');
+    const mine = personWords(t, { me: true, name: 'Fictional Me' });
+    const theirs = personWords(t, { me: false, name: 'Kim Park' });
+    const slotted = personWords(t, { me: false, name: you });
+    for (const key of ['addToVoice', 'notNowFor', 'rememberTheVoiceOf'] as const) {
+      assert.ok(!mine[key].includes('Fictional Me'), `${locale}: ${mine[key]}`);
+      assert.notEqual(mine[key], slotted[key], `${locale}: ${key} is its own sentence, not "${you}" in the name slot`);
+    }
+    for (const text of [theirs.addToVoice, theirs.notNowFor, theirs.rememberTheVoiceOf]) assert.ok(text.includes('Kim Park'), `${locale}: ${text}`);
+    for (const said of [true, false]) {
+      const vars = { strong: 'Speaker 2', words: 'Fictional words', person: 'Kim Park' };
+      const own = t(mine.checkKey(said) as 'speakerNaming.checkFromSaidYou', vars);
+      const other = t(theirs.checkKey(said) as 'speakerNaming.checkFromSaid', vars);
+      assert.ok(own.includes('Speaker 2') && !own.includes('Kim Park') && !own.includes('{'), `${locale}: ${own}`);
+      assert.ok(other.includes('Speaker 2') && other.includes('Kim Park'), `${locale}: ${other}`);
+      assert.equal(said, own.includes('Fictional words'));
+    }
+    const one = t('voicesToLearn.needsMore', { count: 1 });
+    const many = t('voicesToLearn.needsMore', { count: 12 });
+    assert.ok(one.includes('1') && many.includes('12'), locale);
+    if (locale !== 'ja') assert.notEqual(one.replace('1', 'N'), many.replace('12', 'N'), `${locale}: one and many differ`);
+  }
+  assert.match(translator(en, 'en')('voicesToLearn.needsMore', { count: 1 }), /About 1 more second of/);
+  assert.match(translator(catalog(es419), 'es-419')('voicesToLearn.needsMore', { count: 1 }), /1 segundo más/);
+  assert.match(translator(catalog(ptBR), 'pt-BR')('voicesToLearn.needsMore', { count: 1 }), /1 segundo de/);
 });

@@ -8,6 +8,7 @@ import { useAppState, useDataVersion } from '@/store';
 import { formatDate } from '@/utils/format';
 import { namingSourceKey } from '@/utils/speakerLabels';
 import { readNotNow, saveNotNow, visibleVoices, voiceToLearnUrls } from '@/utils/voicesToLearn';
+import { personWords } from '@/utils/voiceprints';
 import type { VoiceToLearn, VoicesToLearn as VoicesToLearnView } from '@/types';
 import { NamingDataProvider, NamingRow, SpeakerNamingProvider } from './SpeakerNaming';
 
@@ -62,7 +63,7 @@ function VoiceRow({ item, onChanged, onNotNow }: { item: VoiceToLearn; onChanged
           {item.meeting_date && <> · {formatDate(item.meeting_date)}</>}
           {item.others > 0 && <> · {t('voicesToLearn.alsoIn', { count: item.others })}</>}
         </span>
-        <Button size="sm" variant="ghost" aria-label={t('voicesToLearn.notNowFor', { name: item.ref === 'me' ? t('updateDetail.you2') : item.name })} onClick={onNotNow}>
+        <Button size="sm" variant="ghost" aria-label={personWords(t, { me: item.ref === 'me', name: item.name }).notNowFor} onClick={onNotNow}>
           {t('voicesToLearn.notNow')}
         </Button>
       </div>

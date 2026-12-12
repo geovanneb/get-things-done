@@ -16,7 +16,7 @@ import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptTex
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
   consentWording, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
-  type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
+  type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
 type Person = Omit<SpeakerName, 'label'>;
@@ -456,14 +456,14 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
           <Select size="sm" aria-label={t('speakerNaming.whoIs', { label: row.label })} value={personValue(row.named)} options={options} disabled={busy} onChange={pick} />
         ))}
         {row.canRemember && (
-          <Button size="sm" variant={compact ? 'secondary' : 'ghost'} disabled={busy} aria-label={t('speakerNaming.rememberTheVoiceOf', { name: name ?? row.named!.name })} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
+          <Button size="sm" variant={compact ? 'secondary' : 'ghost'} disabled={busy} aria-label={personWords(t, { me: row.named?.ref === 'me', name: row.named!.name }).rememberTheVoiceOf} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
             {t('speakerNaming.rememberVoice')}
           </Button>
         )}
         {add && name && (
           <>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{t('voicesToLearn.addToVoice', { name })}</Button>
-            {add.seconds !== null && add.seconds > 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.needsMore', { seconds: Math.ceil(add.seconds) })}</span>}
+            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
+            {add.seconds !== null && add.seconds > 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.needsMore', { count: Math.ceil(add.seconds) })}</span>}
           </>
         )}
       </div>
@@ -510,8 +510,8 @@ function RememberVoiceDialog({ row, evidence, consentText, consentVersion, busy,
         {error && <Notice tone="critical" title={t('speakerNaming.theVoiceCouldNotBe')}>{error}</Notice>}
         <p style={{ margin: 0 }}>
           {evidence
-            ? rich(t, 'speakerNaming.checkFromSaid', { strong: <strong>{row.label}</strong>, words: `${evidence.first.text.slice(0, 80)}${evidence.first.text.length > 80 ? '…' : ''}`, person: me ? t('updateDetail.you2') : row.named!.name })
-            : rich(t, 'speakerNaming.checkFrom', { strong: <strong>{row.label}</strong>, person: me ? t('updateDetail.you2') : row.named!.name })}
+            ? rich(t, personWords(t, { me, name: row.named!.name }).checkKey(true), { strong: <strong>{row.label}</strong>, words: `${evidence.first.text.slice(0, 80)}${evidence.first.text.length > 80 ? '…' : ''}`, person: row.named!.name })
+            : rich(t, personWords(t, { me, name: row.named!.name }).checkKey(false), { strong: <strong>{row.label}</strong>, person: row.named!.name })}
         </p>
         <p style={{ margin: 0 }}>
           {rich(t, 'speakerNaming.aVoiceIsBiometricData', { label: row.label, minSeconds: minSeconds })}
