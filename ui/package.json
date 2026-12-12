@@ -66,7 +66,8 @@
     "test:assistant-accounts": "tsx src/utils/assistantAccounts.test.ts",
     "test:format": "tsx src/utils/format.test.ts",
     "test:dom": "tsx src/components/common/dialogs.dom.test.tsx && tsx src/components/common/Tabs.dom.test.tsx && tsx src/components/meetings/SpeakerLabel.dom.test.tsx",
-    "test:voice-settings": "tsx src/components/settings/VoiceSettings.test.tsx"
+    "test:voice-settings": "tsx src/components/settings/VoiceSettings.test.tsx",
+    "test:meeting-upgrade": "tsx src/utils/meetingUpgrade.test.ts"
   },
   "dependencies": {
     "date-fns": "^4.4.0",
