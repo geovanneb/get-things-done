@@ -19,10 +19,11 @@ import { centroid, normalize, type Interval } from './voices';
  * two-person recording was also checked, before the overlap guard, and came down to two labels.
  *
  * Measured again (12 Dec 2026) with 30 public VoxConverse recordings (CC BY 4.0, two or three people, 26 s – 17 min)
- * added, replaying the joining on the detection's turns and embeddings saved once per recording. With `DUPLICATE_SIMILAR`
- * and the expected count: AMI 3.8 labels (the one meeting with a person in two labels has them once), 2.1% wrong, 6.0%
- * unlabeled; VoxConverse 1.9 labels for 2.4 people, 17 of 30 exact, none over, 6.5% wrong, 4.0% unlabeled, the same as
- * without them. VoxConverse's wrong speech and missing labels come from the detection itself (without any joining it also
+ * added. This time a replay, not a run through the worker: the detection's turns and the embeddings `refinedTurns` asks
+ * for were saved once per recording, then the joining was run on them with each setting (the AMI numbers above came out
+ * the same). With `DUPLICATE_SIMILAR`: AMI 3.8 labels (the one meeting with a person in two labels has them once), 2.1%
+ * wrong, 6.0% unlabeled; VoxConverse 1.9 labels for 2.4 people, 17 of 30 exact, none over, 6.5% wrong, 4.0% unlabeled,
+ * as without it. The expected count changed nothing on either set (see `EXPECTED_JOIN`). VoxConverse's wrong speech and missing labels come from the detection itself (without any joining it also
  * has one label for those recordings); a higher join barely changed it (0.65: 6.1%, and one recording over), so it
  * stays 0.55.
  *
@@ -58,20 +59,29 @@ export const OVERLAP_SHARE = 0.1;
  * Two groups that talk over each other but sound at least this alike are one voice the detection heard twice over the
  * same stretch (its segmentation gives one person two local speakers): the guard lets them join. Measured on the AMI
  * and VoxConverse sets: of the pairs of detected voices with 20 s or more and one main person, different people were at
- * most 0.59 alike (139 pairs), the same person 0.75 or more in 27 of 37; the self-overlap above was 0.92. Any bound from
- * 0.7 to 0.9 gave the same results; 0.75 keeps a margin above different people.
+ * most 0.59 alike (139 pairs), the same person 0.85 or more in 14 of 37; the self-overlap above was 0.92. Any bound from
+ * 0.7 to 0.9 gave the same results; 0.85 keeps a wide margin above different people, since rooms with a speakerphone,
+ * reverb or a heavy codec (not in the measured sets) bring voices closer. Each such join is logged by the job.
  */
-export const DUPLICATE_SIMILAR = 0.75;
+export const DUPLICATE_SIMILAR = 0.85;
 /**
- * With `expected` people known, more than `expected` + 1 labels left after joining: the smallest joins the remaining
- * group it sounds most like when at least this alike (and not across the guard), else keeps its label; the next
- * smallest is tried. Never a forced number of speakers: someone nobody listed still gets a label. On both sets, with
- * the true count or one more, no recording had more than one label too many, so nothing changed. Forced to join (a
- * count one below the truth on AMI: one join, at 0.50, right; two below: AMI wrong speech 2.1% → 3.5% at 0.5, 5.9% at
- * 0.45 and 0.4, 8.1% at 0.3). Everything left after joining is under 0.55, where some different people are too, so the
- * bound is no proof on its own: it is the count, with one to spare, that keeps it from joining two people.
+ * With `expected` people known, more than `expected` + 1 labels left after joining: the smallest, if it is a fragment
+ * (under `EXPECTED_SMALL_SECONDS`), joins the remaining group it sounds most like when at least this alike (and not
+ * across the guard), else keeps its label and the next smallest fragment is tried. The number of speakers is never
+ * forced: one person nobody listed still gets a label, and so does anyone with real speech; only a second unlisted
+ * fragment that sounds like someone may be joined into them. On both sets, with the true count or one more, no
+ * recording had more than one label too many, so nothing changed. Forced to join (a count one below the truth on AMI:
+ * one join, a 24 s fragment at 0.50, right). Everything left after joining is under 0.55, where some different people
+ * are too, so the bound is no proof on its own: the count with one to spare and the fragment limit keep it careful.
  */
 export const EXPECTED_JOIN = 0.5;
+/**
+ * Only a group heard less than this is joined for the expected count: two people with real speech are never joined
+ * below `JOIN_SIMILAR`, even when the count is too low (a participant list holds the audience of a prep task, or only
+ * the guests). Measured with a count two or three below the truth on AMI: without this limit wrong speech went from
+ * 2.1% to 3.5% (a 169 s group joined into someone else at 0.50); with it at 30, 60 or 120 s, 2.1% and one right join.
+ */
+export const EXPECTED_SMALL_SECONDS = 60;
 
 /** One cluster of the speaker detection: its id, the embeddings of its clean samples, and its turns. */
 export interface Cluster { id: number; embeddings: readonly (readonly number[])[]; intervals: readonly Interval[] }
@@ -132,6 +142,9 @@ export interface MergeSettings {
   /** How many people the meeting expected (see `EXPECTED_JOIN`); none when unknown. */
   expected?: number;
   expectedJoin?: number;
+  expectedSmall?: number;
+  /** Told of each join the guard let through because the two sound the same (`heardTwice`), for the job's log. */
+  onHeardTwice?: (similarity: number, overlapSeconds: number) => void;
 }
 
 /**
@@ -164,6 +177,10 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
   /** Group i joins group j (j < i): its members, samples and time; i is gone, j holds both. */
   const joinInto = (j: number, i: number) => {
     const [a, b] = [groups[j]!, groups[i]!];
+    if (guard && options.onHeardTwice) {
+      const overlap = overlapOf(a.time, b.time);
+      if (talkOver(overlap, a.seconds, b.seconds, options)) options.onHeardTwice(dot(a.mean, b.mean), overlap);
+    }
     const sum = a.sum.map((x, d) => x + b.sum[d]!);
     const time = union([...a.time, ...b.time]);
     // The joined group's voice is the mean of all its samples, not of the two means.
@@ -210,12 +227,14 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
   const expected = options.expected;
   if (expected !== undefined && Number.isInteger(expected) && expected > 0) {
     const lower = options.expectedJoin ?? EXPECTED_JOIN;
+    const smallest = options.expectedSmall ?? EXPECTED_SMALL_SECONDS;
     const kept = new Set<number>();
     for (;;) {
       const labelled = groups.flatMap((g, i) => (g && g.seconds >= least ? [i] : []));
       if (labelled.length <= expected + 1) break;
       const small = labelled.filter((i) => !kept.has(i)).sort((a, b) => groups[a]!.seconds - groups[b]!.seconds)[0];
-      if (small === undefined) break;
+      // Only fragments: two people with real speech are never joined below the join, however few were expected.
+      if (small === undefined || groups[small]!.seconds >= smallest) break;
       let to = -1;
       let top = -Infinity;
       for (const k of labelled) {
@@ -225,8 +244,8 @@ export function mergeClusters(clusters: readonly Cluster[], options: MergeSettin
       }
       if (to === -1 || top < lower) { kept.add(small); continue; }
       const [j, i] = to < small ? [to, small] : [small, to];
+      // The joined group sounds different now: it is looked at again, as any group not yet kept.
       joinInto(j, i);
-      if (kept.has(i)) { kept.delete(i); kept.add(j); }
     }
   }
   let number = 0;
