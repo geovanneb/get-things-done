@@ -9,6 +9,7 @@ export function upgradeSentence(t: Translate, kind: UpgradeFileKind, reason: Mee
   switch (reason) {
     case 'changed': return t(kind === 'recording' ? 'meetingDetail.upgradeChangedRecording' : kind === 'notes' ? 'meetingDetail.upgradeChangedNotes' : 'meetingDetail.upgradeChangedTranscript');
     case 'no_room': return t('meetingDetail.upgradeNoRoom');
+    case 'stopped': return t('meetingDetail.upgradeStopped');
     case 'shared': return t('meetingDetail.upgradeShared');
     case 'unsafe': return t('meetingDetail.upgradeUnsafe');
     default: return t('meetingDetail.upgradeUnverified');
@@ -43,4 +44,9 @@ export function voiceNextStep(input: {
   if (original.audio_kept && source?.retranscribable) return 'transcribe_again';
   if (!original.audio_kept && upgrade.skipped.some((x) => x.file === original.file && x.reason === 'no_room')) return 'after_copy';
   return null;
+}
+
+/** Releasing an update's kept files: what goes, and, when its meetings have their own copies, that those stay. */
+export function releaseMessage(t: Translate, meetingCopies: boolean): string {
+  return [t('updateDetail.theRecordStaysThisCannot'), meetingCopies ? t('updateDetail.meetingsKeepTheirCopies') : ''].filter(Boolean).join(' ');
 }

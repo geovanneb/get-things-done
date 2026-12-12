@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as fsp from 'fs/promises';
-import { ContextUpdateService, keptBeforeFolders, readableText, AUDIO_EXTENSIONS, CORRECTION_KIND, type ContextUpdate, type MeetingRecord, type UpdateStatus } from './contextUpdateService';
+import { ContextUpdateService, keepsAudio, keptBeforeFolders, readableText, AUDIO_EXTENSIONS, CORRECTION_KIND, type ContextUpdate, type MeetingRecord, type UpdateStatus } from './contextUpdateService';
 import { nudgeLegacyUpgrade } from './legacyMeetingUpgrade';
 import { MeetingDigestService } from './meetingDigestService';
 import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING_ID, recordedHash, retentionStart, reviewState, type HeldMeeting, type RecordLink, type ReviewState } from './meetingLibrary';
@@ -423,7 +423,8 @@ function upgradeView(u: ContextUpdate, m: HeldMeeting, folder: Extract<FolderSta
   const receipt = folder?.manifest.migration;
   const recorded = u.meeting_upgrades.find((x) => x.meeting === m.key);
   if (receipt || recorded) {
-    const skipped = (recorded?.skipped ?? receipt?.skipped ?? []).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
+    // A recording waiting for room that the update no longer keeps will never come: not promised.
+    const skipped = (recorded?.skipped ?? receipt?.skipped ?? []).filter((x) => x.reason !== 'no_room' || keepsAudio(u)).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
       .filter((x, i, all) => all.findIndex((y) => y.file === x.file && y.kind === x.kind && y.reason === x.reason) === i);
     const problem = recorded?.result === 'blocked' || recorded?.result === 'failed' ? recorded.result : null;
     return { state: 'done', problem, skipped };

@@ -1323,7 +1323,7 @@ export interface MeetingDetail {
 }
 
 /** Why a file was left in its update when an older meeting got its own folder. */
-export type MeetingUpgradeSkip = 'changed' | 'unverified' | 'shared' | 'unsafe' | 'no_room';
+export type MeetingUpgradeSkip = 'changed' | 'unverified' | 'shared' | 'unsafe' | 'no_room' | 'stopped';
 
 /** For a task made from a meeting action item: what the record says about it now, versus when the task was made. */
 export interface ActionNotice {

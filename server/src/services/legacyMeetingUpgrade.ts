@@ -4,6 +4,7 @@ import { ContextUpdateService, type LegacyUpgradeResult } from './contextUpdateS
 import { WorkspaceService } from './workspace';
 import { atomicWrite } from '../utils/atomicWrite';
 import { workspaceEntry } from '../utils/files';
+import { lock, unlock } from '../utils/fileLock';
 import { readDiskSpace, type DiskReader } from '../utils/diskSpace';
 
 /**
@@ -60,10 +61,42 @@ async function readFailures(): Promise<Failures> {
   return out;
 }
 
-async function writeFailures(failures: Failures): Promise<void> {
+/** Failures this process could not write down: still waited for here, so a failing disk never means instant retries. */
+const localFailures = new Map<string, Failure>();
+
+/**
+ * Changes one key of the ledger: read fresh and written back under a short lock, so two dashboards never overwrite
+ * each other's counts. Returns the key's entry after the change.
+ */
+async function changeFailure(key: string, change: (f: Failure | undefined) => Failure | undefined): Promise<Failure | undefined> {
   const file = await stateFile();
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  await atomicWrite(file, `${JSON.stringify({ failures }, null, 2)}\n`);
+  const held = await lock(`${file}.lock`, 5000, () => new Error('The upgrade ledger is busy'));
+  try {
+    const failures = await readFailures();
+    const next = change(failures[key]);
+    if (next) failures[key] = next; else delete failures[key];
+    await atomicWrite(file, `${JSON.stringify({ failures }, null, 2)}\n`);
+    return next;
+  } finally {
+    await unlock(held);
+  }
+}
+
+/** One more failure of a key; the count, also when it could not be written (then kept in this process). */
+async function countFailure(key: string, at: Date): Promise<number> {
+  const bump = (f: Failure | undefined): Failure => ({ count: (f?.count ?? 0) + 1, last_at: at.toISOString() });
+  const written = await changeFailure(key, bump).catch(() => null);
+  if (written) { localFailures.delete(key); return written.count; }
+  const local = bump(localFailures.get(key));
+  localFailures.set(key, local);
+  return local.count;
+}
+
+async function forgetFailure(key: string): Promise<void> {
+  localFailures.delete(key);
+  if (!((await readFailures().catch(() => ({} as Failures)))[key])) return;
+  await changeFailure(key, () => undefined).catch(() => {});
 }
 
 export interface UpgradeOptions {
@@ -82,8 +115,13 @@ export async function upgradeLegacyMeetings(options: UpgradeOptions = defaults):
   const now = options.now ?? (() => new Date());
   const pause = options.pause ?? yieldTurn;
   const waiting = await contextUpdates.legacyMeetings();
-  const failures = await readFailures();
   const out: JobResult[] = [];
+  /** Whether a failure of this key waits for its retry time (or, for a copy, stopped for good). Read fresh each time. */
+  const held = async (key: string, stopAtMax: boolean): Promise<Failure | null> => {
+    const failed = (await readFailures().catch(() => ({} as Failures)))[key] ?? localFailures.get(key) ?? null;
+    if (!failed) return null;
+    return (stopAtMax && failed.count >= MAX_FAILURES) || now().getTime() - Date.parse(failed.last_at) < RETRY_MS ? failed : null;
+  };
   while (waiting.length) {
     // Chosen again before each meeting: a page opened meanwhile goes next.
     const rank = (id: string) => { const i = nudged.indexOf(id); return i < 0 ? nudged.length : i; };
@@ -91,21 +129,18 @@ export async function upgradeLegacyMeetings(options: UpgradeOptions = defaults):
     const { update_id, meeting } = waiting.shift()!;
     nudged = nudged.filter((id) => id !== meeting);
     const key = `${update_id}/${meeting}`;
-    const failed = failures[key];
-    if (failed && now().getTime() - Date.parse(failed.last_at) < RETRY_MS) { out.push({ meeting, update_id, result: 'later' }); continue; }
+    if (await held(key, false)) { out.push({ meeting, update_id, result: 'later' }); continue; }
     try {
-      out.push(await contextUpdates.upgradeLegacyMeeting(update_id, meeting, { now: now(), disk: options.disk ?? readDiskSpace }));
-      if (failed) { delete failures[key]; await writeFailures(failures).catch(() => {}); }
+      const done = await contextUpdates.upgradeLegacyMeeting(update_id, meeting, { now: now(), disk: options.disk ?? readDiskSpace });
+      out.push(done);
+      if (done.result !== 'later') await forgetFailure(key);
     } catch (err) {
       // Locked by another window, a file that cannot be read now, a copy that failed: tried again later.
-      const count = (failed?.count ?? 0) + 1;
-      failures[key] = { count, last_at: now().toISOString() };
+      const count = await countFailure(key, now());
       if (count >= MAX_FAILURES) {
         // Only once the outcome is recorded is the count forgotten: until then the next attempt records it.
-        const gaveUp = await contextUpdates.giveUpLegacyUpgrade(update_id, meeting, now()).then(() => true, () => false);
-        if (gaveUp) delete failures[key];
+        if (await contextUpdates.giveUpLegacyUpgrade(update_id, meeting, now()).then(() => true, () => false)) await forgetFailure(key);
       }
-      await writeFailures(failures).catch(() => {});
       out.push({ meeting, update_id, result: 'retry', error: (err as Error).message });
     }
     await pause();
@@ -113,16 +148,15 @@ export async function upgradeLegacyMeetings(options: UpgradeOptions = defaults):
   // Then, at the lowest priority, recordings an upgrade left out for lack of disk room, once there is room.
   for (const { update_id, meeting } of await contextUpdates.legacyTopUps()) {
     const key = `${update_id}/${meeting}-AUDIO`;
-    const failed = failures[key];
-    if (failed && (failed.count >= MAX_FAILURES || now().getTime() - Date.parse(failed.last_at) < RETRY_MS)) { out.push({ meeting, update_id, result: 'later' }); continue; }
+    if (await held(key, true)) { out.push({ meeting, update_id, result: 'later' }); continue; }
     try {
       const done = await contextUpdates.topUpLegacyRecording(update_id, meeting, { now: now(), disk: options.disk ?? readDiskSpace });
       out.push({ meeting, update_id, result: done.result === 'installed' ? 'topped_up' : done.result === 'later' ? 'later' : done.result === 'waiting' ? 'top_up_waiting' : 'top_up_nothing' });
-      if (failed) { delete failures[key]; await writeFailures(failures).catch(() => {}); }
+      if (done.result !== 'later') await forgetFailure(key);
     } catch (err) {
-      // After MAX_FAILURES the recording simply stays in its update, playable there; it is not tried again.
-      failures[key] = { count: (failed?.count ?? 0) + 1, last_at: now().toISOString() };
-      await writeFailures(failures).catch(() => {});
+      const count = await countFailure(key, now());
+      // Stopped for good: the recording stays in its update, playable there, and the page says the copy stopped.
+      if (count >= MAX_FAILURES && await contextUpdates.giveUpTopUp(update_id, meeting).then(() => true, () => false)) await forgetFailure(key);
       out.push({ meeting, update_id, result: 'retry', error: (err as Error).message });
     }
     await pause();
@@ -166,6 +200,11 @@ export function enableLegacyUpgrades(on: boolean): void {
 /** For tests: the disk and clock every run uses from now on (never the host's). */
 export function setLegacyUpgradeDefaults(options: UpgradeOptions): void {
   defaults = options;
+}
+
+/** For tests: counts one failure of a key in the shared ledger, as a failed attempt does. */
+export function recordUpgradeFailure(key: string, at: Date): Promise<number> {
+  return countFailure(key, at);
 }
 
 /** For tests: which meetings were nudged, first one first. */

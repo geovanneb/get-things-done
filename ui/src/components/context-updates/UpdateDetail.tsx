@@ -1,5 +1,5 @@
 import { serverText } from '@/i18n/serverText';
-import { deleteFolderMessage } from '@/utils/meetingUpgrade';
+import { deleteFolderMessage, releaseMessage } from '@/utils/meetingUpgrade';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -1071,7 +1071,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
   const keepMaterials = (keep: boolean) => run('keep', () => api.put(`/api/context-updates/${u.id}/keep-materials`, { keep }));
 
   const releaseMaterials = async () => {
-    if (!(await confirm({ title: t('updateDetail.deleteTheKeptFilesOf'), message: t('updateDetail.theRecordStaysThisCannot'), confirmLabel: t('updateDetail.deleteFiles'), tone: 'danger' }))) return;
+    if (!(await confirm({ title: t('updateDetail.deleteTheKeptFilesOf'), message: releaseMessage(t, Boolean(u.meeting_folders) || (u.meeting_upgrades ?? []).some((x) => x.result === 'installed')), confirmLabel: t('updateDetail.deleteFiles'), tone: 'danger' }))) return;
     void run('keep', () => api.put(`/api/context-updates/${u.id}/keep-materials`, { keep: false }), t('updateDetail.filesReleased'));
   };
 

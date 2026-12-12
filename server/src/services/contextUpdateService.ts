@@ -18,7 +18,7 @@ import { decodeText, MAX_CONVERT_BYTES, parseWebVtt, sha256, transcriptMarkdown 
 import { TaskService } from './taskService';
 import { readManifest } from './scaffold';
 import { heldMeetings, isMeetingId, isMeetingText, meetingLinks, meetingTextToKeep, ownFiles, type HeldMeeting } from './meetingLibrary';
-import { discardDraft, draftLegacyFolder, draftRecordings, installRecordings, folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, originalSeeds, publishDraft, receiptHolds, sharedTranscripts, trashFoldersOf, UPGRADE_SKIPS, type LegacyFile, type MigrationReceipt } from './meetingFolder';
+import { discardDraft, draftLegacyFolder, draftRecordings, hasPendingRecordings, installRecordings, originalsOf, receiptFiles, settlePendingRecordings, folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, originalSeeds, publishDraft, sharedTranscripts, trashFoldersOf, UPGRADE_SKIPS, type LegacyFile, type MigrationReceipt } from './meetingFolder';
 import { copyFits, readDiskSpace, type DiskReader } from '../utils/diskSpace';
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
@@ -381,6 +381,12 @@ export interface ContextUpdate {
    */
   meeting_folders: boolean;
   /**
+   * Set by the dashboard from this version on whenever it finishes (or approves) an update, kept text or not: `folders`
+   * says the update was completed knowing meeting folders, so it is never treated as one kept before them. Null on
+   * updates completed before. Never set by an agent.
+   */
+  meeting_layout: 'folders' | null;
+  /**
    * Set by the dashboard on a digest made with Keep recordings on: its recordings and their meetings' text are kept
    * after review, in each meeting's folder (see meetingFolder). Digests before this set keep_materials instead.
    */
@@ -435,7 +441,7 @@ export interface ContextUpdate {
 export interface MeetingUpgrade { meeting: string; at: string; result: 'installed' | 'nothing' | 'blocked' | 'failed'; skipped: MigrationReceipt['skipped'] }
 
 /** What one upgrade attempt came to: an outcome now recorded, or `waiting` (not eligible now: done, trashed, in review). */
-export type LegacyUpgradeResult = { meeting: string; update_id: string; result: MeetingUpgrade['result'] | 'waiting'; skipped: MigrationReceipt['skipped'] };
+export type LegacyUpgradeResult = { meeting: string; update_id: string; result: MeetingUpgrade['result'] | 'waiting' | 'later'; skipped: MigrationReceipt['skipped'] };
 
 /** A meeting's text moved out of an update: `trash` is the trash entry holding `files`, null once deleted for good. */
 /** `folder`: its whole folder under meetings/ went to the trash (text and recordings), not files of the update. */
@@ -1142,6 +1148,7 @@ function normalize(data: Record<string, unknown>, body: string, folderId: string
     keep_materials: data['keep_materials'] === true,
     keep_meeting_text: data['keep_meeting_text'] === true,
     meeting_folders: data['meeting_folders'] === true,
+    meeting_layout: data['meeting_layout'] === 'folders' ? 'folders' : null,
     keep_recordings: data['keep_recordings'] === true,
     meetings_linked_at: nullableStr(data['meetings_linked_at']),
     origin: nullableStr(data['origin']),
@@ -1165,6 +1172,9 @@ function normalize(data: Record<string, unknown>, body: string, folderId: string
   return update;
 }
 
+/** Inside a trashed upgraded meeting's folder: what of it stayed in its update, moved to the trash with it. */
+const LEFTOVERS = 'update-files';
+
 /** A meeting inside an update: its queue id in a digest, else its record id. */
 const MEETING_KEY = /^(MQ-\d{4}-\d{4}|M-\d{2,3})$/;
 
@@ -1180,9 +1190,19 @@ function normalizeDeletedMeetings(value: unknown): DeletedMeeting[] {
   });
 }
 
-/** Whether an update keeps its meetings under the layout from before meeting folders: done, text or files kept. */
+/**
+ * Whether an update keeps its meetings under the layout from before meeting folders: done before this version knew
+ * meeting folders (no `meeting_folders`, no layout marker), with meeting text kept by the user's choice. An update that
+ * keeps only its files was never asked to keep meeting text apart from them: its meetings stay readable there, and no
+ * separate copy is made that releasing its files would leave behind.
+ */
 export function keptBeforeFolders(u: ContextUpdate): boolean {
-  return u.status === 'done' && !u.meeting_folders && (u.keep_meeting_text || u.keep_materials);
+  return u.status === 'done' && !u.meeting_folders && u.meeting_layout === null && u.keep_meeting_text;
+}
+
+/** Whether the update still keeps recordings at all: its files kept, or its recordings. Text alone never keeps audio. */
+export function keepsAudio(u: ContextUpdate): boolean {
+  return u.keep_materials || u.keep_recordings;
 }
 
 /** The meeting of an update kept before meeting folders, while its upgrade is still to do; null otherwise. */
@@ -1215,7 +1235,8 @@ async function legacySelection(ws: string, update: ContextUpdate, meeting: HeldM
   const all = heldMeetings(update);
   for (const name of meeting.files) {
     const kind = isMeetingText(name) ? 'text' as const : AUDIO_EXTENSIONS.has(path.extname(name).toLowerCase()) ? 'audio' as const : null;
-    if (!kind) continue;
+    // A recording only while the update keeps recordings: one left behind by a release that stopped half way is not kept.
+    if (!kind || (kind === 'audio' && !keepsAudio(update))) continue;
     // A name that is not one plain file name is never looked up: it could point anywhere.
     if (!safe || !plainMaterialName(name)) { skipped.push({ name: path.basename(name) || 'file', reason: 'unsafe' }); continue; }
     const st = await fsp.lstat(path.join(materials, name)).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
@@ -1241,7 +1262,41 @@ export function topUpTarget(u: ContextUpdate, meetingId: string): HeldMeeting | 
   const m = heldMeetings(u).find((h) => h.id === meetingId);
   if (!m || !m.linkable || u.deleted_meetings.some((d) => d.meeting === m.key)) return null;
   const outcome = u.meeting_upgrades.find((x) => x.meeting === m.key);
-  return outcome?.result === 'installed' && outcome.skipped.some((x) => x.reason === 'no_room') ? m : null;
+  return keepsAudio(u) && outcome?.result === 'installed' && outcome.skipped.some((x) => x.reason === 'no_room') ? m : null;
+}
+
+/**
+ * Whether an upgraded folder is what the review saw: its receipt covers exactly its reviewed first version and its
+ * recordings, every entry is a file of this meeting alone with the one hash the update recorded for it, and the bytes
+ * on disk are those. The receipt alone proves nothing: it lives in the same folder. Returns which files were read
+ * (to check they are still the same ones before settling). A file that cannot be read now throws; only a missing one
+ * counts as not matching.
+ */
+async function checkUpgradedFolder(update: ContextUpdate, meeting: HeldMeeting, folder: Extract<Awaited<ReturnType<typeof folderOf>>, { state: 'ok' }>): Promise<{ ok: boolean; stamps: FileStamp[] }> {
+  const files = receiptFiles(folder);
+  if (!files) return { ok: false, stamps: [] };
+  const all = heldMeetings(update);
+  const stamps: FileStamp[] = [];
+  for (const f of files) {
+    const hashes = recordedHashes(update, f.name);
+    if (!meeting.files.includes(f.name) || all.filter((m) => m.files.includes(f.name)).length !== 1 || hashes.length !== 1 || hashes[0] !== f.sha256) return { ok: false, stamps };
+    const st = await fsp.lstat(f.at).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+    if (!st?.isFile()) return { ok: false, stamps };
+    stamps.push({ at: f.at, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
+    if ((await hashFile(f.at)).sha256 !== f.sha256) return { ok: false, stamps };
+  }
+  return { ok: true, stamps };
+}
+
+interface FileStamp { at: string; ino: number; size: number; mtimeMs: number }
+
+/** Whether each file is still the one that was read: same inode, size and change time. */
+async function sameStamps(stamps: FileStamp[]): Promise<boolean> {
+  for (const s of stamps) {
+    const st = await fsp.lstat(s.at).catch(() => null);
+    if (!st || st.ino !== s.ino || st.size !== s.size || st.mtimeMs !== s.mtimeMs) return false;
+  }
+  return true;
 }
 
 /** Every hash the update recorded for one material file (digest files, recordings, readable copies), without repeats. */
@@ -2823,13 +2878,13 @@ export class ContextUpdateService {
       if (onlyRemovals) {
         const closed = proposals.map((raw, i) => normalizeProposal(raw, i).decision === 'accepted' ? raw : { ...(raw as Record<string, unknown>), outcome: 'skipped' });
         const keepText = await this.keepMeetingText(update);
-        await this.write(file, data, update.notes, { status: 'done', approved_at: now, applied_at: now, proposals: closed, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined, ...this.linkPatch(update, data, records), ...made });
+        await this.write(file, data, update.notes, { status: 'done', approved_at: now, applied_at: now, proposals: closed, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined, meeting_layout: 'folders', ...this.linkPatch(update, data, records), ...made });
         await this.cleanup({ ...update, status: 'done', keep_meeting_text: keepText, meeting_folders: keepText }, update.keep_materials);
         await this.finishRemovals(id);
       } else {
         // Said before the apply command runs: it then leaves materials/ for the dashboard to keep the meeting text.
         const keepText = await this.keepMeetingText(update);
-        await this.write(file, data, update.notes, { status: 'approved', approved_at: now, proposals: proposals, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined });
+        await this.write(file, data, update.notes, { status: 'approved', approved_at: now, proposals: proposals, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined, meeting_layout: 'folders' });
       }
       return (await this.read(id)).update;
     });
@@ -2957,7 +3012,7 @@ export class ContextUpdateService {
       const keepText = await this.keepMeetingText(update);
       // Done first, then cleaned up: a crash in between leaves a done update whose next read finishes the cleanup,
       // never one still in review whose meeting text already left for meetings/.
-      await this.write(file, data, update.notes, { status: 'done', applied_at: new Date().toISOString(), proposals, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined, finishing: undefined, ...this.linkPatch(update, data, records) });
+      await this.write(file, data, update.notes, { status: 'done', applied_at: new Date().toISOString(), proposals, meeting_records: records, keep_meeting_text: keepText || undefined, meeting_folders: keepText || undefined, meeting_layout: 'folders', finishing: undefined, ...this.linkPatch(update, data, records) });
       await this.cleanup({ ...update, status: 'done', keep_meeting_text: keepText, meeting_folders: keepText }, update.keep_materials);
       return (await this.read(id)).update;
     });
@@ -3020,7 +3075,17 @@ export class ContextUpdateService {
       const { dir: materials, files, folder } = await this.meetingTextDir(update, key);
       if (!files.length) throw httpError(409, 'Nothing of this meeting is kept here, so there is nothing to delete');
       const label = folder ? path.basename(folder) : `${updateId(id)}-${key}`;
-      const entry: DeletedMeeting = { meeting: key, at: now.toISOString(), files, trash: trashName(label, now), by, ...(folder ? { folder: true as const } : {}) };
+      // An upgraded older meeting: what of it stayed in its update (a file the upgrade left, the copies a task pinned)
+      // goes into the trash with its folder, as it did before the upgrade, so Restore brings back all of it and no
+      // cleanup (of this dashboard or an older one) can remove it meanwhile. Kept files stay where the user keeps them.
+      const leftovers: string[] = [];
+      if (folder && !update.meeting_folders && !update.keep_materials) {
+        const gone = new Set(update.deleted_meetings.map((d) => d.meeting));
+        for (const name of ownFiles(update, key, gone)) {
+          if (plainMaterialName(name) && await fsp.lstat(path.join(this.updateDir(id), 'materials', name)).then((st) => st.isFile(), () => false)) leftovers.push(name);
+        }
+      }
+      const entry: DeletedMeeting = { meeting: key, at: now.toISOString(), files: [...new Set([...files, ...leftovers])], trash: trashName(label, now), by, ...(folder ? { folder: true as const } : {}) };
       const kept = update.kept_meetings.filter((k) => k !== key);
       await this.write(file, data, update.notes, {
         deleted_meetings: [...update.deleted_meetings, entry],
@@ -3028,6 +3093,11 @@ export class ContextUpdateService {
       });
       try {
         // A meeting's own folder goes whole, its versions and recordings together; older text goes file by file.
+        if (folder && leftovers.length) {
+          const into = path.join(folder, LEFTOVERS);
+          await fsp.mkdir(into, { recursive: true });
+          for (const name of leftovers) await fsp.rename(path.join(this.updateDir(id), 'materials', name), path.join(into, name));
+        }
         if (folder) await moveToTrash(ws, await workspaceEntry(ws, folder), now, entry.trash!);
         else await moveFilesToTrash(ws, materials, files, label, now, entry.trash!);
       } catch (err) {
@@ -3074,10 +3144,12 @@ export class ContextUpdateService {
       if (!inTrash) {
         // Never moved: only its own folder, still in place, makes this a restore.
         if ((await folderOf(ws, update, meeting))?.state !== 'ok') throw httpError(410, 'This meeting is no longer in the trash');
+        await this.returnLeftovers(update, to);
         return forget();
       }
       await fsp.mkdir(path.dirname(to), { recursive: true });
       await fsp.rename(from!, to);
+      await this.returnLeftovers(update, to);
       return forget();
     }
     // Back where it was taken from: its meeting's folder when it has one, else the update's materials.
@@ -3094,6 +3166,24 @@ export class ContextUpdateService {
     for (const name of moving) await fsp.rename(path.join(from!, name), path.join(materials, name));
     if (inTrash) await fsp.rm(from!, { recursive: true, force: true });
     return forget();
+  }
+
+  /**
+   * Puts what of an upgraded older meeting went to the trash with its folder back in its update's materials, never over
+   * a file of the same name that is there again (that one stays in the folder's LEFTOVERS, nothing is lost).
+   */
+  private async returnLeftovers(update: ContextUpdate, folderDir: string): Promise<void> {
+    const from = path.join(folderDir, LEFTOVERS);
+    const names = await fsp.readdir(from).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+    if (!names) return;
+    const materials = path.join(this.updateDir(update.id), 'materials');
+    await fsp.mkdir(materials, { recursive: true });
+    for (const name of names) {
+      if (!plainMaterialName(name)) continue;
+      const there = await fsp.lstat(path.join(materials, name)).then(() => true, (err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return false; throw err; });
+      if (!there) await fsp.rename(path.join(from, name), path.join(materials, name));
+    }
+    await fsp.rmdir(from).catch(() => {});
   }
 
   /**
@@ -3217,7 +3307,7 @@ export class ContextUpdateService {
     if ('existing' in plan) {
       // Upgraded before a crash, or by another dashboard: its bytes are checked with no lock held, then settled under
       // the locks only if the folder is still the one checked.
-      const holds = await receiptHolds(plan.existing);
+      const checked = await checkUpgradedFolder(plan.update, plan.meeting, plan.existing);
       await options.afterCopy?.();
       return locked(async () => {
         const { update, data, file } = await this.read(id);
@@ -3225,7 +3315,9 @@ export class ContextUpdateService {
         if (!meeting) return waiting;
         const again = await folderOf(ws, update, meeting);
         if (again?.state !== 'ok' || JSON.stringify(again.manifest) !== JSON.stringify(plan.existing.manifest)) return waiting;
-        return this.recordUpgrade(file, data, update, meeting, now, holds ? 'installed' : 'blocked', holds ? again.manifest.migration!.skipped : []);
+        // Still the very files that were checked: one replaced meanwhile is checked again on the next attempt.
+        if (!(await sameStamps(checked.stamps))) return waiting;
+        return this.recordUpgrade(file, data, update, meeting, now, checked.ok ? 'installed' : 'blocked', checked.ok ? again.manifest.migration!.skipped : []);
       });
     }
     let files = plan.files;
@@ -3240,6 +3332,8 @@ export class ContextUpdateService {
         skipped.push(...audio.map((f) => ({ name: f.name, reason: 'no_room' as const })));
       }
     }
+    // Only recordings to copy, and no room for them: nothing is decided, the meeting waits for room.
+    if (!files.length && skipped.some((x) => x.reason === 'no_room')) return { meeting: meetingId, update_id: id, result: 'later', skipped: [] };
     const drafted = files.length ? await draftLegacyFolder(ws, plan.update, plan.meeting, files, skipped, plan.speakers, now) : { draft: null, skipped, stamps: [] };
     try {
       await options.afterCopy?.();
@@ -3273,7 +3367,14 @@ export class ContextUpdateService {
   /** Upgraded older meetings whose recordings were left out for lack of disk room: they are copied once there is room. */
   async legacyTopUps(): Promise<{ update_id: string; meeting: string }[]> {
     const out: { update_id: string; meeting: string }[] = [];
-    for (const u of await this.list()) for (const m of heldMeetings(u)) if (topUpTarget(u, m.id)) out.push({ update_id: u.id, meeting: m.id });
+    const ws = workspaceService.getWorkspacePath();
+    for (const u of await this.list()) {
+      for (const m of heldMeetings(u)) {
+        // Also one whose earlier addition stopped half way: it is settled even when nothing waits any more.
+        const settle = keptBeforeFolders(u) && u.meeting_upgrades.some((x) => x.meeting === m.key && x.result === 'installed') && await hasPendingRecordings(ws, m.id);
+        if (topUpTarget(u, m.id) || settle) out.push({ update_id: u.id, meeting: m.id });
+      }
+    }
     return out;
   }
 
@@ -3292,26 +3393,46 @@ export class ContextUpdateService {
     const answer = (result: 'installed' | 'later' | 'waiting' | 'nothing', added: string[] = []) => ({ meeting: meetingId, update_id: id, result, added });
     const materials = path.join(this.updateDir(id), 'materials');
     // The recordings still to copy, as the update is now: their choice, or null when the meeting is not one to top up.
+    // `receipt` false: the folder no longer carries a receipt of this upgrade, so nothing more is added to it.
     const choose = async (update: ContextUpdate) => {
       const meeting = topUpTarget(update, meetingId);
       const folder = meeting ? await folderOf(ws, update, meeting) : null;
-      if (!meeting || folder?.state !== 'ok' || folder.manifest.migration?.meeting !== meeting.id || folder.manifest.migration.update_id !== update.id) return null;
+      if (!meeting || folder?.state !== 'ok') return null;
       const outcome = update.meeting_upgrades.find((x) => x.meeting === meeting.key)!;
-      const wanted = outcome.skipped.filter((x) => x.reason === 'no_room').map((x) => x.name).filter((n) => !folder.manifest.audio.some((a) => a.name === n));
+      const receipt = folder.manifest.migration?.meeting === meeting.id && folder.manifest.migration.update_id === update.id;
+      const queued = outcome.skipped.filter((x) => x.reason === 'no_room').map((x) => x.name);
+      // Already in the folder (added before a stop, its outcome not yet written): settled, never wanted again.
+      const listed = queued.filter((n) => folder.manifest.audio.some((a) => a.name === n));
+      const wanted = queued.filter((n) => !listed.includes(n));
       const selection = await legacySelection(ws, update, meeting, materials);
-      return { meeting, outcome, wanted, files: selection.files.filter((f) => f.kind === 'audio' && wanted.includes(f.name)), skipped: selection.skipped.filter((x) => wanted.includes(x.name)) };
+      return { meeting, outcome, receipt, listed, wanted, files: selection.files.filter((f) => f.kind === 'audio' && wanted.includes(f.name)), skipped: selection.skipped.filter((x) => wanted.includes(x.name)) };
     };
     const plan = await locked(async () => {
       const { update, data, file } = await this.read(id);
+      const held = keptBeforeFolders(update) ? heldMeetings(update).find((h) => h.id === meetingId) : undefined;
+      // An addition that stopped half way is settled first, under the folder's lock, so both lists agree: also when the
+      // update no longer keeps recordings, so a copy it never listed does not stay behind.
+      const target = held && !update.deleted_meetings.some((d) => d.meeting === held.key) ? held : null;
+      if (target && (await folderOf(ws, update, target))?.state === 'ok') {
+        await withFolderLock(ws, target.id, async () => {
+          const folder = await readFolder(ws, target.id);
+          if (folder.state === 'ok') await settlePendingRecordings(folder);
+        });
+      }
       const chosen = await choose(update);
       if (!chosen) return null;
-      // One that can no longer be copied says why now (or nothing, once it is gone), and is not tried again.
-      const left = chosen.wanted.filter((n) => !chosen.files.some((f) => f.name === n));
-      if (left.length) {
-        const skipped = chosen.outcome.skipped.flatMap((x) => (x.reason === 'no_room' && left.includes(x.name) ? chosen.skipped.filter((y) => y.name === x.name) : [x]));
+      // Listed already: no longer waiting. Not copyable any more: says why (or nothing, once gone). No receipt: stopped.
+      const left = chosen.receipt ? chosen.wanted.filter((n) => !chosen.files.some((f) => f.name === n)) : chosen.wanted;
+      if (left.length || chosen.listed.length) {
+        const skipped = chosen.outcome.skipped.flatMap((x) => {
+          if (x.reason !== 'no_room') return [x];
+          if (chosen.listed.includes(x.name)) return [];
+          if (!left.includes(x.name)) return [x];
+          return chosen.receipt ? chosen.skipped.filter((y) => y.name === x.name) : [{ name: x.name, reason: 'stopped' as const }];
+        });
         await this.write(file, data, update.notes, { meeting_upgrades: update.meeting_upgrades.map((x) => (x === chosen.outcome ? { ...x, skipped } : x)) });
       }
-      return { update, meeting: chosen.meeting, files: chosen.files };
+      return { update, meeting: chosen.meeting, files: chosen.receipt ? chosen.files : [] };
     });
     if (!plan) return answer('waiting');
     if (!plan.files.length) return answer('nothing');
@@ -3331,12 +3452,15 @@ export class ContextUpdateService {
           const at = await fsp.lstat(path.join(materials, st.name)).catch(() => null);
           if (!at || at.ino !== st.ino || at.size !== st.size || at.mtimeMs !== st.mtimeMs) return answer('waiting');
         }
-        const digest = chosen.meeting.origin === 'digest' ? update.digest_meetings.find((d) => d.id === chosen.meeting.id) : undefined;
-        const sourceOf = (name: string) => digest?.recordings?.find((r) => r.file === name)?.source ?? null;
+        if (!chosen.receipt) return answer('waiting');
+        // The speakers its digest handed over, kept while its recording waited: their stretches are checked again
+        // against the recording now added (its hash, its length, the transcript's labels). Unreadable: tried again.
+        const handed = (await readHandoff(ws, update.id))?.meetings.find((h) => h.meeting === chosen.meeting.id) ?? null;
         const added = await withFolderLock(ws, chosen.meeting.id, async () => {
           const folder = await readFolder(ws, chosen.meeting.id);
           if (folder.state !== 'ok') throw new Error('The meeting\'s folder cannot be read now');
-          return installRecordings(folder, drafted.dir, drafted.copied, sourceOf);
+          const v1 = folder.manifest.versions.find((v) => v.id === 'v1')?.files ?? [];
+          return installRecordings(folder, drafted.dir, drafted.copied, (audio, v1Dir, audioDir) => originalsOf(update, chosen.meeting, handed, v1, audio, v1Dir, audioDir));
         });
         const changed = new Set(drafted.changed);
         const skipped = chosen.outcome.skipped.flatMap((x) => {
@@ -3352,6 +3476,18 @@ export class ContextUpdateService {
     }
   }
 
+  /** After repeated failures to copy a waiting recording: it stays in its update, and the page says it stopped. */
+  async giveUpTopUp(id: string, meetingId: string): Promise<void> {
+    await withCorrectionsLock(() => this.serialized(id, async () => {
+      const { update, data, file } = await this.read(id);
+      const meeting = topUpTarget(update, meetingId);
+      const outcome = meeting ? update.meeting_upgrades.find((x) => x.meeting === meeting.key) : undefined;
+      if (!outcome) return;
+      const skipped = outcome.skipped.map((x) => (x.reason === 'no_room' ? { name: x.name, reason: 'stopped' as const } : x));
+      await this.write(file, data, update.notes, { meeting_upgrades: update.meeting_upgrades.map((x) => (x === outcome ? { ...x, skipped } : x)) });
+    }));
+  }
+
   /** After repeated failures: the meeting stays as it was, and the page says so. Nothing else changes. */
   async giveUpLegacyUpgrade(id: string, meetingId: string, now = new Date()): Promise<void> {
     await withCorrectionsLock(() => this.serialized(id, async () => {
@@ -3362,7 +3498,7 @@ export class ContextUpdateService {
   }
 
   /** Under the update's locks: the files to copy, an earlier upgrade's folder to check, or the outcome (recorded then). */
-  private async planUpgrade(id: string, meetingId: string, now: Date): Promise<LegacyUpgradeResult | { existing: Extract<Awaited<ReturnType<typeof folderOf>>, { state: 'ok' }> } | { update: ContextUpdate; meeting: HeldMeeting; materials: string; files: LegacyFile[]; skipped: MigrationReceipt['skipped']; speakers: HandoffMeeting | null }> {
+  private async planUpgrade(id: string, meetingId: string, now: Date): Promise<LegacyUpgradeResult | { existing: Extract<Awaited<ReturnType<typeof folderOf>>, { state: 'ok' }>; update: ContextUpdate; meeting: HeldMeeting } | { update: ContextUpdate; meeting: HeldMeeting; materials: string; files: LegacyFile[]; skipped: MigrationReceipt['skipped']; speakers: HandoffMeeting | null }> {
     const ws = workspaceService.getWorkspacePath();
     const { update, data, file } = await this.read(id);
     const meeting = upgradeTarget(update, meetingId);
@@ -3372,7 +3508,7 @@ export class ContextUpdateService {
       // Only a folder this upgrade made, for this meeting of this update, can count as done, once its bytes are checked.
       // Any other folder there (damaged, another update's, or without a receipt) is left exactly as it is.
       const receipt = existing.state === 'ok' ? existing.manifest.migration : undefined;
-      if (existing.state === 'ok' && receipt && receipt.meeting === meeting.id && receipt.update_id === update.id) return { existing };
+      if (existing.state === 'ok' && receipt && receipt.meeting === meeting.id && receipt.update_id === update.id) return { existing, update, meeting };
       return this.recordUpgrade(file, data, update, meeting, now, 'blocked', []);
     }
     // A handoff that cannot be read now is tried again later (it throws); one that is not there gives names only.
@@ -3425,13 +3561,6 @@ export class ContextUpdateService {
         if (gone.has(m.key) || !m.files.some((f) => temporary.has(f) && !over.has(f))) continue;
         if (await folderOf(workspaceService.getWorkspacePath(), update, m)) continue;
         for (const f of m.files) if (temporary.has(f) && !over.has(f)) keep.add(f);
-      }
-    }
-    // An upgraded older meeting in the trash: only its folder went there, so what of it stayed in the update (a file
-    // the upgrade left, a copy pinned by path) stays too until it is deleted for good, and is there again on restore.
-    if (update.keep_meeting_text) {
-      for (const d of update.deleted_meetings) {
-        if (d.folder && d.trash && update.meeting_upgrades.some((x) => x.meeting === d.meeting)) for (const f of ownFiles(update, d.meeting, gone)) keep.add(f);
       }
     }
     if (keep.size && update.meeting_folders && update.status === 'done') {
@@ -3555,7 +3684,9 @@ export class ContextUpdateService {
       // An older meeting still to be upgraded in the background (or in the trash, so it may be restored and upgraded)
       // keeps its speakers until its upgrade has ended; one deleted for good never needs them.
       if (meeting && keptBeforeFolders(update)) {
-        return update.meeting_upgrades.some((x) => x.meeting === meeting.key) || update.deleted_meetings.some((d) => d.meeting === meeting.key && !d.trash);
+        // Kept too while its recording waits for room: its stretches are checked again when the recording is added.
+        const ended = update.meeting_upgrades.some((x) => x.meeting === meeting.key) && !topUpTarget(update, meeting.id);
+        return ended || update.deleted_meetings.some((d) => d.meeting === meeting.key && !d.trash);
       }
       if (!update.meeting_folders || !meeting || gone.has(meeting.key)) return true;
       // Only a folder written for this update settles it: a damaged or obstructed one may still be written once repaired.

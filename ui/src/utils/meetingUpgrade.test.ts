@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { deleteFolderMessage, rowSentences, voiceNextStep } from './meetingUpgrade';
+import { deleteFolderMessage, releaseMessage, rowSentences, voiceNextStep } from './meetingUpgrade';
 import { translator, type Translate } from '../../../server/src/i18n/messages';
 // Catalogs imported statically: a dynamic import (loadCatalog) breaks under tsx on Node 20.
 import { en } from '../../../server/src/i18n/en';
@@ -46,5 +46,15 @@ for (const [locale, t] of locales) {
   for (const key of ['meetingDetail.upgradeVoicesTranscribeAgain', 'meetingDetail.upgradeVoicesAfterCopy'] as const) {
     assert.ok(t(key).trim() && (locale === 'en' || t(key) !== en[key]), `${locale}: ${key}`);
   }
+}
+for (const [locale, t] of locales) {
+  // A copy that stopped never says it will still happen.
+  const stopped = rowSentences(t, [{ file: 'MQ-2026-0003-call.wav', kind: 'recording', reason: 'stopped' }], { file: 'MQ-2026-0003-call.wav', kind: 'recording' });
+  assert.deepEqual(stopped, [t('meetingDetail.upgradeStopped')], locale);
+  assert.notEqual(stopped[0], t('meetingDetail.upgradeNoRoom'), locale);
+  // Releasing files says the meetings' own copies stay, only when they exist.
+  assert.equal(releaseMessage(t, false), t('updateDetail.theRecordStaysThisCannot'), locale);
+  assert.ok(releaseMessage(t, true).endsWith(t('updateDetail.meetingsKeepTheirCopies')), locale);
+  for (const key of ['meetingDetail.upgradeStopped', 'updateDetail.meetingsKeepTheirCopies'] as const) assert.ok(locale === 'en' || t(key) !== en[key], `${locale}: ${key}`);
 }
 console.log('meeting upgrade texts: ok');

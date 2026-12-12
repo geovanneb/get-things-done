@@ -5,10 +5,13 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { ContextUpdateService, withCorrectionsLock } from '../src/services/contextUpdateService';
 import { MeetingHistoryService } from '../src/services/meetingHistoryService';
 import { checkSelectionForMeeting, resolveMeeting, type MeetingSelection } from '../src/services/meetingSources';
 import { readFolder } from '../src/services/meetingFolder';
+import { routineScheduler } from '../src/services/routineScheduler';
+import { SystemCleanupService } from '../src/services/systemCleanupService';
 import { enableLegacyUpgrades, MAX_FAILURES, nudgedMeetings, RETRY_MS, runningLegacyUpgrades, setLegacyUpgradeDefaults, upgradeLegacyMeetings } from '../src/services/legacyMeetingUpgrade';
 import { copyFits, spareBytes, type DiskReader } from '../src/utils/diskSpace';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
@@ -418,7 +421,10 @@ test('an upgraded meeting in the trash keeps what stayed in its update until it 
   await history.remove('MQ-2026-0004');
   await history.detail('MQ-2026-0004');
   await history.detail('MQ-2026-0003');
-  assert.ok(await exists(path.join(materials(ws), 'MQ-2026-0004-notes.md')), 'kept while the meeting can be restored');
+  // In the trash with its folder, out of every cleanup's reach (an older dashboard's too, which would empty materials/).
+  assert.equal(await exists(path.join(materials(ws), 'MQ-2026-0004-notes.md')), false);
+  await fsp.rm(path.join(materials(ws), 'MQ-2026-0004-sync.vtt'), { force: true });
+  assert.equal((await history.detail('MQ-2026-0004')).sources.find((x) => x.file === 'MQ-2026-0004-notes.md')!.state, 'unavailable', 'in the trash, not gone');
   await history.restore('MQ-2026-0004');
   assert.equal(await history.text('MQ-2026-0004', 'MQ-2026-0004-notes.md'), 'Fictional notes with no recorded hash', 'back with it');
   await history.remove('MQ-2026-0004');
@@ -446,9 +452,20 @@ test('opening one meeting first keeps the speakers its digest handed over for a 
 });
 
 test('only a folder with a complete receipt of this meeting counts as upgraded', async (t) => {
-  const cases: [string, (m: Record<string, unknown>) => void][] = [
-    ['no receipt', (m) => { delete m['migration']; }],
-    ['a receipt that cannot be read', (m) => { m['migration'] = { meeting: 'MQ-2026-0003' }; }],
+  const SIDE = '.upgrade-receipt.json';
+  const noSide = async (dir: string) => { await fsp.rm(path.join(dir, SIDE), { force: true }); };
+  // Listed and received with the same other bytes: consistent in itself, but not what the update says was reviewed.
+  const other = 'Fictional replaced transcript';
+  const cases: [string, (m: Record<string, unknown>, dir: string) => Promise<void> | void][] = [
+    ['no receipt', async (m, dir) => { delete m['migration']; await noSide(dir); }],
+    ['a receipt that cannot be read', async (m, dir) => { m['migration'] = { meeting: 'MQ-2026-0003' }; await noSide(dir); }],
+    ['a replaced transcript its receipt agrees with', async (m, dir) => {
+      await fsp.writeFile(path.join(dir, 'v1', 'MQ-2026-0003-call.transcript.md'), other);
+      for (const f of (m['versions'] as { files: { name: string; sha256: string }[] }[])[0]!.files) if (f.name.endsWith('.transcript.md')) f.sha256 = sha(other);
+      for (const f of (m['migration'] as { sources: { name: string; sha256: string }[] }).sources) if (f.name.endsWith('.transcript.md')) f.sha256 = sha(other);
+      delete (m['versions'] as Record<string, unknown>[])[0]!['originals'];
+      await noSide(dir);
+    }],
     ['an empty receipt', (m) => { (m['migration'] as Record<string, unknown>)['sources'] = []; }],
     ['a receipt missing a file', (m) => { const r = m['migration'] as { sources: unknown[] }; r.sources = r.sources.slice(0, 1); }],
   ];
@@ -458,12 +475,35 @@ test('only a folder with a complete receipt of this meeting counts as upgraded',
     await run();
     const file = path.join(folderOf(ws, 'MQ-2026-0003'), 'meeting.json');
     const manifest = JSON.parse(await fsp.readFile(file, 'utf-8')) as Record<string, unknown>;
-    edit(manifest);
+    await edit(manifest, folderOf(ws, 'MQ-2026-0003'));
     await fsp.writeFile(file, JSON.stringify(manifest));
     await forget(ws, 'MQ-2026-0003');
     assert.equal((await run()).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'blocked', what);
     assert.match(await history.file('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /materials/, `${what}: read from the update`);
+    assert.match(await history.text('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /Dual Lane/, `${what}: the reviewed text`);
   }
+
+  // Rewritten by an older dashboard (naming speakers there drops the receipt from meeting.json): its copy beside it counts.
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  await run();
+  const file = path.join(folderOf(ws, 'MQ-2026-0003'), 'meeting.json');
+  const manifest = JSON.parse(await fsp.readFile(file, 'utf-8')) as Record<string, unknown>;
+  delete manifest['migration'];
+  await fsp.writeFile(file, JSON.stringify(manifest));
+  await forget(ws, 'MQ-2026-0003');
+  assert.equal((await run()).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'installed');
+
+  // Replaced after its bytes were checked, before it is settled: not settled on the checked bytes.
+  await forget(ws, 'MQ-2026-0003');
+  const swapped = await updates.upgradeLegacyMeeting(ID, 'MQ-2026-0003', { disk: roomy, afterCopy: async () => {
+    const at = path.join(folderOf(ws, 'MQ-2026-0003'), 'v1', 'MQ-2026-0003-call.transcript.md');
+    await fsp.rm(at);
+    await fsp.writeFile(at, CALL.replace('Dual Lane', 'Someone else'));
+  } });
+  assert.equal(swapped.result, 'waiting');
+  assert.equal((await run()).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'blocked');
+  assert.match(await history.text('MQ-2026-0003', 'MQ-2026-0003-call.wav'), /Dual Lane/, 'the reviewed text, not the replaced one');
 });
 
 test('a file that cannot be read now is tried again, never decided; a changed recording says so', async (t) => {
@@ -594,7 +634,7 @@ test('a recording that changed or left the update meanwhile is not topped up, an
   const after = await readFolder(ws2, 'MQ-2026-0003');
   assert.ok(after.state === 'ok' && after.manifest.audio.length === 0 && !(await exists(path.join(after.audioDir, 'MQ-2026-0003-call.wav'))));
   // Now gone from the update: the meeting is no longer waiting for it, and its page no longer says it will come.
-  assert.equal((await updates.topUpLegacyRecording(ID, 'MQ-2026-0003', { disk: roomy })).result, 'nothing');
+  assert.equal((await updates.topUpLegacyRecording(ID, 'MQ-2026-0003', { disk: roomy })).result, 'waiting', 'the update keeps no recordings any more');
   assert.deepEqual(await updates.legacyTopUps(), []);
   const skipped = (await history.detail('MQ-2026-0003')).upgrade;
   assert.ok(skipped?.state === 'done' && !skipped.skipped.some((x) => x.reason === 'no_room'));
@@ -605,4 +645,205 @@ test('a recording that changed or left the update meanwhile is not topped up, an
   await run(full);
   await history.remove('MQ-2026-0003');
   assert.deepEqual(await updates.legacyTopUps(), []);
+});
+
+/** A fresh dashboard process against this workspace: one job pass (or ledger writes), its output parsed. */
+function child(ws: string, env: Record<string, string>): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['--import', 'tsx', path.join(__dirname, 'fixtures', 'legacy-upgrade-process.ts')], { env: { ...process.env, ESB_WORKSPACE_PATH: ws, ...env }, timeout: 60_000 },
+      (err, stdout, stderr) => (err ? reject(new Error(`${err.message}\n${stderr}`)) : resolve(JSON.parse(stdout.trim().split('\n').pop()!))));
+  });
+}
+
+test('an update finished by this dashboard is never treated as one kept before meeting folders, kept text or not', async (t) => {
+  const ws = await workspace(t);
+  // Keep the original files on, keep meeting text off: the current writer leaves meeting_folders unset here.
+  await new SystemCleanupService().update({ meetings: { keep_text: false } });
+  await legacyDigest(ws, { status: 'in_review', keep_meeting_text: false, applied_at: null });
+  const done = await updates.close(ID);
+  assert.deepEqual([done.keep_meeting_text, done.meeting_folders, done.meeting_layout], [false, false, 'folders']);
+  assert.deepEqual(await updates.legacyMeetings(), []);
+  assert.deepEqual(await run(), []);
+  await updates.keepMaterials(ID, false);
+  assert.equal(await exists(path.join(ws, 'meetings')), false, 'no copy outlives releasing its files');
+
+  // Done before this version with only its files kept: never asked to keep meeting text apart, so not copied either.
+  const ws2 = await workspace(t);
+  await legacyDigest(ws2, { keep_meeting_text: false });
+  assert.deepEqual(await updates.legacyMeetings(), []);
+  assert.deepEqual(await run(), []);
+});
+
+test('the scheduler alone upgrades text, never a recording a text-only update still has lying around', async (t) => {
+  const ws = await workspace(t);
+  // Meeting text kept, files not: a release that stopped half way left the verified recording behind.
+  await legacyDigest(ws, { keep_materials: false });
+  setLegacyUpgradeDefaults({ disk: roomy, now: () => new Date('2026-12-01T10:00:00.000Z'), pause: async () => {} });
+  t.after(() => { routineScheduler.stop(); setLegacyUpgradeDefaults({}); });
+  routineScheduler.start();
+  // No page is opened: one real tick of the scheduler does it.
+  const until = Date.now() + 20_000;
+  while ((await upgradesOf(ws)).length < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  routineScheduler.stop();
+  const call = (await upgradesOf(ws)).find((u) => u.meeting === 'MQ-2026-0003');
+  assert.equal(call?.result, 'installed');
+  assert.ok(!call!.skipped.some((x) => x.reason === 'no_room'), 'nothing promised for a recording that is not kept');
+  const folder = await readFolder(ws, 'MQ-2026-0003');
+  assert.ok(folder.state === 'ok' && folder.manifest.audio.length === 0, 'the recording is not copied');
+  assert.equal(await exists(path.join(folder.state === 'ok' ? folder.audioDir : '', 'MQ-2026-0003-call.wav')), false);
+  assert.deepEqual(await updates.legacyTopUps(), []);
+});
+
+test('an upgrade that stopped before its outcome was written still sends what stayed in the update to the trash with it', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws, { keep_materials: false });
+  await fsp.writeFile(path.join(materials(ws), 'MQ-2026-0004-notes.md'), 'Fictional notes with no recorded hash');
+  await editUpdate(ws, (d) => {
+    (d['digest_meetings'] as { files: { source: string; file: string; sha256: string }[] }[])[1]!.files.push({ source: 'notes.md', file: 'MQ-2026-0004-notes.md', sha256: '' });
+  });
+  await run();
+  await forget(ws, 'MQ-2026-0004');
+  await history.remove('MQ-2026-0004');
+  // An older dashboard opening the update empties materials/ of everything no kept meeting has.
+  await fsp.rm(path.join(materials(ws), 'MQ-2026-0004-sync.vtt'), { force: true });
+  await history.detail('MQ-2026-0003');
+  await history.restore('MQ-2026-0004');
+  assert.equal(await fsp.readFile(path.join(materials(ws), 'MQ-2026-0004-notes.md'), 'utf-8'), 'Fictional notes with no recorded hash');
+  assert.equal(await exists(path.join(folderOf(ws, 'MQ-2026-0004'), 'update-files')), false, 'nothing left inside the folder');
+});
+
+test('a recording added half way is settled: an unlisted copy is removed, a listed one stops waiting', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  await run(full);
+  // meeting.json cannot be written after the recording was linked in.
+  const rename = fs.promises.rename;
+  const spy = t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to).endsWith(`MQ-2026-0003${path.sep}meeting.json`)) throw Object.assign(new Error('disk error'), { code: 'EIO' });
+    return rename(from, to);
+  });
+  assert.equal((await run(roomy, '2026-12-01T12:00:00.000Z')).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'retry');
+  spy.mock.restore();
+  const audio = path.join(folderOf(ws, 'MQ-2026-0003'), 'audio', 'MQ-2026-0003-call.wav');
+  assert.ok(await exists(audio), 'linked in, not listed');
+  // Released before the next attempt: the leftover is the worker's own (named in its journal) and goes.
+  await updates.keepMaterials(ID, false);
+  await run(roomy, '2026-12-01T12:10:00.000Z');
+  await updates.topUpLegacyRecording(ID, 'MQ-2026-0003', { disk: roomy });
+  const settle = await readFolder(ws, 'MQ-2026-0003');
+  assert.ok(settle.state === 'ok' && settle.manifest.audio.length === 0);
+  assert.equal(await exists(path.join(folderOf(ws, 'MQ-2026-0003'), '.pending-audio.json')), false);
+
+  // Listed in meeting.json, but update.md could not say so: the next pass settles it, and nothing waits any more.
+  const ws2 = await workspace(t);
+  await legacyDigest(ws2);
+  await run(full);
+  const spy2 = t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to).endsWith(`${ID}${path.sep}update.md`) && (await readFolder(ws2, 'MQ-2026-0003').then((f) => f.state === 'ok' && f.manifest.audio.length > 0))) throw Object.assign(new Error('disk error'), { code: 'EIO' });
+    return rename(from, to);
+  });
+  assert.equal((await run(roomy, '2026-12-01T12:00:00.000Z')).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'retry');
+  spy2.mock.restore();
+  await run(roomy, '2026-12-01T12:10:00.000Z');
+  assert.deepEqual((await upgradesOf(ws2)).find((u) => u.meeting === 'MQ-2026-0003')!.skipped, [{ name: 'agenda.md', reason: 'shared' }]);
+  assert.deepEqual(await updates.legacyTopUps(), []);
+  const detail = await history.detail('MQ-2026-0003');
+  assert.ok(detail.upgrade?.state === 'done' && !detail.upgrade.skipped.some((x) => x.reason === 'no_room'), 'no longer said to wait for room');
+  assert.equal(detail.sources.find((x) => x.name === 'call.wav')!.retranscribable, true);
+});
+
+test('a folder rewritten by an older dashboard while its recording waited still gets the recording', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  await run(full);
+  // Naming speakers in an older dashboard rewrites meeting.json without the receipt it does not know.
+  const file = path.join(folderOf(ws, 'MQ-2026-0003'), 'meeting.json');
+  const manifest = JSON.parse(await fsp.readFile(file, 'utf-8')) as Record<string, unknown>;
+  delete manifest['migration'];
+  await fsp.writeFile(file, JSON.stringify(manifest));
+  assert.deepEqual((await run(roomy, '2026-12-01T12:00:00.000Z')).map((r) => r.result), ['topped_up']);
+});
+
+test('voice stretches handed over survive a low-space upgrade and count once the recording is added', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  // A real 10-second WAV, so its length is known from its own header.
+  const data = Buffer.alloc(16000 * 2 * 10);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'ascii');
+  head.write('fmt ', 12, 'ascii'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
+  const wav = Buffer.concat([head, data]);
+  const wavSha = createHash('sha256').update(wav).digest('hex');
+  await fsp.writeFile(path.join(materials(ws), 'MQ-2026-0003-call.wav'), wav);
+  await editUpdate(ws, (d) => {
+    const m = (d['digest_meetings'] as { files: { file: string; sha256: string }[]; recordings: { source_sha256: string }[] }[])[0]!;
+    m.files[0]!.sha256 = wavSha;
+    m.recordings[0]!.source_sha256 = wavSha;
+    (d['transcripts'] as { source_sha256: string }[])[0]!.source_sha256 = wavSha;
+  });
+  const handoff = { schema: 1, update_id: ID, meetings: [{ meeting: 'MQ-2026-0003', recordings: [{
+    source: { name: 'call.wav', sha256: wavSha }, audio: { name: 'MQ-2026-0003-call.wav', sha256: wavSha },
+    transcript: { name: 'MQ-2026-0003-call.transcript.md', sha256: sha(CALL) }, seconds: 10,
+    names: [{ label: 'Speaker 1', name: 'Jane Doe' }], voices: [{ label: 'Speaker 1', intervals: [[0, 4]], seconds: 4 }, { label: 'Speaker 2', intervals: [[5, 9]], seconds: 4 }],
+  }] }] };
+  const handoffFile = path.join(ws, 'context-updates', ID, '.meeting-speakers.json');
+  await fsp.writeFile(handoffFile, JSON.stringify(handoff));
+  await run(full);
+  await history.detail('MQ-2026-0003');
+  assert.ok(await exists(handoffFile), 'kept while the recording waits for room');
+  assert.deepEqual((await run(roomy, '2026-12-01T12:00:00.000Z')).map((r) => r.result), ['topped_up']);
+  const detail = await history.detail('MQ-2026-0003');
+  assert.deepEqual(detail.originals[0]!.labels.map((l) => [l.label, l.can_remember]), [['Speaker 1', true], ['Speaker 2', true]]);
+  assert.equal(detail.originals[0]!.timings, true);
+  assert.equal(await exists(handoffFile), false, 'retired once nothing waits');
+});
+
+test('a meeting with only a recording to copy waits for room; a copy that keeps failing says it stopped', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  // Its transcript changed since review: only the recording could be copied, and there is no room for it.
+  await fsp.writeFile(path.join(materials(ws), 'MQ-2026-0003-call.transcript.md'), 'changed after the review');
+  assert.equal((await run(full)).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'later');
+  assert.equal((await upgradesOf(ws)).some((u) => u.meeting === 'MQ-2026-0003'), false, 'nothing decided for good');
+  assert.deepEqual((await history.detail('MQ-2026-0003')).upgrade, { state: 'pending' });
+  assert.equal((await run(roomy, '2026-12-01T11:00:00.000Z')).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'installed');
+
+  const ws2 = await workspace(t);
+  await legacyDigest(ws2);
+  await run(full);
+  const copy = fs.promises.copyFile;
+  t.mock.method(fs.promises, 'copyFile', async (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+    if (String(from).endsWith('MQ-2026-0003-call.wav')) throw Object.assign(new Error('read error'), { code: 'EIO' });
+    return copy(from, to, mode);
+  });
+  for (let i = 0; i < MAX_FAILURES; i++) await run(roomy, new Date(Date.parse('2026-12-01T12:00:00.000Z') + i * (RETRY_MS + 1000)).toISOString());
+  t.mock.restoreAll();
+  const detail = await history.detail('MQ-2026-0003');
+  assert.deepEqual(detail.upgrade, { state: 'done', problem: null, skipped: [{ file: 'agenda.md', kind: 'notes', reason: 'shared' }, { file: 'MQ-2026-0003-call.wav', kind: 'recording', reason: 'stopped' }] });
+  assert.deepEqual(await updates.legacyTopUps(), [], 'not tried again');
+});
+
+test('failures are counted across fresh processes and dashboards racing, without losing one', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  const at = (minutes: number) => new Date(Date.parse('2026-12-01T10:00:00.000Z') + minutes * 60_000).toISOString();
+  const ledger = path.join(ws, '.situation-board', 'legacy-meeting-upgrades.json');
+  const count = async (key: string) => (JSON.parse(await fsp.readFile(ledger, 'utf-8')) as { failures: Record<string, { count: number }> }).failures[key]?.count ?? 0;
+  // Each attempt in a new process: the count comes from the workspace, never from memory.
+  await child(ws, { FAIL_MEETING: 'MQ-2026-0003', AT: at(0) });
+  assert.equal(await count(`${ID}/MQ-2026-0003`), 1);
+  await child(ws, { FAIL_MEETING: 'MQ-2026-0003', AT: at(1) });
+  assert.equal(await count(`${ID}/MQ-2026-0003`), 1, 'too soon: waits for its retry time');
+  await child(ws, { FAIL_MEETING: 'MQ-2026-0003', AT: at(10) });
+  await child(ws, { FAIL_MEETING: 'MQ-2026-0003', AT: at(20) });
+  assert.equal((await upgradesOf(ws)).find((u) => u.meeting === 'MQ-2026-0003')?.result, 'failed');
+  assert.equal(await count(`${ID}/MQ-2026-0003`), 0);
+  // Two dashboards counting different failures at once: neither overwrites the other.
+  await Promise.all([
+    child(ws, { MODE: 'count', KEY: 'CU-2026-0009/MQ-2026-0001', TIMES: '5' }),
+    child(ws, { MODE: 'count', KEY: 'CU-2026-0009/MQ-2026-0002', TIMES: '5' }),
+  ]);
+  assert.deepEqual([await count('CU-2026-0009/MQ-2026-0001'), await count('CU-2026-0009/MQ-2026-0002')], [5, 5]);
 });
