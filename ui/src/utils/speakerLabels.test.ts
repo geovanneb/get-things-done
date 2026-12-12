@@ -8,7 +8,20 @@ import { consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourc
 import { speakerEvidence } from './voiceprints';
 import { transcriptParts, transcriptTurns } from './transcriptReading';
 import { placeBy } from '../components/common/Popover';
-import { loadCatalog, translator } from '../../../server/src/i18n/messages';
+import { translator } from '../../../server/src/i18n/messages';
+import { en } from '../../../server/src/i18n/en';
+import * as jaModule from '../../../server/src/i18n/ja';
+import * as esModule from '../../../server/src/i18n/es-419';
+import * as ptModule from '../../../server/src/i18n/pt-BR';
+// Static imports, not loadCatalog: its dynamic import fails under tsx on Node 20. A catalog's default export can
+// arrive wrapped once more by the CommonJS interop, so it is unwrapped the way loadCatalog does.
+type Catalog = typeof en;
+const unwrap = (m: unknown): Catalog => {
+  let c = m as { default?: unknown };
+  while (c && typeof c.default === 'object' && c.default !== null) c = c.default as { default?: unknown };
+  return c as Catalog;
+};
+const catalogs: Record<Locale, Catalog> = { en, ja: unwrap(jaModule), 'es-419': unwrap(esModule), 'pt-BR': unwrap(ptModule) };
 import type { Locale } from '../../../server/src/i18n/locale';
 import type { OriginalSpeakers, QueuedMeeting, VersionSpeakers } from '@/types';
 
@@ -123,7 +136,7 @@ const expected: Record<string, string[]> = {
   'pt-BR': ['Falantes nomeados: 0 de 1', 'Falantes nomeados: 1 de 1', 'Falantes nomeados: 1 de 2', 'Falantes nomeados: 2 de 2', 'Falantes nomeados: 0 de 0'],
 };
 for (const locale of locales) {
-  checks.push(loadCatalog(locale).then((catalog) => {
+  checks.push(Promise.resolve(catalogs[locale]).then((catalog) => {
     const t = translator(catalog, locale);
     const got = [[0, 1], [1, 1], [1, 2], [2, 2], [0, 0]].map(([named, count]) => t('voiceprints.namedOfSpeakers', { count: count!, named: named! }));
     assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
