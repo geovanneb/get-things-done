@@ -37,6 +37,11 @@ export function RecordLauncherProvider({ children }: { children: React.ReactNode
   useEffect(() => onRecordingCommand((command) => {
     if (command === 'open') openRecordDialog();
     else if (command === 'stop') { if (latest.current.status === 'recording') void latest.current.stop(); }
+    else if (command.startsWith('quiet:')) {
+      // Answers to the quiet question count only while it is still asked: speech may have resumed meanwhile.
+      const [, what, id] = command.split(':') as [string, 'stop' | 'keep' | 'focus', string];
+      latest.current.answerQuiet(what, id);
+    }
     else if (command.startsWith('suggestion:')) {
       const [, answer, id] = command.split(':');
       void latest.current.answerSuggestion(answer as 'switch' | 'keep', id!);

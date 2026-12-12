@@ -27,11 +27,18 @@ export interface DesktopBridge {
   recordingState?(active: boolean): void;
   /** The spoken languages the menu-bar menu offers during a recording, and the current one. */
   recordingLanguage?(menu: SpokenLanguageMenu): void;
+  /**
+   * The question asked when a recording has been quiet for a while (null: none now), with its words in the user's
+   * language: the app says it once per question when its window is not in front, and offers Keep recording in the
+   * menu-bar menu.
+   */
+  recordingQuiet?(quiet: RecordingQuietNotice | null): void;
   /** Calls `listener` when the app's menu-bar menu asks the page for something about recording. Returns an unsubscribe. */
   onRecordingCommand?(listener: () => void): () => void;
   /**
    * Takes the menu's pending recording command, once: `open` the record dialog, `stop` the recording, `language:<code>`,
-   * or `suggestion:switch:<id>` / `suggestion:keep:<id>` for a suggested spoken language.
+   * or `suggestion:switch:<id>` / `suggestion:keep:<id>` for a suggested spoken language, or `quiet:stop:<id>` /
+   * `quiet:keep:<id>` to answer the quiet question and `quiet:focus:<id>` to bring the user to its Stop button.
    */
   takeRecordingCommand?(): Promise<string | null>;
   /** Names a finished run; the app reads it from its server and keeps its notice ready. A token, or null when not to say. */
@@ -107,7 +114,10 @@ export async function checkDesktopUpdate(): Promise<void> {
   await desktopBridge()?.checkForUpdate?.();
 }
 
-export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}`;
+export type RecordingCommand = 'open' | 'stop' | `language:${string}` | `suggestion:${'switch' | 'keep'}:${string}` | `quiet:${'stop' | 'keep' | 'focus'}:${string}`;
+
+/** The quiet question as the desktop app says it: which one, and its words. */
+export interface RecordingQuietNotice { id: string; title: string; body: string; stop: string; keep: string }
 
 /** A spoken language that sounds more likely than the one set: the menu bar offers it and says so once. */
 export interface SuggestedLanguage { id: string; language: string; label: string; mode: 'mismatch' | 'auto' }
@@ -143,6 +153,10 @@ export function reportLanguageMenu(menu: SpokenLanguageMenu): void {
   desktopBridge()?.recordingLanguage?.(menu);
 }
 
+export function reportRecordingQuiet(quiet: RecordingQuietNotice | null): void {
+  desktopBridge()?.recordingQuiet?.(quiet);
+}
+
 /**
  * Runs `handler` for each recording command from the desktop app's menu-bar menu: one waiting from before the page
  * was ready, then each new one. A command is taken once, so two listeners never both act on it. No-op in a browser.
@@ -152,7 +166,7 @@ export function onRecordingCommand(handler: (command: RecordingCommand) => void)
   if (!bridge?.onRecordingCommand || !bridge.takeRecordingCommand) return () => undefined;
   const take = () => {
     void bridge.takeRecordingCommand!().then((command) => {
-      if (command === 'open' || command === 'stop' || command?.startsWith('language:') || /^suggestion:(switch|keep):[\w-]{1,64}$/.test(command ?? '')) handler(command as RecordingCommand);
+      if (command === 'open' || command === 'stop' || command?.startsWith('language:') || /^suggestion:(switch|keep):[\w-]{1,64}$/.test(command ?? '') || /^quiet:(stop|keep|focus):[\w-]{1,64}$/.test(command ?? '')) handler(command as RecordingCommand);
     }).catch(() => undefined);
   };
   const unsubscribe = bridge.onRecordingCommand(take);

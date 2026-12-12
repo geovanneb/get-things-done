@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('gtdDesktop', {
   systemAudioSupport: (): Promise<string> => ipcRenderer.invoke('gtd:system-audio-support'),
   recordingState: (active: boolean): void => { void ipcRenderer.invoke('gtd:recording-state', active === true); },
   recordingLanguage: (menu: unknown): void => { void ipcRenderer.invoke('gtd:recording-language', menu); },
+  // The question asked after a quiet while (null: none now), with its words; the app checks them.
+  recordingQuiet: (quiet: unknown): void => { void ipcRenderer.invoke('gtd:recording-quiet', quiet); },
   // The menu-bar menu pings the page; the page then takes the command (see recording-commands.ts). The ping carries
   // nothing, and the listener never sees the IPC event.
   onRecordingCommand: (listener: () => void): (() => void) => {

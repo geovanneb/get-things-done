@@ -15,6 +15,16 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+### Added
+
+- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
+  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
+  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
+  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
+  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
+  a browser once notifications are allowed, which the recording banner offers once at the first recording with
+  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
+  menu-bar menu).
 
 ## [1.1.0] - 2026-12-11
 

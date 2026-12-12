@@ -12,6 +12,7 @@ import { createQuitFlow, whyNotNow, type DesktopUpdateState } from './update-con
 import { classifyLink } from './links';
 import { RecordingCommands, type RecordingCommand } from './recording-commands';
 import type { SpokenLanguageMenu } from './language-menu';
+import type { RecordingQuiet } from './recording-quiet';
 import { DEFAULT_PORT, findFreePort } from './port';
 
 const APP_NAME = 'Get Things Done';
@@ -143,6 +144,8 @@ function restartFromTray(): void {
 let recording = false;
 /** The spoken languages the page offers for the running recording, for the menu-bar menu. */
 let languageMenu: SpokenLanguageMenu | null = null;
+/** The page's question after a quiet while (has the meeting ended?), while it stands. */
+let quietQuestion: RecordingQuiet | null = null;
 /** What the menu-bar menu asked the page to do about recording, until the page takes it. */
 const recordingCommands = new RecordingCommands();
 /** A downloaded update waiting for a restart, so the menu can be rebuilt when recording starts or stops. */
@@ -293,6 +296,9 @@ function setRecording(active: boolean): void {
     recordingCommands.dropLanguage();
     announced.clear();
     closeSuggestionNote();
+    quietQuestion = null;
+    announcedQuiet.clear();
+    closeQuietNote();
   }
   // Also called from the window's 'closed' event, when its page is already destroyed and cannot be changed.
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -371,6 +377,66 @@ function announceSuggestion(menu: SpokenLanguageMenu): void {
     // No notification: the menu bar still shows it.
     announced.delete(offer.id);
     shownNote = null;
+  }
+}
+
+/** The quiet questions already said in this recording: each reminder once. */
+const announcedQuiet = new Set<string>();
+/** The notification of the current quiet question, closed when the question goes. */
+let shownQuiet: { id: string; note: Notification } | null = null;
+
+function closeQuietNote(): void {
+  if (shownQuiet && shownQuiet.id !== quietQuestion?.id) {
+    shownQuiet.note.close();
+    shownQuiet = null;
+  }
+}
+
+/** Keep recording, only while that question still stands. */
+function keepRecording(id: string): void {
+  if (recording && quietQuestion?.id === id) sendRecordingCommand(`quiet:keep:${id}`);
+}
+
+/**
+ * The page's question after a quiet while: in the menu-bar menu while it stands, and said once per reminder by the
+ * system when the window is not in front, with Stop and save and Keep recording on macOS (buttons depend on the
+ * system's alert style; a click shows the window, where the banner asks the same). Never stops anything by itself.
+ */
+function setQuietQuestion(ask: RecordingQuiet | null): void {
+  quietQuestion = recording ? ask : null;
+  closeQuietNote();
+  setTrayMenu(pendingUpdate);
+  const current = quietQuestion;
+  if (!current || announcedQuiet.has(current.id) || !Notification.isSupported() || mainWindow?.isFocused()) return;
+  const mac = process.platform === 'darwin';
+  const note = new Notification({
+    title: current.title,
+    body: current.body,
+    ...(mac ? { actions: [{ type: 'button' as const, text: current.stop }, { type: 'button' as const, text: current.keep }] } : {}),
+  });
+  // Answers name their question: the page takes them only while it still asks it (speech may have resumed meanwhile).
+  note.on('action', (_event, index) => {
+    if (!recording || quietQuestion?.id !== current.id) return;
+    if (index === 0) sendRecordingCommand(`quiet:stop:${current.id}`);
+    else if (index === 1) keepRecording(current.id);
+  });
+  // The window, with the focus on Stop and save, where the banner asks the same.
+  note.on('click', () => {
+    showWindow();
+    if (recording && quietQuestion?.id === current.id) sendRecordingCommand(`quiet:focus:${current.id}`);
+  });
+  note.on('failed', () => {
+    announcedQuiet.delete(current.id);
+    if (shownQuiet?.note === note) shownQuiet = null;
+  });
+  try {
+    announcedQuiet.add(current.id);
+    shownQuiet = { id: current.id, note };
+    note.show();
+  } catch {
+    // No notification: the menu bar and the banner still ask.
+    announcedQuiet.delete(current.id);
+    shownQuiet = null;
   }
 }
 
@@ -469,8 +535,16 @@ function setTrayMenu(update: string | null): void {
   pendingUpdate = update;
   tray?.setContextMenu(
     Menu.buildFromTemplate([
+      ...(recording && quietQuestion ? (() => {
+        const ask = quietQuestion;
+        return [
+          { label: ask.title, enabled: false },
+          { label: ask.keep, click: () => keepRecording(ask.id) },
+        ];
+      })() : []),
       recording
-        ? { label: 'Stop recording and save', click: () => sendRecordingCommand('stop') }
+        // While the quiet question stands, its Stop in the user's language, next to its Keep recording.
+        ? { label: quietQuestion?.stop ?? 'Stop recording and save', click: () => sendRecordingCommand('stop') }
         : { label: 'Record a meeting…', click: () => sendRecordingCommand('open') },
       ...(recording && languageMenu?.suggested ? (() => {
         const offer = languageMenu.suggested;
@@ -525,7 +599,7 @@ if (!app.requestSingleInstanceLock()) {
       if (menu) announceSuggestion(menu);
       showRecordingTitle();
       setTrayMenu(pendingUpdate);
-    }, { prepare: prepareRunNotice, show: showRunNotice }, { state: pageUpdateState, check: checkNow, restart: installNow, dismiss: dismissUpdate });
+    }, { prepare: prepareRunNotice, show: showRunNotice }, { state: pageUpdateState, check: checkNow, restart: installNow, dismiss: dismissUpdate }, setQuietQuestion);
     // A restart to update waits for what the npm update waits for (a recording, a transcription, an AI tool run): the
     // server closes admission and checks again, and the recording in this window is read again after that.
     holdUpdatesWhile(async () => {

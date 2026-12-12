@@ -23,9 +23,11 @@ async function microphoneAccess(): Promise<string> {
 }
 
 import { parseLanguageMenu, type SpokenLanguageMenu } from './language-menu';
+import { parseRecordingQuiet, type RecordingQuiet } from './recording-quiet';
 import { parseRunNoticeRequest, type RunNoticeRequest } from './run-notice';
 export { parseRunNoticeRequest, type RunNoticeRequest } from './run-notice';
 export { parseLanguageMenu, type SpokenLanguageMenu, type SuggestedLanguage } from './language-menu';
+export { parseRecordingQuiet, type RecordingQuiet } from './recording-quiet';
 
 export function registerBridge(
   getWindow: () => BrowserWindow | null,
@@ -35,6 +37,7 @@ export function registerBridge(
   onLanguageMenu: (menu: SpokenLanguageMenu | null) => void,
   runNotices: { prepare: (notice: RunNoticeRequest) => Promise<string | null>; show: (token: string) => boolean } = { prepare: async () => null, show: () => false },
   updates: { state: () => unknown; check: () => void; restart: () => Promise<string | null>; dismiss: (version: unknown) => void } = { state: () => null, check: () => undefined, restart: async () => 'Not available', dismiss: () => undefined },
+  onQuiet: (quiet: RecordingQuiet | null) => void = () => undefined,
 ): void {
   const trusted = (event: IpcMainInvokeEvent): BrowserWindow => {
     const window = getWindow();
@@ -95,6 +98,11 @@ export function registerBridge(
   ipcMain.handle('gtd:recording-language', async (event, menu: unknown) => {
     if (event.senderFrame !== trusted(event).webContents.mainFrame) throw new Error('Not allowed');
     onLanguageMenu(parseLanguageMenu(menu));
+  });
+
+  ipcMain.handle('gtd:recording-quiet', async (event, quiet: unknown) => {
+    if (event.senderFrame !== trusted(event).webContents.mainFrame) throw new Error('Not allowed');
+    onQuiet(parseRecordingQuiet(quiet));
   });
 
   ipcMain.handle('gtd:take-recording-command', async (event) => {

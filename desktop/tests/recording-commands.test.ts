@@ -60,3 +60,33 @@ test('an answer to a language suggestion is a language command: it never replace
   assert.equal(commands.take(), null, 'the recording ended: it does not reach the next one');
   now += 1;
 });
+
+test('Keep recording after a quiet while never replaces a Stop, and goes with the recording', () => {
+  const commands = new RecordingCommands(() => 1000);
+  commands.leave('stop');
+  commands.leave('quiet:keep:1765500000000-1');
+  assert.equal(commands.take(), 'stop');
+  commands.leave('quiet:keep:1765500000000-1');
+  commands.dropLanguage();
+  assert.equal(commands.take(), null);
+});
+
+test('Stop from the quiet question keeps a Stop\'s place, and goes with its recording', () => {
+  let now = 1000;
+  const commands = new RecordingCommands(() => now);
+  commands.leave('quiet:stop:1765500000000-5');
+  commands.leave('language:ja');
+  commands.leave('quiet:keep:1765500000000-5');
+  commands.leave('quiet:focus:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:stop:1765500000000-5', 'nothing about the recording replaces it');
+  commands.leave('quiet:stop:1765500000000-5');
+  commands.dropLanguage();
+  assert.equal(commands.take(), null, 'a recording that ended: it never stops the next one');
+  commands.leave('quiet:focus:1765500000000-5');
+  commands.leave('quiet:stop:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:stop:1765500000000-5', 'a Stop replaces a focus');
+  commands.leave('quiet:stop:1765500000000-5');
+  now += COMMAND_TTL_MS + 1;
+  commands.leave('quiet:keep:1765500000000-5');
+  assert.equal(commands.take(), 'quiet:keep:1765500000000-5', 'a Stop too old to count');
+});
