@@ -166,7 +166,8 @@ function SpeakerDetection({ speakers, enabled, saving, downloading, onToggle, on
   const d = speakers.download;
   const running = d?.status === 'downloading' || d?.status === 'verifying' || d?.status === 'queued';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
+    // A link target (/settings/speakers): what Recognize known voices in Settings > Voices needs first.
+    <div id="speakers" tabIndex={-1} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
       {speakers.installed
         ? (
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>

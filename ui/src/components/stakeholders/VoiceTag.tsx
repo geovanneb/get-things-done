@@ -1,4 +1,5 @@
 import { settingsPath } from '@/utils/settingsSections';
+import { ManageVoicesLink } from '@/components/settings/ManageVoicesLink';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import React from 'react';
@@ -80,7 +81,9 @@ export function StakeholderVoiceCard({ id, name, headingLevel }: { id: string; n
   return (
     <Card headingLevel={headingLevel} title={t('voiceTag.voice')}
       badge={tag ? <Badge variant={tag.warning ? 'warning' : 'accent-subtle'} size="sm">{tag.text}</Badge> : undefined}
-      actions={voice ? <Button size="sm" variant="danger" disabled={busy} onClick={() => void forget()}>{t('rememberedVoices.forgetVoice')}</Button> : undefined}>
+      actions={voice ? <Button size="sm" variant="danger" disabled={busy} onClick={() => void forget()}>{t('rememberedVoices.forgetVoice')}</Button> : undefined}
+      // In every state: the switch and every other voice are in Settings > Voices.
+      footer={<ManageVoicesLink />}>
       <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
         {failed && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{failed}</Notice>}
         {error ? <Notice tone="critical" title={t('voiceTag.theVoiceCouldNotBe')}>{error}</Notice>

@@ -31,7 +31,7 @@ import AssistantAccountsSettings from '@/components/settings/AssistantAccountsSe
 import RunnerProblem from '@/components/settings/RunnerProblem';
 import TranscriptionSettings from '@/components/settings/TranscriptionSettings';
 import VoiceSettings from '@/components/settings/VoiceSettings';
-import { linkedSettingsSection, opensAdvanced } from '@/utils/settingsSections';
+import { linkedSettingsSection, opensAdvanced, revealSettingsSection, type RevealTarget } from '@/utils/settingsSections';
 import DeviceSettings from '@/components/settings/DeviceSettings';
 import SidebarSettings from '@/components/settings/SidebarSettings';
 import { ACCENTS, accentSwatch, resolveTheme } from '@/utils/theme';
@@ -564,7 +564,28 @@ export default function SettingsView() {
   const linked = linkedSettingsSection(section, location.hash);
   const advancedLinked = opensAdvanced(linked);
   useEffect(() => {
-    if (!loading && linked) document.getElementById(linked)?.scrollIntoView({ block: 'start' });
+    if (loading) return;
+    const main = document.getElementById('main-content');
+    let target: RevealTarget | null = null;
+    // After Advanced, opened by the same link, has rendered its content.
+    const frame = requestAnimationFrame(() => {
+      target = revealSettingsSection(document, linked, () => main?.scrollTo({ top: 0 }));
+    });
+    if (!linked || !main || typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame);
+    // Cards above the part load after the page and grow: keep the part in place until they settle, or until the
+    // person scrolls, types or clicks.
+    const observer = new ResizeObserver(() => target?.scrollIntoView({ block: 'start' }));
+    if (main.firstElementChild) observer.observe(main.firstElementChild);
+    const stop = () => observer.disconnect();
+    const timer = window.setTimeout(stop, 3000);
+    const events = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+    events.forEach((name) => main.addEventListener(name, stop, { passive: true }));
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      stop();
+      events.forEach((name) => main.removeEventListener(name, stop));
+    };
   }, [loading, linked, location.key]);
 
   const handleBrowse = async () => {
@@ -815,7 +836,7 @@ export default function SettingsView() {
         </div>
       </Card>
 
-      <div id="assistant-accounts">
+      <div id="assistant-accounts" tabIndex={-1}>
         <Card title={t('assistantAccounts.title')}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
             <RunnerProblem />
@@ -828,13 +849,13 @@ export default function SettingsView() {
         <RunNoticeSettings />
       </Card>
 
-      <div id="transcription">
+      <div id="transcription" tabIndex={-1}>
         <Card title={t('transcription')}>
           <TranscriptionSettings />
         </Card>
       </div>
 
-      <div id="voices">
+      <div id="voices" tabIndex={-1}>
         <Card title={t('voices')}>
           <VoiceSettings />
         </Card>
@@ -848,7 +869,7 @@ export default function SettingsView() {
         <CleanupPointer />
       </Card>
 
-      <div id="updates">
+      <div id="updates" tabIndex={-1}>
         <Card title={t('updates')}>
           <UpdatesSettings />
         </Card>
@@ -863,7 +884,7 @@ export default function SettingsView() {
         // Each visit of a link into it opens it again; validation errors open it once, and closing it then sticks.
         openSignal={advancedLinked ? `link:${location.key}` : validationCount.errors > 0 ? 'errors' : null}
       >
-        <Card id="workspace-checks" title={t('workspaceFolder')}>
+        <Card id="workspace-checks" tabIndex={-1} title={t('workspaceFolder')}>
           <FieldRow label={t('workspacePath')}>
             <div
               title={config?.path ?? ''}

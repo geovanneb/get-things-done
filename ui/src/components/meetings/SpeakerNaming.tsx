@@ -1,3 +1,4 @@
+import { serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import React from 'react';
@@ -170,7 +171,8 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
       onChanged();
       refetchVoices();
     } catch (err) {
-      setError((err as Error).message);
+      // Fixed server text (why a voice cannot be remembered yet) in the interface language.
+      setError(serverText((err as Error).message));
       // A refused click was often made on a stale page: show what stands now.
       onChanged();
     } finally {
@@ -521,7 +523,7 @@ function RememberVoiceDialog({ row, evidence, consentText, consentVersion, busy,
           <span>{consentWording({ me, person: row.named!.name, consentText, consentVersion, t: (key, vars) => (key === 'speakerNaming.personAgreed' ? t(key, { person: vars?.person ?? '' }) : t('speakerNaming.iAgreeThatMyVoice')) })}</span>
         </label>
         <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>
-          {rich(t, 'speakerNaming.itStaysOnThisComputer', { value: me ? t('speakerNaming.inSettingsTranscription') : t('speakerNaming.onSPage', { name: row.named!.name }) })}
+          {rich(t, 'speakerNaming.itStaysOnThisComputer', { value: me ? t('speakerNaming.inSettingsVoices') : t('speakerNaming.onSPage', { name: row.named!.name }) })}
         </p>
       </div>
     </Modal>
