@@ -861,7 +861,7 @@ export class MeetingTranscriptionService {
       const options: TranscribeOptions = {
         model, language, changes: job.changes, signal: job.abort.signal,
         onSegment: (s) => { segments.push(s); },
-        // Speakers report how many of their chunks are done; transcribing starts once the model has loaded.
+        // Speakers report how much of their work is done; transcribing starts once the model has loaded.
         onPhase: (phase, done, total) => {
           this.phase(job, phase, phase === 'speakers' && done !== undefined && total ? Math.min(1, done / total) : undefined);
           const now = Date.now();
