@@ -1378,6 +1378,7 @@ export const en = {
   "speakerNaming.onlyThisLineHint": "When speaker detection got just this line wrong, give it to the right speaker. The transcript itself stays as it is.",
   "speakerNaming.chooseASpeaker": "Choose a speaker",
   "speakerNaming.newSpeaker": "New speaker",
+  "speakerNaming.moveLine": "Move",
   "speakerNaming.moved": "moved",
   "speakerNaming.movedFrom": "Moved from {label}",
   "speakerNaming.undoMove": "Undo",

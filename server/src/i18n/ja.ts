@@ -1377,6 +1377,7 @@ export default {
   "speakerNaming.onlyThisLineHint": "話者の判定がこの行だけ間違っているときは、正しい話者に移せます。文字起こし自体は変わりません。",
   "speakerNaming.chooseASpeaker": "話者を選ぶ",
   "speakerNaming.newSpeaker": "新しい話者",
+  "speakerNaming.moveLine": "移動",
   "speakerNaming.moved": "移動済み",
   "speakerNaming.movedFrom": "{label} から移動",
   "speakerNaming.undoMove": "元に戻す",

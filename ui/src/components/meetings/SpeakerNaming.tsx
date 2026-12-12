@@ -303,40 +303,47 @@ export function useLineMoves(): { apply: <P extends { time: string; speaker?: st
 export function MovedLineMark({ line }: { line: TranscriptLine }) {
   const state = React.useContext(NamingContext);
   if (!line.moved) return null;
-  return <MovedLineMarkView from={line.moved} canUndo={Boolean(state?.canMove)} busy={Boolean(state?.busy)} onUndo={() => state?.moveLine(line, line.moved!)} />;
+  const named = state?.options.names.find((n) => n.label === line.moved);
+  return <MovedLineMarkView from={line.moved} fromName={named?.name} canUndo={Boolean(state?.canMove)} busy={Boolean(state?.busy)} onUndo={() => state?.moveLine(line, line.moved!)} />;
 }
 
 /** How the mark looks: plain props, so it renders anywhere. */
-export function MovedLineMarkView({ from, canUndo, busy = false, onUndo }: { from: string; canUndo: boolean; busy?: boolean; onUndo?: () => void }) {
+export function MovedLineMarkView({ from, fromName, canUndo, busy = false, onUndo }: { from: string; fromName?: string | undefined; canUndo: boolean; busy?: boolean; onUndo?: () => void }) {
   const { t } = useLanguage();
+  // The person when the speaker has a name, with the label: what the user sees on the other lines.
+  const who = fromName ? `${fromName} (${from})` : from;
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-1)', marginRight: 'var(--space-2)', verticalAlign: 'middle' }}>
-      <span aria-hidden="true" title={t('speakerNaming.movedFrom', { label: from })}><Badge variant="muted" size="sm">{t('speakerNaming.moved')}</Badge></span>
-      <span className="sr-only">{t('speakerNaming.movedFrom', { label: from })}</span>
+      <span aria-hidden="true" title={t('speakerNaming.movedFrom', { label: who })}><Badge variant="muted" size="sm">{t('speakerNaming.moved')}</Badge></span>
+      <span className="sr-only">{t('speakerNaming.movedFrom', { label: who })}</span>
       {canUndo && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.moveThisLineBackTo', { label: from })} onClick={onUndo}>{t('speakerNaming.undoMove')}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.moveThisLineBackTo', { label: who })} onClick={onUndo}>{t('speakerNaming.undoMove')}</Button>
       )}
     </span>
   );
 }
 
-/** "Only this line: move to…": the other speakers of the transcript, then a new one. Sends nothing until one is chosen. */
+/**
+ * "Only this line: move to…": the other speakers of the transcript, then a new one, and a Move button. Nothing is sent
+ * until Move is pressed: arrow keys on a closed picker change it in some browsers.
+ */
 export function MoveLineControl({ line, labels, names, busy, onMove }: { line: TranscriptLine; labels: readonly string[]; names: readonly SpeakerName[]; busy: boolean; onMove: (to: string) => void }) {
   const { t } = useLanguage();
-  const hintId = React.useId();
+  const [to, setTo] = React.useState('');
   const options = [
     { value: '', label: t('speakerNaming.chooseASpeaker') },
     ...moveTargets(labels, line.speaker ?? '', names),
-    // Back to its own speaker is Undo on the line; here only somewhere else.
     { value: 'new', label: t('speakerNaming.newSpeaker') },
+    // Back to its own speaker is Undo on the line; here only somewhere else.
   ].filter((o) => o.value !== line.moved);
   return (
-    <div className="gtd-stack" style={{ gap: 'var(--space-1)', borderTop: '1px solid var(--color-border)', paddingTop: 'var(--space-3)' }}>
-      <span id={hintId} style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('speakerNaming.onlyThisLineHint')}</span>
-      <Select size="sm" label={t('speakerNaming.onlyThisLineMoveTo')} value="" options={options} disabled={busy} onChange={(to) => { if (to) onMove(to); }} />
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 'var(--space-2)', borderTop: '1px solid var(--color-border)', paddingTop: 'var(--space-3)' }}>
+      <Select size="sm" label={t('speakerNaming.onlyThisLineMoveTo')} hint={t('speakerNaming.onlyThisLineHint')} value={to} options={options} disabled={busy} onChange={setTo} style={{ flex: '1 1 180px' }} />
+      <Button size="sm" variant="secondary" disabled={!to || busy} onClick={() => onMove(to)}>{t('speakerNaming.moveLine')}</Button>
     </div>
   );
 }
+
 
 /**
  * The transcript a naming provider read for `url`, for the reader that shows it: the same response, so the lines and
