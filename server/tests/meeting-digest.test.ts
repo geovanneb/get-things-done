@@ -129,7 +129,7 @@ test('one digest at a time: later meetings wait in the queue, and a digest holds
   assert.deepEqual(held.said!.map((p) => p.key), ['server.digest.openNotDone']);
   assert.deepEqual(held.said![0]!.values, { update: first.context_update, count: 1 });
   assert.equal(inEnglish(first.said!), first.message);
-  assert.deepEqual(first.said!.map((p) => p.key), ['server.digest.made', 'server.digest.moreWait']);
+  assert.deepEqual(first.said!.map((p) => p.key), ['server.digest.made', 'server.digest.runAnalyze', 'server.digest.moreWait']);
   assert.deepEqual((await service.view(new Date('2026-10-24T18:00:00'))).state.last_said, held.said, 'the state keeps the parts of the last run');
 
   // Once the open digest is done, the next run takes what waited.
@@ -1140,6 +1140,9 @@ test('one meeting now: automatic analysis tries to start its digest, also while 
   const a = await queueMeeting(service, 'Sync', '2026-10-26', [['a.md', Buffer.from('A')]]);
   const off = await service.runNow(new Date('2026-10-26T10:00:00'), one(a));
   assert.deepEqual(fake.started, []);
+  // Analysis is the user's to start: the digest says how.
+  assert.match(off.message, /alone\. Run the analyze command to get proposals\./);
+  assert.ok(off.said!.some((p) => p.key === 'server.digest.runAnalyze'));
   const close = async (id: string) => {
     const file = path.join(process.env.ESB_WORKSPACE_PATH!, 'context-updates', id, 'update.md');
     await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/status: \w+/, 'status: done'));
@@ -1151,6 +1154,10 @@ test('one meeting now: automatic analysis tries to start its digest, also while 
   const on = await service.runNow(new Date('2026-10-27T10:00:00'), one(b, 'auto_paused'));
   assert.deepEqual(fake.started, [on.context_update]);
   assert.match(on.message, new RegExp(`alone[\\s\\S]*Started the analysis of ${on.context_update}`));
+  // Started already: never also told to run it, in English or in the parts the dashboard words.
+  assert.doesNotMatch(on.message, /Run the analyze command/);
+  assert.ok(!on.said!.some((p) => p.key === 'server.digest.runAnalyze'));
+  assert.equal(inEnglish(on.said!), on.message);
   await close(on.context_update!);
 
   // A busy runner: it waits, as for any digest.
@@ -1159,6 +1166,7 @@ test('one meeting now: automatic analysis tries to start its digest, also while 
   const waits = await service.runNow(new Date('2026-10-28T10:00:00'), one(c, 'auto_paused'));
   // Paused, nothing starts it later by itself: the user is told to start it, or resume the routine (#487 review 8).
   assert.equal(waits.analysis, 'paused_waiting');
+  assert.doesNotMatch(waits.message, /Run the analyze command/);
   assert.match(waits.message, /routine is paused, so it does not start by itself: start it from the update when that run ends, or resume the routine/);
   await close(waits.context_update!);
 
@@ -1167,6 +1175,7 @@ test('one meeting now: automatic analysis tries to start its digest, also while 
   const d = await queueMeeting(service, 'Retro', '2026-10-29', [['d.md', Buffer.from('D')]]);
   const later = await service.runNow(new Date('2026-10-29T10:00:00'), one(d, 'auto'));
   assert.equal(later.analysis, 'waiting');
+  assert.doesNotMatch(later.message, /Run the analyze command/, 'it waits to start: no second run invited');
   fake.set('start');
   await service.runIfDue(new Date('2026-10-29T10:01:00'));
   assert.ok(fake.started.includes(later.context_update!));

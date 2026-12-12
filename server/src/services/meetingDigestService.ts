@@ -2047,7 +2047,7 @@ export class MeetingDigestService {
         if (only) {
           return {
             status: kept.length || changed.length ? 'error' : 'ok',
-            ...said(part('server.digest.madeOne', { update: updateId, meeting: only }), brokenNote, roomNote, keptNote(kept), changedNote(changed, updateId)),
+            ...said(part('server.digest.madeOne', { update: updateId, meeting: only }), part('server.digest.runAnalyze'), brokenNote, roomNote, keptNote(kept), changedNote(changed, updateId)),
             context_update: updateId,
             did_something: true,
           };
@@ -2056,6 +2056,7 @@ export class MeetingDigestService {
           status: broken.length || problems.length || kept.length || changed.length ? 'error' : 'ok',
           ...said(
             part('server.digest.made', { update: updateId, count: chosen.length }),
+            part('server.digest.runAnalyze'),
             left > 0 && part('server.digest.moreWait', { left, max: settings.max_meetings, characters: settings.max_characters.toLocaleString('en-US') }),
             chosen.length === 1 && characters > settings.max_characters && part('server.digest.ownDigest', { meeting: chosen[0]!.meeting.id }),
             brokenNote, roomNote, keptNote(kept), changedNote(changed, updateId), unreadable,
@@ -2179,6 +2180,11 @@ function keptNote(kept: string[]): SaidPart | null {
 function combine(first: DigestRunResult | null, second: DigestRunResult | null): DigestRunResult | null {
   if (!first) return second;
   if (!second) return first;
+  // The automatic analysis says what happens next (started, waits, or how to start it): the digest's own "run the
+  // analyze command" would then invite a second run, so it goes, in English and in every language alike.
+  if (second.analysis && first.said?.some((p) => p.key === 'server.digest.runAnalyze')) {
+    first = { ...first, ...said(...first.said.filter((p) => p.key !== 'server.digest.runAnalyze')) };
+  }
   return {
     status: first.status === 'error' || second.status === 'error' ? 'error' : 'ok',
     message: `${first.message} ${second.message}`,
