@@ -782,6 +782,10 @@ export class VoiceprintService {
   /** The person a suggestion names, as the stakeholder is called now; refused when the suggestion is stale. */
   async suggestedPerson(ref: string, model: unknown): Promise<{ name: string; ref: string }> {
     if (model !== VOICE_MODEL.sha256) throw httpError(409, 'This suggestion was made with another speaker model; look again');
+    // Only while the voice it came from is still remembered, with that model: a page opened before a Forget, or one
+    // that could not read the voices, never names someone by a voice that is gone. Naming by hand stays open.
+    const kept = (await this.store.list(this.workspace())).some((p) => !('damaged' in p) && p.ref === ref && p.model.sha256 === VOICE_MODEL.sha256);
+    if (!kept) throw httpError(409, 'This voice is not remembered any more; name the speaker yourself');
     if (ref === 'me') return { name: 'Me', ref };
     const name = (await this.people()).get(ref);
     if (!name) throw httpError(409, 'The suggested person is not a stakeholder any more');

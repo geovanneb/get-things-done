@@ -26,7 +26,7 @@ export function suggestedName(suggestion: { ref: string; name: string }, you: st
 
 export function speakerRows(input: {
   labels: string[]; names: SpeakerName[]; suggestions: SpeakerSuggestion[]; rememberable: string[];
-  /** The voices remembered now; undefined while they are not read yet. A suggestion needs its voice still remembered. */
+  /** The voices remembered now; undefined while they are not known. A suggestion needs its voice still remembered. */
   people: Pick<Stakeholder, 'id' | 'name'>[]; prints: Pick<RememberedVoice, 'ref' | 'damaged'>[] | undefined; enabled: boolean;
 }): SpeakerRow[] {
   const people = new Map(input.people.map((p) => [p.id, p.name] as const));
@@ -48,11 +48,11 @@ export function speakerRows(input: {
 
 /**
  * The suggestions still backed by a remembered voice: one whose voice was forgotten since it was made is not shown any
- * more, without waiting for the page to be read again. While the remembered voices are not read yet (`prints`
- * undefined), all of them.
+ * more, without waiting for the page to be read again. While the remembered voices are not known (not read yet, or
+ * the last read failed: `prints` undefined), none: a suggestion is never offered on a voice that may be gone.
  */
 export function currentSuggestions<S extends Pick<SpeakerSuggestion, 'ref'>>(suggestions: S[], prints: Pick<RememberedVoice, 'ref'>[] | undefined): S[] {
-  if (!prints) return suggestions;
+  if (!prints) return [];
   const kept = new Set(prints.map((p) => p.ref));
   return suggestions.filter((s) => kept.has(s.ref));
 }
