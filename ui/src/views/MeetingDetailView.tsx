@@ -1,4 +1,5 @@
 import { useLanguage } from '@/i18n/LanguageProvider';
+import { rowSentences } from '@/utils/meetingUpgrade';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -437,12 +438,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     ? <Notice tone="info">{t('meetingDetail.upgradePending')}</Notice>
     : upgrade.problem ? <Notice tone="info">{t(upgrade.problem === 'blocked' ? 'meetingDetail.upgradeBlocked' : 'meetingDetail.upgradeFailed')}</Notice> : null);
   /** Why a file of an older meeting stayed in its update when the meeting got its own folder: one plain sentence each. */
-  const leftAsItWas = (s: MeetingSource): string[] => (upgrade?.state === 'done' ? upgrade.skipped : []).filter((x) => x.file === s.file).map((x) => (
-    x.reason === 'changed' ? t(s.kind === 'recording' ? 'meetingDetail.upgradeChangedRecording' : s.kind === 'notes' ? 'meetingDetail.upgradeChangedNotes' : 'meetingDetail.upgradeChangedTranscript')
-      : x.reason === 'no_room' ? t('meetingDetail.upgradeNoRoom')
-        : x.reason === 'shared' ? t('meetingDetail.upgradeShared')
-          : x.reason === 'unsafe' ? t('meetingDetail.upgradeUnsafe') : t('meetingDetail.upgradeUnverified')
-  ));
+  const leftAsItWas = (s: MeetingSource): string[] => rowSentences(t, upgrade?.state === 'done' ? upgrade.skipped : [], s);
   const main = (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}

@@ -1235,7 +1235,7 @@ export interface MeetingDetail {
    * A meeting kept before meeting folders: `pending` while the dashboard gives it its own folder in the background,
    * `done` once it tried, with the Files rows it left as they were and why. Null (or absent) for every other meeting.
    */
-  upgrade?: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; reason: MeetingUpgradeSkip }[] } | null;
+  upgrade?: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; kind?: 'transcript' | 'notes' | 'recording'; reason: MeetingUpgradeSkip }[] } | null;
 }
 
 /** Why a file was left in its update when an older meeting got its own folder. */

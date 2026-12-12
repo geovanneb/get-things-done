@@ -115,7 +115,7 @@ export interface MeetingDetail {
    * the meeting as a whole stayed as it was (`blocked`: a folder of it is there already and was left alone; `failed`:
    * copying kept failing). `file` is the row of the Files tab it belongs to. Null for every other meeting.
    */
-  upgrade: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; reason: UpgradeSkip }[] } | null;
+  upgrade: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; kind: UpgradeFileKind; reason: UpgradeSkip }[] } | null;
 }
 
 /**
@@ -321,6 +321,14 @@ function summary(u: ContextUpdate, m: HeldMeeting, present: Set<string> | null, 
   };
 }
 
+/** What a file left by an upgrade is itself (not the row it is shown on): a readable copy is a transcript. */
+type UpgradeFileKind = 'transcript' | 'notes' | 'recording';
+function upgradeFileKind(u: ContextUpdate, file: string): UpgradeFileKind {
+  if (AUDIO_EXTENSIONS.has(path.extname(file).toLowerCase())) return 'recording';
+  if (path.extname(file).toLowerCase() === '.vtt' || u.transcripts.some((t) => t.file === file || t.source === file)) return 'transcript';
+  return 'notes';
+}
+
 /**
  * Where the upgrade of a meeting kept before meeting folders stands (see MeetingDetail.upgrade). Opening a meeting that
  * waits only asks the background job to do it next: the page never waits for a copy.
@@ -330,8 +338,8 @@ function upgradeView(u: ContextUpdate, m: HeldMeeting, folder: Extract<FolderSta
   const receipt = folder?.manifest.migration;
   const recorded = u.meeting_upgrades.find((x) => x.meeting === m.key);
   if (receipt || recorded) {
-    const skipped = (receipt?.skipped ?? recorded?.skipped ?? []).map((x) => ({ file: rowOf(x.name), reason: x.reason }))
-      .filter((x, i, all) => all.findIndex((y) => y.file === x.file && y.reason === x.reason) === i);
+    const skipped = (receipt?.skipped ?? recorded?.skipped ?? []).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
+      .filter((x, i, all) => all.findIndex((y) => y.file === x.file && y.kind === x.kind && y.reason === x.reason) === i);
     const problem = recorded?.result === 'blocked' || recorded?.result === 'failed' ? recorded.result : null;
     return { state: 'done', problem, skipped };
   }

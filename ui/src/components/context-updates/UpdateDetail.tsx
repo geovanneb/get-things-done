@@ -1,4 +1,5 @@
 import { serverText } from '@/i18n/serverText';
+import { deleteFolderMessage } from '@/utils/meetingUpgrade';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -1021,7 +1022,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
     const onlyCopy = u.origin === 'meetings' && meetings > 0 && (u.status !== 'done' || u.keep_materials || folders)
       ? t('updateDetail.theQueueSoThisIs', { value: meetings === 1 ? t('updateDetail.itsMeetingAlreadyLeft') : t('updateDetail.itsMeetingsAlreadyLeft', { meetings }) })
       : '';
-    if (!(await confirm({ title: u.status === 'done' ? t('updateDetail.deleteThisRecord') : t('updateDetail.deleteThisUpdate'), message: t('updateDetail.theUpdateSFolderTo', { msg, onlyCopy, value: folders ? t('updateDetail.andItsMeetingsFoldersGo') : ' goes' }), confirmLabel: u.status === 'done' ? t('updateDetail.deleteRecord') : t('updateDetail.deleteUpdate'), tone: 'danger' }))) return;
+    if (!(await confirm({ title: u.status === 'done' ? t('updateDetail.deleteThisRecord') : t('updateDetail.deleteThisUpdate'), message: deleteFolderMessage(t, { msg, onlyCopy, folders }), confirmLabel: u.status === 'done' ? t('updateDetail.deleteRecord') : t('updateDetail.deleteUpdate'), tone: 'danger' }))) return;
     void (async () => {
       try { await api.del(`/api/context-updates/${u.id}`); notify('success', t('updateDetail.updateMovedToTheTrash')); onBack(); changed(); } catch (err) {
         notify('error', err instanceof Error ? err.message : t('updateDetail.couldNotDelete'));
