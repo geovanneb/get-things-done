@@ -53,6 +53,14 @@ minor versions may include breaking changes.
   choice off removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough
   disk space goes on with the transcript and says which recording was not kept.
 
+- **Older meetings get the meeting tools by themselves.** Meetings kept before meetings had their own folders could not
+  have their speakers named or be transcribed again. The dashboard now upgrades them quietly in the background, one at
+  a time: it copies each meeting's own transcripts, notes and recordings into its folder, checked against what the
+  review saw, and leaves the update's files and any links to them as they were. While it works, the meeting says
+  “Getting this meeting ready for naming speakers and new transcripts…” and reads as before. A file it had to leave
+  (changed since review, shared with another meeting, or a recording when the disk is nearly full) says why in
+  **Files**.
+
 ### Changed
 
 - **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when

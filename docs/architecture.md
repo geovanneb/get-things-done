@@ -42,6 +42,14 @@ A meeting's files live in one of two places, and every reader asks `meetingFiles
   and checked against the hash the update recorded) and renamed into place only when complete; the files leave
   `materials/` only after that, so a crash leaves a copy in one place or both, never in neither.
   A folder of another update, or one whose `meeting.json` cannot be read, is never used.
+- Meetings kept before meeting folders get theirs in the background (`legacyMeetingUpgrade.ts`, on the routine
+  scheduler's tick, one meeting at a time; opening such a meeting only asks for it to be next). Only files the meeting
+  owns alone, that are ordinary files of `materials/` and match the one hash the update recorded for them, are
+  **copied** (never linked or moved) through the same draft-and-rename writer; recordings only while the disk keeps
+  room to spare (`utils/diskSpace.ts`), else the text alone. `meeting.json` carries a `migration` receipt (meeting,
+  update, copied files and hashes, files left and why), and `meeting_upgrades` in `update.md` records each outcome
+  once. The update keeps `meeting_folders` unset and its `materials/` exactly as they were, so pinned paths keep
+  working; a meeting in the trash or deleted for good is left alone.
 
 `meetings/` is private: git-ignored, never task input unless a task's pinned sources name a file
 in it, and never part of anything shared. "Task input" is what the dashboard packages and what the

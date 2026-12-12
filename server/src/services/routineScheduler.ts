@@ -1,5 +1,6 @@
 import { RoutineService } from './routineService';
 import { scheduleKaizenIntake } from './kaizenIntake';
+import { enableLegacyUpgrades, scheduleLegacyUpgrades } from './legacyMeetingUpgrade';
 
 /**
  * Checks routines while the server runs: shortly after start (which is also how routines catch up
@@ -15,6 +16,7 @@ export class RoutineScheduler {
 
   start(): void {
     this.stop();
+    enableLegacyUpgrades(true);
     this.timers.push(setTimeout(() => void this.tick('startup'), STARTUP_DELAY_MS));
     const interval = setInterval(() => void this.tick('timer'), TICK_MS);
     interval.unref();
@@ -22,6 +24,7 @@ export class RoutineScheduler {
   }
 
   stop(): void {
+    enableLegacyUpgrades(false);
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
   }
@@ -29,6 +32,8 @@ export class RoutineScheduler {
   private async tick(trigger: 'startup' | 'timer'): Promise<void> {
     // The file watcher can miss an event (macOS, network drives): a Kaizen note then still opens within a minute.
     void scheduleKaizenIntake();
+    // Meetings kept before meeting folders get theirs in the background, one at a time (legacyMeetingUpgrade.ts).
+    void scheduleLegacyUpgrades();
     try {
       for (const run of await this.service.runDue(trigger)) {
         console.log(`[routines] ${run.routine_id} ${run.status}: ${run.message}`);
