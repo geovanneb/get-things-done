@@ -1,3 +1,4 @@
+import { saidText, type SaidPart } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import React from 'react';
@@ -86,8 +87,8 @@ function DigestNow({ job, onDone }: { job: MeetingDigest; onDone: () => void }) 
     setNotice(null);
     try {
       // A run that failed still answers 201, with what went wrong.
-      const result = await apiPost<{ status: 'ok' | 'error'; message: string }>('/api/routines/meeting-digest/run');
-      setNotice({ text: result.message, error: result.status === 'error' });
+      const result = await apiPost<{ status: 'ok' | 'error'; message: string; said?: SaidPart[] }>('/api/routines/meeting-digest/run');
+      setNotice({ text: saidText(result.said, result.message), error: result.status === 'error' });
       onDone();
     } catch (err) {
       setNotice({ text: (err as Error).message, error: true });

@@ -472,7 +472,7 @@ export class SystemCleanupService {
           failures.push(`${item.id}: ${(err as Error).message}`);
         }
       }
-      parts.push(cleaned.length ? describeCleaned(cleaned) : part('server.cleanup.nothingOld'));
+      parts.push(...(cleaned.length ? describeCleaned(cleaned) : [part('server.cleanup.nothingOld')]));
       if (plan.deferred) parts.push(part('server.cleanup.deferred', { left: plan.deferred, max: settings.max_items_per_run }));
       if (failures.length) {
         status = 'error';
@@ -852,9 +852,20 @@ function describeGathered(g: { gathered: number; leftOut: number; waiting: numbe
   return part(g.leftOut && g.waiting ? 'server.cleanup.gatheredBoth' : g.leftOut ? 'server.cleanup.gatheredLeftOut' : g.waiting ? 'server.cleanup.gatheredWaiting' : 'server.cleanup.gathered', values);
 }
 
-function describeCleaned(cleaned: CleanupRunResult['cleaned']): SaidPart {
-  const n = (action: CleanupAction) => cleaned.filter((c) => c.action === action).length;
-  return part('server.cleanup.cleaned', { count: cleaned.length, archived: n('archive'), trashed: n('trash'), deleted: n('delete') });
+/** "Cleaned up 3 items: 2 archived, 1 deleted.": the actions taken, in the order first met, each with its own count. */
+function describeCleaned(cleaned: CleanupRunResult['cleaned']): SaidPart[] {
+  const by = new Map<CleanupAction, number>();
+  for (const c of cleaned) by.set(c.action, (by.get(c.action) ?? 0) + 1);
+  const keys = {
+    archive: ['server.cleanup.archived', 'server.cleanup.archivedLast'],
+    trash: ['server.cleanup.trashed', 'server.cleanup.trashedLast'],
+    delete: ['server.cleanup.deleted', 'server.cleanup.deletedLast'],
+  } as const;
+  const actions = [...by];
+  return [
+    part('server.cleanup.cleanedHead', { count: cleaned.length }),
+    ...actions.map(([action, count], i) => part(keys[action][i === actions.length - 1 ? 1 : 0], { count })),
+  ];
 }
 
 /** The body of the update: what the analyze command should do with it. */

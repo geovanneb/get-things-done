@@ -280,7 +280,7 @@ export default forwardRef<AnalysisRunHandle, {
           {endedText.quote && (
             <blockquote style={{ margin: 'var(--space-2) 0 0', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--color-border)' }}>
               <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('analysisRun.claudeCodeSaid')}</span>
-              <q lang="en">{endedText.quote}</q>
+              <q>{endedText.quote}</q>
             </blockquote>
           )}
         </HelpBox>

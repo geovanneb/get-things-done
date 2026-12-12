@@ -1,3 +1,4 @@
+import { saidText } from '@/i18n/serverText';
 import { scheduleText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
@@ -157,10 +158,10 @@ function RunHistory({ runs }: { runs: RoutineRun[] }) {
             <strong style={{ fontWeight: 600 }}>{run.routine_title}</strong>{' '}
             <span style={{ color: run.status === 'ok' ? 'var(--color-text-secondary)' : 'var(--color-critical)' }}>
               {run.routine_id === 'SYSTEM-CLEANUP'
-                ? <>{run.message}{run.context_update && <> <Link to={`/context/updates/${run.context_update}`} className="gtd-link">{rich(t, 'routines.open', { context_update: run.context_update })}</Link></>}</>
+                ? <>{saidText(run.said, run.message)}{run.context_update && <> <Link to={`/context/updates/${run.context_update}`} className="gtd-link">{rich(t, 'routines.open', { context_update: run.context_update })}</Link></>}</>
                 : run.created.length > 0
                 ? <>{t('routines.created')} {run.created.map((id, j) => <React.Fragment key={id}>{j > 0 && ', '}<Link to={`/board/task/${id}`} className="gtd-link">{id}</Link></React.Fragment>)}</>
-                : run.message}
+                : saidText(run.said, run.message)}
               {run.created.length > 0 && run.skipped.length > 0 && t('routines.missedRunsSkipped', { count: run.skipped.length })}
               {run.caught_up && run.caught_up.length > 0 && (
                 <span style={{ color: 'var(--color-text-muted)' }}>

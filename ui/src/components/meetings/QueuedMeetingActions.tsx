@@ -49,7 +49,7 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
   // A live transcript waits as a draft while the chosen model makes a more accurate one.
   const draft = state.draft;
   if (draft) {
-    const accurate = state.status === 'running' ? t('meetingToasts.beingMade', { line: text })
+    const accurate = state.status === 'running' ? (view?.draft ?? t('meetingToasts.beingMadePlain'))
       : state.status === 'pending' ? (missing ? t('queuedMeetingActions.waitsForWhichIsNot2', { name: name(target!) }) : t('queuedMeetingActions.waitsItsTurn'))
         : state.status === 'stopped' ? t('meetingToasts.draftStopped')
           : state.status === 'failed' ? t('queuedMeetingActions.failed2', { error: serverText(state.error) ?? t('queuedMeetingActions.unknownError') })

@@ -1,5 +1,5 @@
 import { en } from '../../../server/src/i18n/en';
-import type { MessageKey } from '../../../server/src/i18n/messages';
+import { translator, type MessageKey } from '../../../server/src/i18n/messages';
 import { currentLocale, listText, tr } from './current';
 import type { SaidPart } from '@/types';
 
@@ -78,26 +78,57 @@ function scheduleRule(rule: string): string | null {
 
 export type { SaidPart };
 
-/** Parts this page can word: some, and every key in its catalog. */
-const knownParts = (parts: SaidPart[] | null | undefined): parts is SaidPart[] =>
-  Boolean(parts?.length) && parts!.every((p) => Object.prototype.hasOwnProperty.call(en, p.key));
+/** One part as stored: an own key of the catalog, and values that are only strings or numbers (a count for a plural). */
+function validPart(p: unknown): p is SaidPart {
+  if (!p || typeof p !== 'object') return false;
+  const { key, values } = p as { key?: unknown; values?: unknown };
+  if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(en, key)) return false;
+  if (values !== undefined && (!values || typeof values !== 'object' || Array.isArray(values))) return false;
+  const v = (values ?? {}) as Record<string, unknown>;
+  if (!Object.values(v).every((x) => typeof x === 'string' || (typeof x === 'number' && Number.isFinite(x)))) return false;
+  return typeof (en as Record<string, unknown>)[key] === 'string' || (typeof v['count'] === 'number' && Number.isFinite(v['count']));
+}
+
+const inEnglish = translator(en) as unknown as (key: string, values?: Record<string, string | number>) => string;
+
+/**
+ * Parts this page can word, and only while they still make the English message that was sent: parts left by an
+ * earlier run, a damaged state file or another catalog never stand for a message they did not make.
+ */
+function usableParts(parts: unknown, message: string): parts is SaidPart[] {
+  if (!Array.isArray(parts) || parts.length === 0 || !parts.every(validPart)) return false;
+  return parts.map((p) => inEnglish(p.key, p.values)).join(' ') === message;
+}
+
+/** An update's status in words (as its badge, where that is a name and not an instruction), for "The update is now …"; an unknown one as sent. */
+const STATUS_LABEL: Record<string, MessageKey> = {
+  ready: 'updateStatus.ready', analyzing: 'shared.analyzing', in_review: 'shared.readyForYourReview',
+  approved: 'updateStatus.approved', applying: 'shared.applying', done: 'done',
+};
+
+function wordPart(p: SaidPart): string {
+  const say = tr as unknown as (key: string, values?: Record<string, string | number>) => string;
+  if (p.key === 'server.run.updateNow' && typeof p.values?.['status'] === 'string' && STATUS_LABEL[p.values['status']]) {
+    return say(p.key, { ...p.values, status: say(STATUS_LABEL[p.values['status']]!) });
+  }
+  return say(p.key, p.values);
+}
 
 /**
  * A server message in the interface language from its parts; the English `fallback` when it has none (an older
- * server or record) or names a key this page does not know. `skip` leaves out parts shown another way (a quote).
+ * server or record), or parts that are damaged or no longer make it. `skip` leaves out parts shown another way.
  */
-export function saidText(parts: SaidPart[] | null | undefined, fallback: string, skip: string[] = []): string {
-  if (!knownParts(parts)) return fallback;
-  const say = tr as unknown as (key: string, values?: Record<string, string | number>) => string;
-  return parts.filter((p) => !skip.includes(p.key)).map((p) => say(p.key, p.values)).join(currentLocale() === 'ja' ? '' : ' ');
+export function saidText(parts: unknown, fallback: string, skip: string[] = []): string {
+  if (!usableParts(parts, fallback)) return fallback;
+  return parts.filter((p) => !skip.includes(p.key)).map(wordPart).join(currentLocale() === 'ja' ? '' : ' ');
 }
 
 /** What an AI tool said, quoted in a run's message: never translated, shown apart from the app's own words. */
 const QUOTED = ['server.run.claudeSaid', 'server.run.claudeStopped'];
 
 /** A run's message in the interface language, and what Claude Code said, to show quoted apart (null when nothing). */
-export function runText(run: { message: string; said?: SaidPart[] }): { text: string; quote: string | null } {
-  if (!knownParts(run.said)) return { text: run.message, quote: null };
+export function runText(run: { message: string; said?: unknown }): { text: string; quote: string | null } {
+  if (!usableParts(run.said, run.message)) return { text: run.message, quote: null };
   const quoted = run.said.find((p) => QUOTED.includes(p.key))?.values?.['said'];
   return { text: saidText(run.said, run.message, QUOTED), quote: quoted === undefined ? null : String(quoted) };
 }
