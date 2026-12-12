@@ -101,16 +101,21 @@ function usableParts(parts: unknown, message: string): parts is SaidPart[] {
 }
 
 /** An update's status in words (as its badge, where that is a name and not an instruction), for "The update is now …"; an unknown one as sent. */
-const STATUS_LABEL: Record<string, MessageKey> = {
-  ready: 'updateStatus.ready', analyzing: 'shared.analyzing', in_review: 'shared.readyForYourReview',
-  approved: 'updateStatus.approved', applying: 'shared.applying', done: 'done',
-};
+const STATUS_LABEL = new Map<string, MessageKey>([
+  ['ready', 'updateStatus.ready'], ['analyzing', 'shared.analyzing'], ['in_review', 'shared.readyForYourReview'],
+  ['approved', 'updateStatus.approved'], ['applying', 'shared.applying'], ['done', 'done'],
+]);
+
+/** Parts whose `reason` is an error the server sent as it is: a fixed one this page knows is said in its language. */
+const REASON_PARTS = new Set(['server.run.waitedNotStarted', 'server.digest.analysisNotStarted']);
 
 function wordPart(p: SaidPart): string {
   const say = tr as unknown as (key: string, values?: Record<string, string | number>) => string;
-  if (p.key === 'server.run.updateNow' && typeof p.values?.['status'] === 'string' && STATUS_LABEL[p.values['status']]) {
-    return say(p.key, { ...p.values, status: say(STATUS_LABEL[p.values['status']]!) });
-  }
+  const status = p.key === 'server.run.updateNow' ? p.values?.['status'] : undefined;
+  const label = typeof status === 'string' ? STATUS_LABEL.get(status) : undefined;
+  if (label) return say(p.key, { ...p.values, status: say(label) });
+  const reason = REASON_PARTS.has(p.key) ? p.values?.['reason'] : undefined;
+  if (typeof reason === 'string') return say(p.key, { ...p.values, reason: serverText(reason) });
   return say(p.key, p.values);
 }
 
@@ -159,4 +164,9 @@ export function sourceMissingText(source: { missing: string | null; missing_reas
     }
     default: return source.missing;
   }
+}
+
+/** What a "run now" answered, for its notice: a run that failed still answers 201, and is shown as an error. */
+export function routineRunNotice(run: { status: 'ok' | 'error'; message: string; said?: unknown }): { text: string; error: boolean } {
+  return { text: saidText(run.said, run.message), error: run.status === 'error' };
 }

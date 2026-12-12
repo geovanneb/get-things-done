@@ -1,4 +1,4 @@
-import { saidText, scheduleText, serverText } from '@/i18n/serverText';
+import { routineRunNotice, saidText, scheduleText, serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -44,12 +44,12 @@ export function MeetingDigestCard({ job, onEdit, onChanged }: { job: MeetingDige
   const drafts = job.queue.filter((m) => m.status === 'draft').length;
   const hours = Math.max(1, Math.round(settings.max_characters / CHARACTERS_PER_HOUR));
 
-  const act = async (kind: string, fn: () => Promise<string | void>) => {
+  const act = async (kind: string, fn: () => Promise<{ text: string; error?: boolean } | string | void>) => {
     setBusy(kind);
     setNotice(null);
     try {
-      const text = await fn();
-      if (text) setNotice({ text });
+      const result = await fn();
+      if (result) setNotice(typeof result === 'string' ? { text: result } : result);
       onChanged();
     } catch (err) {
       setNotice({ text: (err as Error).message, error: true });
@@ -110,7 +110,7 @@ export function MeetingDigestCard({ job, onEdit, onChanged }: { job: MeetingDige
       <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button size="sm" variant="secondary" loading={busy === 'run'} disabled={busy !== null || queued.length === 0}
           title={queued.length === 0 ? t('meetingDigest.theQueueIsEmpty') : t('meetingDigest.makeADigestFromThe')}
-          onClick={() => act('run', async () => { const run = await apiPost<RoutineRun>('/api/routines/meeting-digest/run'); return saidText(run.said, run.message); })}>
+          onClick={() => act('run', async () => routineRunNotice(await apiPost<RoutineRun>('/api/routines/meeting-digest/run')))}>
           {t('meetingDigest.makeDigestNow')}
         </Button>
         <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy !== null}>{t('settings')}</Button>

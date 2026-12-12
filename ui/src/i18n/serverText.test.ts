@@ -7,7 +7,7 @@ import { en } from '../../../server/src/i18n/en';
 import jaModule from '../../../server/src/i18n/ja';
 import { translator } from '../../../server/src/i18n/messages';
 import { setCurrentLanguage } from './current';
-import { cleanupItemTitle, runText, saidText, serverText, sourceMissingText, type SaidPart } from './serverText';
+import { cleanupItemTitle, routineRunNotice, runText, saidText, serverText, sourceMissingText, type SaidPart } from './serverText';
 
 // Loaded from CommonJS under tsx: the catalog may sit one `default` deeper.
 const ja = ((jaModule as unknown as { default?: typeof jaModule }).default ?? jaModule) as typeof jaModule;
@@ -45,13 +45,26 @@ assert.equal(said.quote, 'API Error: 529', 'what Claude Code said stays as it sa
 assert.equal(saidText([{ key: 'server.digest.openNotDone', values: { update: 'CU-2026-0004', count: 2 } }], 'Digest CU-2026-0004 is not done yet, so no new one was made; 2 meetings wait in the queue.'), ja['server.digest.openNotDone'].other.replace('{update}', 'CU-2026-0004').replace('{count}', '2'));
 // An update's status is named as its badge names it, not by its code.
 assert.equal(saidText([{ key: 'server.run.updateNow', values: { status: 'in_review' } }], 'The update is now "in_review".'), ja['server.run.updateNow'].replace('{status}', ja['shared.readyForYourReview']));
-assert.equal(saidText([{ key: 'server.run.updateNow', values: { status: 'odd' } }], 'The update is now "odd".'), ja['server.run.updateNow'].replace('{status}', 'odd'));
+for (const odd of ['odd', 'constructor', '__proto__', 'toString']) {
+  assert.equal(saidText([{ key: 'server.run.updateNow', values: { status: odd } }], `The update is now "${odd}".`), ja['server.run.updateNow'].replace('{status}', odd), `an unknown status is said as it is: ${odd}`);
+}
+// A fixed error the server sent as a reason is said in the interface language; an unknown one stays as it is.
+const signedOut = 'Claude Code is not signed in. Open a terminal, run claude, sign in, then try again.';
+assert.equal(saidText([{ key: 'server.run.waitedNotStarted', values: { reason: signedOut } }], `It waited for another run, then did not start: ${signedOut}`), ja['server.run.waitedNotStarted'].replace('{reason}', ja['server.notLoggedIn']));
+assert.equal(saidText([{ key: 'server.digest.analysisNotStarted', values: { update: 'CU-2026-0003', reason: signedOut } }], `The analysis of CU-2026-0003 could not start: ${signedOut} Start it from the digest's page.`), ja['server.digest.analysisNotStarted'].replace('{update}', 'CU-2026-0003').replace('{reason}', ja['server.notLoggedIn']));
+assert.equal(saidText([{ key: 'server.run.waitedNotStarted', values: { reason: 'spawn EACCES.' } }], 'It waited for another run, then did not start: spawn EACCES.'), ja['server.run.waitedNotStarted'].replace('{reason}', 'spawn EACCES.'));
+// A run that failed answers 201 too: its notice is an error.
+assert.deepEqual(routineRunNotice({ status: 'error', message: 'No digest was made.', said: [{ key: 'server.digest.noneMade' }] }), { text: ja['server.digest.noneMade'], error: true });
+assert.deepEqual(routineRunNotice({ status: 'ok', message: 'No meetings in the queue.' }), { text: 'No meetings in the queue.', error: false });
 // A System cleanup plan item of a meeting in the trash.
 assert.equal(cleanupItemTitle({ id: 'MQ-2026-0001', title: 'Weekly call (in the trash)', in_trash: true, name: 'Weekly call' }), 'Weekly call（ゴミ箱内）');
 assert.equal(cleanupItemTitle({ id: 'CU-2026-0001', title: 'Old update' }), 'Old update');
 // Why a meeting's file is gone, by code; the English text when the server sent none.
 assert.equal(sourceMissingText({ missing: 'Deleted: it is in the trash.', missing_reason: { code: 'in_trash' } }), ja['meetingSources.inTrash']);
-assert.ok(sourceMissingText({ missing: 'x', missing_reason: { code: 'removed_when_done', update_id: 'CU-2026-0002', at: '2026-11-02T10:00:00.000Z', before_kept: true } })!.startsWith('2026年11月2日'));
+// Local noon on the day asserted, so the day is the same in every time zone.
+const removedAt = new Date(2026, 10, 2, 12).toISOString();
+assert.equal(sourceMissingText({ missing: 'x', missing_reason: { code: 'removed_when_done', update_id: 'CU-2026-0002', at: removedAt, before_kept: true } }), ja['meetingSources.removedOnBeforeKept'].replace('{day}', '2026年11月2日').replace('{update_id}', 'CU-2026-0002'));
+assert.equal(sourceMissingText({ missing: 'x', missing_reason: { code: 'removed_when_done', update_id: 'CU-2026-0002', at: removedAt, before_kept: false } }), ja['meetingSources.removedOn'].replace('{day}', '2026年11月2日').replace('{update_id}', 'CU-2026-0002'));
 assert.equal(sourceMissingText({ missing: 'Removed when CU-2026-0002 was done.' }), 'Removed when CU-2026-0002 was done.');
 assert.equal(sourceMissingText({ missing: 'x', missing_reason: { code: 'not_kept_no_room' } }), ja['meetingSources.notKeptNoRoom']);
 assert.ok(sourceMissingText({ missing: 'x', missing_reason: { code: 'removed_for_voices', at: '2026-11-02T10:00:00.000Z' } })!.includes('2026年11月2日'));

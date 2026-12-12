@@ -1,4 +1,4 @@
-import { cleanupItemTitle, saidText, scheduleText } from '@/i18n/serverText';
+import { cleanupItemTitle, routineRunNotice, saidText, scheduleText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -80,12 +80,12 @@ export function SystemCleanupCard({ job, onEdit, onChanged }: { job: SystemClean
   const { settings, state } = job;
   const failed = state.last_status === 'error';
 
-  const act = async (kind: 'toggle' | 'run', fn: () => Promise<string | void>) => {
+  const act = async (kind: 'toggle' | 'run', fn: () => Promise<{ text: string; error?: boolean } | string | void>) => {
     setBusy(kind);
     setNotice(null);
     try {
-      const text = await fn();
-      if (text) setNotice({ text });
+      const result = await fn();
+      if (result) setNotice(typeof result === 'string' ? { text: result } : result);
       onChanged();
     } catch (err) {
       setNotice({ text: (err as Error).message, error: true });
@@ -132,7 +132,7 @@ export function SystemCleanupCard({ job, onEdit, onChanged }: { job: SystemClean
       <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button size="sm" variant="secondary" loading={busy === 'run'} disabled={busy !== null}
           title={t('systemCleanup.runItNowWithThe')}
-          onClick={() => act('run', async () => { const run = await apiPost<RoutineRun>('/api/routines/system-cleanup/run'); return saidText(run.said, run.message); })}>
+          onClick={() => act('run', async () => routineRunNotice(await apiPost<RoutineRun>('/api/routines/system-cleanup/run')))}>
           {t('systemCleanup.runNow')}
         </Button>
         <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy !== null}>{t('settings')}</Button>
