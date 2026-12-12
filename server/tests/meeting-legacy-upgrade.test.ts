@@ -280,7 +280,7 @@ test('an upgrade interrupted before its folder is in place is tried again; one a
     updates.upgradeLegacyMeeting(ID, 'MQ-2026-0003', { disk: roomy }),
     updates.upgradeLegacyMeeting(ID, 'MQ-2026-0003', { disk: roomy }),
   ]);
-  assert.deepEqual([again.result, twice.result], ['installed', 'waiting'], 'two at once: one settles it, the other finds it done');
+  assert.deepEqual([again.result, twice.result].sort(), ['installed', 'waiting'], 'two at once: one settles it, the other finds it done');
   assert.equal(await fsp.readFile(path.join(folderOf(ws, 'MQ-2026-0003'), 'meeting.json'), 'utf-8'), manifest);
   assert.deepEqual((await upgradesOf(ws)).filter((u) => u.meeting === 'MQ-2026-0003').length, 1);
 
@@ -544,4 +544,65 @@ test('the update schema describes every outcome the dashboard records, and refus
   assert.equal(validate(all), true, JSON.stringify(validate.errors));
   assert.equal(validate([{ meeting: 'M-01', at, result: 'done', skipped: [] }]), false, 'an unknown outcome');
   assert.equal(validate([{ meeting: 'M-01', at, result: 'installed', skipped: [{ name: 'a.md', reason: 'other' }] }]), false, 'an unknown reason');
+});
+
+test('a recording left out for lack of room is copied later, once there is room, with the same checks', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  const before = await snapshot(ws);
+  const first = await run(full);
+  assert.deepEqual(first.filter((r) => r.meeting === 'MQ-2026-0003').map((r) => r.result), ['installed', 'later'], 'upgraded text only, the recording waits');
+  assert.deepEqual((await run(full, '2026-12-01T11:00:00.000Z')).map((r) => r.result), ['later'], 'still no room: nothing changes');
+  let detail = await history.detail('MQ-2026-0003');
+  assert.deepEqual(detail.sources.find((s) => s.name === 'call.wav')!.retranscribable, false);
+
+  assert.deepEqual((await run(roomy, '2026-12-01T12:00:00.000Z')).map((r) => [r.meeting, r.result]), [['MQ-2026-0003', 'topped_up']]);
+  const folder = await readFolder(ws, 'MQ-2026-0003');
+  assert.ok(folder.state === 'ok');
+  assert.deepEqual(folder.manifest.audio, [{ name: 'MQ-2026-0003-call.wav', sha256: sha(WAV) }]);
+  assert.notEqual((await fsp.stat(path.join(folder.audioDir, 'MQ-2026-0003-call.wav'))).ino, (await fsp.stat(path.join(materials(ws), 'MQ-2026-0003-call.wav'))).ino, 'a copy, never a link');
+  assert.deepEqual(folder.manifest.migration!.skipped, [{ name: 'agenda.md', reason: 'shared' }]);
+  assert.deepEqual(folder.manifest.migration!.sources.map((s) => s.name), ['MQ-2026-0003-call.transcript.md', 'MQ-2026-0003-call.wav'], 'the receipt still covers the folder exactly');
+  assert.deepEqual((await upgradesOf(ws)).find((u) => u.meeting === 'MQ-2026-0003')!.skipped, [{ name: 'agenda.md', reason: 'shared' }]);
+  assert.deepEqual(await snapshot(ws), before, 'the update is as it was');
+  detail = await history.detail('MQ-2026-0003');
+  const wav = detail.sources.find((s) => s.name === 'call.wav')!;
+  assert.deepEqual([wav.retranscribable, detail.originals[0]!.audio_kept, detail.originals[0]!.timings], [true, true, false], 'Transcribe again is now offered, to make the voice stretches');
+  assert.deepEqual(await run(roomy, '2026-12-01T13:00:00.000Z'), [], 'done once');
+  // A later retry after a crash finds the receipt still exact.
+  await forget(ws, 'MQ-2026-0003');
+  assert.equal((await run(roomy, '2026-12-01T14:00:00.000Z')).find((r) => r.meeting === 'MQ-2026-0003')?.result, 'installed');
+});
+
+test('a recording that changed or left the update meanwhile is not topped up, and says why or nothing', async (t) => {
+  const ws = await workspace(t);
+  await legacyDigest(ws);
+  await run(full);
+  await fsp.writeFile(path.join(materials(ws), 'MQ-2026-0003-call.wav'), 'RIFF other fictional audio');
+  assert.deepEqual((await run(roomy, '2026-12-01T12:00:00.000Z')).map((r) => r.result), ['top_up_nothing']);
+  assert.deepEqual((await upgradesOf(ws)).find((u) => u.meeting === 'MQ-2026-0003')!.skipped, [{ name: 'agenda.md', reason: 'shared' }, { name: 'MQ-2026-0003-call.wav', reason: 'changed' }]);
+  assert.deepEqual(await updates.legacyTopUps(), [], 'not tried again');
+  const folder = await readFolder(ws, 'MQ-2026-0003');
+  assert.ok(folder.state === 'ok' && folder.manifest.audio.length === 0);
+
+  // Released while the copy runs: nothing is added from a choice that no longer holds.
+  const ws2 = await workspace(t);
+  await legacyDigest(ws2);
+  await run(full);
+  const during = await updates.topUpLegacyRecording(ID, 'MQ-2026-0003', { disk: roomy, afterCopy: async () => { await updates.keepMaterials(ID, false); } });
+  assert.deepEqual(during.result, 'waiting');
+  const after = await readFolder(ws2, 'MQ-2026-0003');
+  assert.ok(after.state === 'ok' && after.manifest.audio.length === 0 && !(await exists(path.join(after.audioDir, 'MQ-2026-0003-call.wav'))));
+  // Now gone from the update: the meeting is no longer waiting for it, and its page no longer says it will come.
+  assert.equal((await updates.topUpLegacyRecording(ID, 'MQ-2026-0003', { disk: roomy })).result, 'nothing');
+  assert.deepEqual(await updates.legacyTopUps(), []);
+  const skipped = (await history.detail('MQ-2026-0003')).upgrade;
+  assert.ok(skipped?.state === 'done' && !skipped.skipped.some((x) => x.reason === 'no_room'));
+
+  // A meeting in the trash is not topped up.
+  const ws3 = await workspace(t);
+  await legacyDigest(ws3);
+  await run(full);
+  await history.remove('MQ-2026-0003');
+  assert.deepEqual(await updates.legacyTopUps(), []);
 });

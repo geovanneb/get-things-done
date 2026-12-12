@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { deleteFolderMessage, rowSentences } from './meetingUpgrade';
+import { deleteFolderMessage, rowSentences, voiceNextStep } from './meetingUpgrade';
 import { translator, type Translate } from '../../../server/src/i18n/messages';
 // Catalogs imported statically: a dynamic import (loadCatalog) breaks under tsx on Node 20.
 import { en } from '../../../server/src/i18n/en';
@@ -30,6 +30,21 @@ for (const [locale, t] of locales) {
     assert.ok(!/\bgoes\b/.test(text) || locale === 'en', `${locale}: ${text}`);
     assert.ok(!text.includes('{'), `${locale}: ${text}`);
     assert.ok(text.includes('.situation-board/trash/'), locale);
+  }
+}
+// Remembering voices on an upgraded older meeting: the next step it can really take.
+const done = (skipped: { file: string; reason: 'no_room' | 'shared' }[] = []) => ({ state: 'done' as const, skipped });
+const original = (audio_kept: boolean, timings: boolean) => ({ file: 'MQ-2026-0003-call.wav', audio_kept, timings });
+assert.equal(voiceNextStep({ upgrade: done(), original: original(true, false), source: { retranscribable: true } }), 'transcribe_again');
+assert.equal(voiceNextStep({ upgrade: done(), original: original(true, false), source: { retranscribable: false } }), null, 'only an action that exists');
+assert.equal(voiceNextStep({ upgrade: done([{ file: 'MQ-2026-0003-call.wav', reason: 'no_room' }]), original: original(false, false), source: { retranscribable: false } }), 'after_copy');
+assert.equal(voiceNextStep({ upgrade: done(), original: original(false, false), source: undefined }), null, 'no recording to come');
+assert.equal(voiceNextStep({ upgrade: done(), original: original(true, true), source: { retranscribable: true } }), null, 'voices can be remembered already');
+assert.equal(voiceNextStep({ upgrade: null, original: original(true, false), source: { retranscribable: true } }), null, 'a newer meeting keeps its own wording');
+assert.equal(voiceNextStep({ upgrade: { state: 'pending' }, original: original(true, false), source: { retranscribable: true } }), null);
+for (const [locale, t] of locales) {
+  for (const key of ['meetingDetail.upgradeVoicesTranscribeAgain', 'meetingDetail.upgradeVoicesAfterCopy'] as const) {
+    assert.ok(t(key).trim() && (locale === 'en' || t(key) !== en[key]), `${locale}: ${key}`);
   }
 }
 console.log('meeting upgrade texts: ok');

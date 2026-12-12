@@ -27,3 +27,20 @@ export function deleteFolderMessage(t: Translate, values: { msg: string; onlyCop
     ? t('updateDetail.folderAndMeetingFoldersToTrash', { msg: values.msg, onlyCopy: values.onlyCopy })
     : t('updateDetail.folderToTrash', { msg: values.msg, onlyCopy: values.onlyCopy });
 }
+
+/**
+ * The next step to remember voices on an upgraded older meeting whose speaker stretches were not kept: `transcribe_again`
+ * when its recording is in the meeting's folder (Transcribe again with speaker detection makes them), `after_copy` while
+ * the recording waits for disk room to be copied there, null otherwise (a newer meeting, stretches kept, or no audio).
+ */
+export function voiceNextStep(input: {
+  upgrade: { state: 'pending' } | { state: 'done'; skipped: { file: string; reason: MeetingUpgradeSkip }[] } | null | undefined;
+  original: { file: string; audio_kept: boolean; timings: boolean } | null;
+  source: { retranscribable?: boolean } | undefined;
+}): 'transcribe_again' | 'after_copy' | null {
+  const { upgrade, original, source } = input;
+  if (upgrade?.state !== 'done' || !original || original.timings) return null;
+  if (original.audio_kept && source?.retranscribable) return 'transcribe_again';
+  if (!original.audio_kept && upgrade.skipped.some((x) => x.file === original.file && x.reason === 'no_room')) return 'after_copy';
+  return null;
+}
