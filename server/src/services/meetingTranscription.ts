@@ -18,12 +18,12 @@ import { WorkspaceService, withWorkspacePath } from './workspace';
 import { atomicWrite } from '../utils/atomicWrite';
 import { clock } from '../utils/transcript';
 import { fileInside } from '../utils/files';
-import { readFolder } from './meetingFolder';
+import { readFolder, SPEAKERS_FAILURE_TEXT, type SpeakersFailure } from './meetingFolder';
 import { convertToWav } from './transcription/convert';
 import { VoiceprintService } from './voiceprints/service';
 import type { RecordingVoice } from './transcription/engine';
 import type { SpeakerSuggestions } from './speakerData';
-import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, readVersionFile, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions } from './meetingVersions';
+import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, readVersionFile, recoverTranscriptions, requestIdentity, speakersTextProblem, stillTranscribing, waitingTranscriptions } from './meetingVersions';
 
 /**
  * Transcribes the recordings in the meeting queue, one at a time, on this computer.
@@ -793,14 +793,15 @@ export class MeetingTranscriptionService {
       // older dashboard, which knows no `only` and transcribes again in full): the claim leaves it as it is.
       const model = onlySpeakers ? SPEAKER_MODEL.id : await runnableModel(w.request.model);
       const recorded = onlySpeakers ? w.request.model : model;
+      // What this job is prepared for: claimed only if the request on disk is still that (see claimTranscription).
+      const expect = { only: w.request.only, base: w.request.base, model: w.request.model };
       const generation = randomUUID();
       const token = randomUUID();
       if (!await this.models.installedPath(model)) {
-        if (await claimTranscription(ws, w.id, identity, { generation, token, model: recorded, language: w.request.language })) {
+        if (await claimTranscription(ws, w.id, identity, { generation, token, model: recorded, language: w.request.language }, expect)) {
           try {
-            await failTranscription(ws, w.id, { generation, token }, onlySpeakers
-              ? 'The speaker model is not downloaded: download it in Settings > Transcription, then try again.'
-              : 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
+            if (onlySpeakers) await failTranscription(ws, w.id, { generation, token }, SPEAKERS_FAILURE_TEXT.speaker_model, 'speaker_model');
+            else await failTranscription(ws, w.id, { generation, token }, 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
           } catch (err) {
             // Not saved: recovery puts it back later; meanwhile it waits a while, and the others go on.
             setAside.set(path.join(w.dir, w.request.file), Date.now() + SET_ASIDE_MS);
@@ -810,7 +811,7 @@ export class MeetingTranscriptionService {
         continue;
       }
       const use = onlySpeakers ? { model, language: w.request.language, changes: [] as LanguageChange[] } : { model, ...languagesFor(model, w.request.language) };
-      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: onlySpeakers ? recorded : use.model, language: use.language });
+      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: onlySpeakers ? recorded : use.model, language: use.language }, expect);
       if (!claimed) continue;
       if (claimed.only === 'speakers') {
         return {
@@ -976,11 +977,18 @@ export class MeetingTranscriptionService {
   private async findSpeakersAgain(job: Job, base: string, transcript: string, wav: string, options: TranscribeOptions, identify: boolean): Promise<void> {
     // Read as the version lists it (hash checked): a transcript changed on disk is never relabelled as if it were that text.
     const text = await readVersionFile(job.workspace, job.meeting, base, transcript).catch(() => null);
-    if (text === null) throw new Error('The transcript whose speakers were to be found again cannot be read any more.');
+    if (text === null) throw speakersFailure('changed');
+    // The very text to relabel must have been made from the recording to be analysed: a request recovered from an
+    // older dashboard names its base only at claim, where it was never checked.
+    const folder = await readFolder(job.workspace, job.meeting);
+    const audio = folder.state === 'ok' ? folder.manifest.audio.find((a) => a.name === job.file) : undefined;
+    if (!audio) throw speakersFailure('changed');
+    const problem = speakersTextProblem(text, audio.sha256);
+    if (problem) throw speakersFailure(problem.reason);
     const found = await this.engine.findSpeakers(wav, { ...(options.signal ? { signal: options.signal } : {}), ...(options.onPhase ? { onPhase: options.onPhase } : {}), ...(identify ? { identify: true } : {}), ...(options.expected ? { expected: options.expected } : {}) });
     const relabelled = relabelTranscript(text, found.turns);
-    if (!relabelled) throw new Error('The transcript has no parts to put speakers on.');
-    if (!relabelled.labels.length) throw new Error('No voice was clear enough to tell the speakers apart; the transcript stays as it was.');
+    if (!relabelled) throw speakersFailure('not_this_recording');
+    if (!relabelled.labels.length) throw speakersFailure('no_clear_voice');
     job.relabelled = relabelled.markdown;
     job.voices = voicesOfLabels(found.turns, relabelled.labels, found.heard);
     if (identify) {
@@ -1074,9 +1082,15 @@ export class MeetingTranscriptionService {
       return;
     }
     if (job.only) {
-      if (error || job.relabelled === undefined) { await failTranscription(ws, job.meeting, job, error?.message ?? 'The speakers were not found.'); return; }
+      if (error || job.relabelled === undefined) {
+        // Saved as a reason and its plain wording, never the engine's own message, which may name local paths.
+        const reason = reasonOf(error);
+        if (reason === 'failed' && error) console.error(`[transcription] ${job.meeting}/${job.file}: finding speakers: ${error.message}`);
+        await failTranscription(ws, job.meeting, job, SPEAKERS_FAILURE_TEXT[reason], reason);
+        return;
+      }
       await publishTranscription(ws, job.meeting, job, {
-        content: Buffer.from(job.relabelled, 'utf-8'), model, language,
+        content: Buffer.from(job.relabelled, 'utf-8'), model, language, only: job.only,
         ...(job.voices?.length ? { speakers: { voices: VoiceprintService.stretches(job.voices), ...(job.suggestions?.items.length ? { suggestions: job.suggestions } : {}) } } : {}),
       });
       return;
@@ -1117,6 +1131,20 @@ export class MeetingTranscriptionService {
     while (active || ticking) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 20));
   }
+}
+
+/** A Find speakers again failure with its reason (see SpeakersFailure). */
+function speakersFailure(reason: SpeakersFailure): Error {
+  return Object.assign(new Error(SPEAKERS_FAILURE_TEXT[reason]), { reason });
+}
+
+/** The reason of a Find speakers again failure: its own, the engine's known ones, else `failed`. */
+function reasonOf(error: Error | null): SpeakersFailure {
+  const own = (error as { reason?: SpeakersFailure } | null)?.reason;
+  if (own) return own;
+  if (error && /speaker model is not downloaded/.test(error.message)) return 'speaker_model';
+  if (error && /too long for speaker detection/.test(error.message)) return 'too_long';
+  return 'failed';
 }
 
 /**

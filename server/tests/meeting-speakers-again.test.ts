@@ -138,7 +138,7 @@ test('Find speakers again adds a version with the same words and new labels, cho
   const asked = (await history.detail(ID)).transcription!;
   assert.equal(asked.model, 'whisper-large-v3-turbo', 'the request names a transcription model, for an older dashboard');
   assert.equal(asked.only_speakers, true);
-  assert.ok(asked.request_id);
+  assert.ok(asked.request);
   const run = speakerEngine();
   await new MeetingTranscriptionService(new MeetingDigestService(), modelsWith(), run.engine).tick();
   await MeetingTranscriptionService.settled();
@@ -167,7 +167,7 @@ test('Stop and Dismiss name the request the page showed: a stale one stops nothi
   const ws = await workspace(t);
   await reviewed(ws);
   await ask(ws);
-  const first = (await history.detail(ID)).transcription!.request_id!;
+  const first = (await history.detail(ID)).transcription!.request;
   await cancelTranscription(ws, ID, first);
   await ask(ws);
   const service = new MeetingTranscriptionService(new MeetingDigestService(), modelsWith(), speakerEngine().engine);
@@ -341,4 +341,159 @@ test('the meeting is checked before the speaker model: a recording it does not h
   await assert.rejects(history.transcribeAgain('MQ-2026-0099', { file: AUDIO, only: 'speakers' }), (err: { statusCode?: number }) => err.statusCode === 404);
   const detail = await history.detail(ID);
   assert.equal(detail.sources.find((s) => s.file === AUDIO)?.speakers_again_blocked, 'speaker_model', 'shown with the reason it cannot run yet');
+});
+
+/** Rewrites meeting.json as an older dashboard does: the request without `only` and `base`, everything else kept. */
+async function olderWrite(ws: string, change: (raw: { transcribe: Record<string, unknown>; current: string }) => void = () => {}): Promise<void> {
+  const file = path.join(ws, 'meetings', ID, 'meeting.json');
+  const raw = JSON.parse(await fsp.readFile(file, 'utf-8')) as { transcribe: Record<string, unknown>; current: string };
+  delete raw.transcribe['only']; delete raw.transcribe['base'];
+  change(raw);
+  await fsp.writeFile(file, JSON.stringify(raw));
+}
+
+/** Words of another transcript of the same recording, as a correction would leave them. */
+const CORRECTED = MADE.replace('Ask Dual Line for a quote.', 'Ask Dual Lane for a quote.');
+
+test('an older dashboard rewriting the request while the job runs never mixes two versions in the result', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => { started = resolve; });
+  let go!: () => void;
+  const gate = new Promise<void>((resolve) => { go = resolve; });
+  const engine = {
+    findSpeakers: async () => { started(); await gate; return { turns: TURNS, heard: [], seconds: 15 }; },
+  } as unknown as TranscriptionEngine;
+  const service = new MeetingTranscriptionService(new MeetingDigestService(), modelsWith(), engine);
+  await service.tick();
+  await running;
+  // Meanwhile: another version is chosen, with other words and notes, by a dashboard that drops the request's mark.
+  await addVersion(ws, {}, { [TRANSCRIPT]: CORRECTED, 'MQ-2026-0003-notes.md': 'Corrected fictional notes' });
+  await olderWrite(ws);
+  go();
+  await MeetingTranscriptionService.settled();
+  const m = await manifest(ws);
+  const v3 = m.versions[2]!;
+  assert.deepEqual([v3.id, v3.only_speakers, v3.base], ['v3', true, 'v1']);
+  const dir = path.join(ws, 'meetings', ID, 'v3');
+  assert.equal(await fsp.readFile(path.join(dir, 'MQ-2026-0003-notes.md'), 'utf-8'), 'Fictional notes', 'v1\'s notes');
+  assert.match(await fsp.readFile(path.join(dir, TRANSCRIPT), 'utf-8'), /Ask Dual Line/, 'v1\'s words');
+});
+
+test('a file of the base that is gone fails the request once; it is not run again', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  await fsp.rm(path.join(ws, 'meetings', ID, 'v1', 'MQ-2026-0003-notes.md'));
+  const run = speakerEngine();
+  const m = await tick(ws, run.engine);
+  assert.deepEqual([m.transcribe?.status, m.transcribe?.reason], ['failed', 'changed']);
+  await tick(ws, run.engine);
+  assert.equal(run.calls.length, 1, 'never run again by itself');
+  assert.equal((await manifest(ws)).versions.length, 1);
+});
+
+test('a request rewritten between listing and claiming is prepared again as it is now: never the speaker model for a transcription', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  let rewritten = false;
+  const models = {
+    readSettings: async () => ({ model: 'whisper-large-v3-turbo', language: 'auto' }),
+    installedPath: async (id: string) => {
+      // The claim's model check for speakers only: an older dashboard rewrites the request right then.
+      if (id === SPEAKER_MODEL.id && !rewritten) { rewritten = true; await olderWrite(ws); }
+      return '/fictional/model';
+    },
+  } as unknown as TranscriptionModelService;
+  const used: string[] = [];
+  const engine = {
+    findSpeakers: async () => { throw new Error('the request is no longer speakers only'); },
+    transcribeWithSpeakers: async (_wav: string, o: { model?: string; onSegment?: (x: unknown) => void }) => {
+      used.push(o.model ?? '');
+      o.onSegment?.({ start: 0, end: 1, text: 'Fictional words.' });
+      return { segments: [{ start: 0, end: 1, text: 'Fictional words.' }], seconds: 1, load_ms: 1, speaker_note: null, voices: [] };
+    },
+  } as unknown as TranscriptionEngine;
+  let m = await tick(ws, engine, models);
+  assert.equal(m.transcribe?.status, 'pending', 'left waiting, not claimed as what it was');
+  m = await tick(ws, engine, models);
+  assert.deepEqual(used, ['whisper-large-v3-turbo']);
+  assert.equal(m.versions[1]?.only_speakers, undefined, 'transcribed again in full');
+});
+
+test('the version the page showed must still be current when Find speakers again is asked for', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  const installed = Models.prototype.installedPath;
+  Models.prototype.installedPath = async () => '/fictional/model';
+  t.after(() => { Models.prototype.installedPath = installed; });
+  await addVersion(ws, {}, { [TRANSCRIPT]: CORRECTED, 'MQ-2026-0003-notes.md': 'Fictional notes' });
+  // The page showed v1; another window chose v2 before the click.
+  await assert.rejects(history.transcribeAgain(ID, { file: AUDIO, only: 'speakers', version: 'v1' }),
+    (err: { statusCode?: number; message: string }) => err.statusCode === 409 && /changed meanwhile/.test(err.message));
+  assert.equal((await manifest(ws)).transcribe, undefined, 'nothing asked');
+  await assert.rejects(history.transcribeAgain(ID, { file: AUDIO, only: 'speakers', version: '../v1' }), (err: { statusCode?: number }) => err.statusCode === 400);
+  await history.transcribeAgain(ID, { file: AUDIO, only: 'speakers', version: 'v2' });
+  assert.equal((await manifest(ws)).transcribe?.base, 'v2');
+});
+
+test('a recovered request whose base was made from another recording is refused before speaker detection', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await addVersion(ws, {}, { [TRANSCRIPT]: audioTranscriptMarkdown(AUDIO, sha('another recording'), 'whisper-large-v3-turbo', 'auto', 15, [{ start: 0, end: 2, text: 'Other words.' }], true), 'MQ-2026-0003-notes.md': 'Fictional notes' });
+  // Saved before requests named a transcription model, and rewritten without its mark: its base is chosen at claim.
+  await requestTranscription(ws, ID, { file: AUDIO, transcript: TRANSCRIPT, model: SPEAKER_MODEL.id, language: 'auto', speakers: true });
+  const run = speakerEngine();
+  const m = await tick(ws, run.engine);
+  assert.deepEqual([m.transcribe?.status, m.transcribe?.reason], ['failed', 'not_this_recording']);
+  assert.equal(run.calls.length, 0, 'no speaker detection ran');
+  assert.equal(m.versions.length, 2);
+});
+
+test('an engine failure is saved as a reason and plain words: its own message, with local paths, stays out of the meeting', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  const engine = { findSpeakers: async () => { throw new Error('The transcription engine stopped unexpectedly (exit code 1). /Users/fictional-person/models/segmentation.onnx'); } } as unknown as TranscriptionEngine;
+  const m = await tick(ws, engine);
+  assert.deepEqual([m.transcribe?.status, m.transcribe?.reason], ['failed', 'failed']);
+  assert.doesNotMatch(await fsp.readFile(path.join(ws, 'meetings', ID, 'meeting.json'), 'utf-8'), /fictional-person/);
+  const detail = (await history.detail(ID)).transcription!;
+  assert.deepEqual([detail.reason, detail.error], ['failed', 'Speaker detection failed. Try again.']);
+});
+
+test('HTTP: Stop names one request or none; anything else is refused and the request is left as it is', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  const express = (await import('express')).default;
+  const { registerRoutes } = await import('../src/routes');
+  const { errorHandler } = await import('../src/middleware/errorHandler');
+  const app = express();
+  app.use(express.json());
+  registerRoutes(app);
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/meetings/${ID}/transcriptions`;
+  const stop = (query = '') => fetch(`${base}${query}`, { method: 'DELETE' }).then((r) => r.status);
+  const post = (body: unknown) => fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.status);
+
+  await ask(ws);
+  const first = (await manifest(ws)).transcribe!.request_id!;
+  assert.equal(await stop(`?request=${first}`), 204, 'the request the page showed');
+  await ask(ws);
+  const now = (await manifest(ws)).transcribe!.request_id!;
+  assert.equal(await stop('?request='), 400, 'empty');
+  assert.equal(await stop(`?request=${first}&request=${now}`), 400, 'repeated');
+  assert.equal(await stop(`?request=${first}`), 409, 'stale');
+  assert.equal((await manifest(ws)).transcribe?.request_id, now, 'the newer request is still there');
+  assert.equal(await stop(), 204, 'none named: whatever is there (older pages)');
+  assert.equal((await manifest(ws)).transcribe, undefined);
+
+  assert.equal(await post({ file: AUDIO, only: 'everything' }), 400);
+  assert.equal(await post({ file: AUDIO, only: 'speakers', version: 7 }), 400);
 });

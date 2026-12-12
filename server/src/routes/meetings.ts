@@ -86,8 +86,11 @@ router.post('/:id/transcriptions', async (req: Request, res: Response) => {
 // that failed. With `request` (the detail's transcription.request), only that very one: a stale one is refused (409).
 router.delete('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
+  // The request the page showed: a newer one is never stopped or dismissed in its place.
+  // Absent: whatever is there (older pages). Present, it must be one plain id: anything else is refused, never taken
+  // as absent, so a stale page cannot stop a newer request by sending it malformed.
   const request = req.query['request'];
-  if (request !== undefined && typeof request !== 'string') { res.status(400).json({ error: 'Bad Request', message: 'Invalid request: use the one the meeting shows' }); return; }
+  if (request !== undefined && (typeof request !== 'string' || !request)) { res.status(400).json({ error: 'Bad Request', message: 'Invalid request: use the one the meeting shows' }); return; }
   await service.detail(id);
   await transcription.stopFolder(id, request);
   res.status(204).send();

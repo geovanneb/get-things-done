@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { createHash, randomUUID } from 'crypto';
-import { meetingsRoot, place, readFolder, withRecordFill, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
+import { meetingsRoot, place, readFolder, withRecordFill, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type SpeakersFailure, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
 import { confirmedNames, fillNames, MAX_SPEAKER_NAMES, parseSpeakerNames, SPEAKER_LABEL, transcriptSpeakers, type ConfirmedSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { isMeetingId } from './meetingLibrary';
 import { hashFile } from '../utils/fileHash';
@@ -76,9 +76,11 @@ export function endTranscriptionJob(generation: string): void {
 const nextVersionId = (m: FolderManifest) => `v${Math.max(...m.versions.map((v) => Number(v.id.slice(1)))) + 1}`;
 
 /** Asks for one recording of the meeting to be transcribed again. Refused while another one waits or runs. */
-export async function requestTranscription(ws: string, id: string, input: Omit<TranscribeRequest, 'status' | 'requested_at'>): Promise<FolderManifest> {
+export async function requestTranscription(ws: string, id: string, input: Omit<TranscribeRequest, 'status' | 'requested_at'>, expectedVersion?: string): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
     const m = folder.manifest;
+    // The version the page showed when the user confirmed: another window may have chosen another one since.
+    if (expectedVersion !== undefined && expectedVersion !== m.current) throw httpError(409, 'The transcript shown changed meanwhile; look again');
     const t = m.transcribe;
     if (t && t.status !== 'failed') throw httpError(409, 'A transcription of this meeting already waits or runs: stop it first');
     const audio = m.audio.find((a) => a.name === input.file);
@@ -95,6 +97,21 @@ export async function requestTranscription(ws: string, id: string, input: Omit<T
     await writeManifest(folder, next);
     return next;
   });
+}
+
+/**
+ * Why the words of `text` cannot be given new speakers from the recording whose hash is `audioSha`, or null when they
+ * can: a transcript this app made from that very recording, with timed parts, not longer than speaker detection
+ * takes. Asked of the transcript shown, and again of the exact text a job is about to relabel.
+ */
+export function speakersTextProblem(text: string, audioSha: string): { problem: string; reason: SpeakersFailure } | null {
+  const source = transcriptSource(text);
+  const seconds = transcriptSeconds(text);
+  if (source === null) return { reason: 'not_this_recording', problem: 'The transcript shown now was not made on this computer from a recording, so its speakers cannot be found again: use Transcribe again.' };
+  if (source !== audioSha) return { reason: 'not_this_recording', problem: 'The transcript shown now was made from another recording, so its speakers cannot be found again: use Transcribe again.' };
+  if (transcriptParts(text) === 0) return { reason: 'not_this_recording', problem: 'The transcript shown now has no timed parts to put speakers on: use Transcribe again.' };
+  if (seconds !== null && seconds > MAX_SPEAKER_SECONDS) return { reason: 'too_long', problem: `The recording is longer than ${MAX_SPEAKER_SECONDS / 3600} hours, too long for speaker detection.` };
+  return null;
 }
 
 /** Why the speakers of a transcript cannot be found again, when they cannot (see `speakersAgainCheck`). */
@@ -120,15 +137,9 @@ export async function speakersAgainCheck(folder: Folder, audio: { name: string; 
   const known = cached ? checked.get(key) : undefined;
   if (known) return known;
   const text = listed ? await versionReader(folder, folder.version)(transcript).catch(() => null) : null;
-  const source = text === null ? null : transcriptSource(text);
-  const seconds = text === null ? null : transcriptSeconds(text);
-  const too_long = seconds !== null && seconds > MAX_SPEAKER_SECONDS;
-  const problem = text === null ? 'The transcript shown now cannot be read, so its speakers cannot be found again.'
-    : source === null ? 'The transcript shown now was not made on this computer from a recording, so its speakers cannot be found again: use Transcribe again.'
-      : source !== audio.sha256 ? 'The transcript shown now was made from another recording, so its speakers cannot be found again: use Transcribe again.'
-        : transcriptParts(text) === 0 ? 'The transcript shown now has no timed parts to put speakers on: use Transcribe again.'
-          : too_long ? `The recording is longer than ${MAX_SPEAKER_SECONDS / 3600} hours, too long for speaker detection.` : null;
-  const result = { problem, too_long };
+  const found = text === null ? null : speakersTextProblem(text, audio.sha256);
+  const result = text === null ? { problem: 'The transcript shown now cannot be read, so its speakers cannot be found again.', too_long: false }
+    : { problem: found?.problem ?? null, too_long: found?.reason === 'too_long' };
   if (text !== null) {
     if (checked.size >= MAX_CHECKED) checked.clear();
     checked.set(key, result);
@@ -187,10 +198,14 @@ export async function waitingTranscriptions(ws: string): Promise<{ id: string; r
  * asked for again in between is another request, never claimed on the first one's behalf. Returns the request as
  * claimed, which the job is built from; null when it no longer waits.
  */
-export async function claimTranscription(ws: string, id: string, identity: string, job: { generation: string; token: string; model: string; language: string }): Promise<TranscribeRequest | null> {
+export async function claimTranscription(ws: string, id: string, identity: string, job: { generation: string; token: string; model: string; language: string },
+  /** What the job was prepared for, from the request as listed: another dashboard may have rewritten it since. */
+  expect?: Pick<TranscribeRequest, 'only' | 'base' | 'model'>): Promise<TranscribeRequest | null> {
   return withFolder(ws, id, async (folder) => {
     const t = folder.manifest.transcribe;
     if (t?.status !== 'pending' || requestIdentity(t) !== identity) return null;
+    // Rewritten meanwhile (an older dashboard drops `only` and `base`): left waiting, to be prepared again as it is now.
+    if (expect && (t.only !== expect.only || t.base !== expect.base || t.model !== expect.model)) return null;
     // The recording must still be the one kept: a changed one fails on its own, the others go on.
     const audio = folder.manifest.audio.find((a) => a.name === t.file);
     const full = audio ? await fileInside(folder.audioDir, audio.name).catch(() => null) : null;
@@ -246,12 +261,12 @@ export async function giveBackTranscription(ws: string, id: string, job: { gener
  * Records why this job's transcription failed, if it is still this job's. False when it is not; an error when that
  * could not be saved (the folder locked or unwritable), so the job is set aside instead of tried again at once.
  */
-export async function failTranscription(ws: string, id: string, job: { generation: string; token: string }, error: string): Promise<boolean> {
+export async function failTranscription(ws: string, id: string, job: { generation: string; token: string }, error: string, reason?: SpeakersFailure): Promise<boolean> {
   return withFolder(ws, id, async (folder) => {
     const t = folder.manifest.transcribe;
     if (!t || !ours(t, job)) return false;
-    const { generation: _g, owner: _o, ...rest } = t;
-    await writeManifest(folder, { ...folder.manifest, transcribe: { ...rest, status: 'failed', error } });
+    const { generation: _g, owner: _o, reason: _r, ...rest } = t;
+    await writeManifest(folder, { ...folder.manifest, transcribe: { ...rest, status: 'failed', error, ...(reason ? { reason } : {}) } });
     return true;
   }).catch(unlessGone);
 }
@@ -265,6 +280,11 @@ export async function publishTranscription(ws: string, id: string, job: { genera
   content: Buffer; model: string; language: string;
   /** Speakers told apart: where each speaks alone, and suggestions from remembered voices. */
   speakers?: Pick<VersionSpeakers, 'voices' | 'suggestions'>;
+  /**
+   * Find speakers again, as the job claimed it: the version whose words it relabelled. Taken from the job, never from
+   * the request on disk, which an older dashboard may have rewritten without it while the job ran.
+   */
+  only?: { base: string };
 }): Promise<string | null> {
   return withFolder(ws, id, async (folder) => {
     const m = folder.manifest;
@@ -272,16 +292,12 @@ export async function publishTranscription(ws: string, id: string, job: { genera
     if (!t || !ours(t, job)) return null;
     const audio = m.audio.find((a) => a.name === t.file);
     const full = audio ? await fileInside(folder.audioDir, audio.name).catch(() => null) : null;
-    if (!audio || !full || (await hashFile(full)).sha256 !== audio.sha256) {
-      await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: 'The recording changed or went missing while it was being transcribed.' } });
-      return null;
-    }
+    const only = result.only;
+    const failed = async (error: string) => { await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error, ...(only ? { reason: 'changed' as const } : {}) } }); return null; };
+    if (!audio || !full || (await hashFile(full)).sha256 !== audio.sha256) return failed('The recording changed or went missing while it was being transcribed.');
     // Find speakers again keeps the words of the version it relabelled; versions never change, so that one is still it.
-    const base = t.only === 'speakers' ? m.versions.find((v) => v.id === t.base) : m.versions.find((v) => v.id === m.current)!;
-    if (!base) {
-      await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: 'The version whose speakers were found again is gone.' } });
-      return null;
-    }
+    const base = only ? m.versions.find((v) => v.id === only.base) : m.versions.find((v) => v.id === m.current)!;
+    if (!base) return failed('The version whose speakers were found again is gone.');
     const id_ = nextVersionId(m);
     const draft = path.join(folder.dir, `.${id_}.${randomUUID()}.draft`);
     try {
@@ -289,13 +305,17 @@ export async function publishTranscription(ws: string, id: string, job: { genera
       const files: FolderVersion['files'] = [];
       for (const f of base.files) {
         if (f.name === t.transcript) continue;
-        // From the base version's own folder: for Find speakers again it may not be the current one.
-        const sha = await place(path.join(folder.dir, base.id, f.name), path.join(draft, f.name), f.sha256);
-        if (!sha) {
-          // Changed or gone on disk: running it again would fail the same way, so it fails now and says why.
-          await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: `${f.name} of ${base.id} changed or went missing, so it could not be carried over to the new version.` } });
-          return null;
-        }
+        // From the base version's own folder (for Find speakers again it may not be the current one), as a plain file
+        // inside it. Changed or gone on disk, it would fail the same way every time: it fails now and says why.
+        const gone = () => failed(`${f.name} of ${base.id} changed or went missing, so it could not be carried over to the new version.`);
+        const source = await fileInside(path.join(folder.dir, base.id), f.name).catch(() => null);
+        if (!source || !(await fsp.lstat(source).then((st) => st.isFile(), () => false))) return gone();
+        const sha = await place(source, path.join(draft, f.name), f.sha256).catch(async (err: NodeJS.ErrnoException) => {
+          // Gone during the copy is the same; a failure to write the new version is not, and stays an error.
+          if (!(await fsp.lstat(source).then((st) => st.isFile(), () => false))) return null;
+          throw err;
+        });
+        if (!sha) return gone();
         files.push({ name: f.name, sha256: sha });
       }
       await fsp.writeFile(path.join(draft, t.transcript), result.content, { flag: 'wx' });
@@ -312,8 +332,8 @@ export async function publishTranscription(ws: string, id: string, job: { genera
       await writeManifest(folder, {
         ...rest,
         versions: [...m.versions, {
-          id: id_, at: new Date().toISOString(), made_from: 'transcription', model: result.model, language: t.only === 'speakers' ? base.language ?? result.language : result.language,
-          from: { name: audio.name, sha256: audio.sha256 }, ...(t.only === 'speakers' ? { only_speakers: true as const, base: base.id } : {}), files, ...(speakers ? { speakers } : {}),
+          id: id_, at: new Date().toISOString(), made_from: 'transcription', model: result.model, language: only ? base.language ?? result.language : result.language,
+          from: { name: audio.name, sha256: audio.sha256 }, ...(only ? { only_speakers: true as const, base: base.id } : {}), files, ...(speakers ? { speakers } : {}),
         }],
       });
       return id_;

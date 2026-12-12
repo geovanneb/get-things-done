@@ -1277,7 +1277,9 @@ export interface MeetingDetail {
     /** Find speakers again rather than a new transcription. */
     only_speakers?: boolean;
     /** Which request this is: named by Stop and Dismiss, so a newer request is never stopped in its place. */
-    request: string } | null;
+    request: string;
+    /** Why Find speakers again failed, worded by the page. */
+    reason?: 'no_clear_voice' | 'speaker_model' | 'too_long' | 'changed' | 'not_this_recording' | 'failed' | null } | null;
   /** The speakers of each recording's original transcript in the reviewed version. Absent from older dashboards. */
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */

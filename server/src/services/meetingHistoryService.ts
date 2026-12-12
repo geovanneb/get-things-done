@@ -6,7 +6,7 @@ import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
-import { meetingFiles, originalSeeds, plainFilesIn, type FolderState, type OriginalSpeakers } from './meetingFolder';
+import { meetingFiles, originalSeeds, plainFilesIn, type FolderState, type OriginalSpeakers, type SpeakersFailure } from './meetingFolder';
 import { chooseVersion, dismissOriginalSuggestion, nameOriginalSpeakers, openOriginalSuggestions, openSuggestions, readVersionFile, requestIdentity, requestTranscription, speakersAgainCheck } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
@@ -131,7 +131,9 @@ export interface MeetingDetail {
    * Transcribe again (or with `only_speakers`, Find speakers again): waiting, running or failed; null when none.
    * `request`: which request this is, sent back with Stop or Dismiss, so a stale page never stops a newer one.
    */
-  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null; only_speakers: boolean; request: string } | null;
+  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null; only_speakers: boolean; request: string;
+    /** Why Find speakers again failed, as a code the page words itself; null otherwise. */
+    reason: SpeakersFailure | null } | null;
   /** The speakers of each recording's original transcript in the reviewed version, to name (see OriginalSpeakersView). */
   originals: OriginalSpeakersView[];
 }
@@ -510,6 +512,7 @@ export class MeetingHistoryService {
         ? {
           file: folder.manifest.transcribe.file, model: folder.manifest.transcribe.model, status: folder.manifest.transcribe.status, error: folder.manifest.transcribe.error ?? null,
           started_at: folder.manifest.transcribe.started_at ?? null, only_speakers: folder.manifest.transcribe.only === 'speakers', request: requestIdentity(folder.manifest.transcribe),
+          reason: folder.manifest.transcribe.reason ?? null,
         }
         : null,
       // Only while its text is here: a meeting in the trash names nothing.
@@ -598,7 +601,7 @@ export class MeetingHistoryService {
   async transcribeAgain(id: string, input: unknown): Promise<void> {
     const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
     const asked = topLevelName(body['file'] as string);
-    if (body['only'] !== undefined) return this.findSpeakersAgain(id, asked, body['only']);
+    if (body['only'] !== undefined) return this.findSpeakersAgain(id, asked, body['only'], body['version']);
     const model = body['model'];
     if (typeof model !== 'string' || !CATALOG.some((m) => m.id === model)) throw httpError(400, 'Invalid model: use one of Settings > Transcription');
     const models = new TranscriptionModelService();
@@ -618,8 +621,10 @@ export class MeetingHistoryService {
    * Find speakers again (#481): only the speakers of a kept recording are found again, and put on the lines of the
    * transcript shown now; the words stay. Needs the speaker model, and a transcript made from this very recording.
    */
-  private async findSpeakersAgain(id: string, asked: string, only: unknown): Promise<void> {
+  private async findSpeakersAgain(id: string, asked: string, only: unknown, version: unknown): Promise<void> {
     if (only !== 'speakers') throw httpError(400, 'Invalid only: use speakers');
+    // The version the page showed: its words are the ones the user agreed to keep.
+    if (version !== undefined && (typeof version !== 'string' || !/^v\d{1,4}$/.test(version))) throw httpError(400, 'Invalid version: the one the page shows, like v2');
     // The meeting and its recording first, so a deleted or unknown one says so whatever is downloaded.
     const { update, meeting } = await this.held(id);
     if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
@@ -633,7 +638,7 @@ export class MeetingHistoryService {
     const settings = await models.readSettings();
     await requestTranscription(workspace.getWorkspacePath(), id, {
       file: asked, transcript: transcriptOf(update, asked), model: await runnableModel(settings.model), language: settings.language, speakers: true, only: 'speakers',
-    });
+    }, version as string | undefined);
   }
 
   async chooseVersion(id: string, version: unknown): Promise<void> {

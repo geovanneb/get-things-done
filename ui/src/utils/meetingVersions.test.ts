@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translator } from '../../../server/src/i18n/messages';
 import { en } from '../../../server/src/i18n/en';
 import * as jaModule from '../../../server/src/i18n/ja';
-import { canFindSpeakersAgain, findSpeakersBlocked, stopToasts, stopTranscriptionUrl, transcriptionBody, transcriptionTitle, versionLine } from './meetingVersions';
+import { canFindSpeakersAgain, findSpeakersBlocked, findSpeakersBody, speakersFailure, stopToasts, stopTranscriptionUrl, transcriptionBody, transcriptionTitle, versionLine } from './meetingVersions';
 import type { MeetingDetail } from '@/types';
 import type { Catalog } from '../../../server/src/i18n/messages';
 
@@ -53,7 +53,17 @@ assert.equal(transcriptionTitle(t, { status: 'failed', only_speakers: true }, 's
 assert.equal(transcriptionTitle(t, { status: 'running', only_speakers: false }, 'Whisper Base', ''), 'Transcribing again with Whisper Base');
 assert.equal(transcriptionTitle(translator(ja, 'ja'), { status: 'pending', only_speakers: true }, '', ''), '話者の再検出を待っています', 'in the interface language');
 
+// Find speakers again names the version shown, so one chosen elsewhere meanwhile is refused.
+assert.deepEqual(findSpeakersBody('call.wav', [{ id: 'v1', current: false }, { id: 'v2', current: true }]), { file: 'call.wav', only: 'speakers', version: 'v2' });
+assert.deepEqual(findSpeakersBody('call.wav', []), { file: 'call.wav', only: 'speakers' });
+
+// A failure is worded from its reason, in the interface language; an older request keeps its own words.
+assert.equal(speakersFailure(t, { reason: 'no_clear_voice', error: 'x' }), 'No voice was clear enough to tell the speakers apart.');
+assert.equal(speakersFailure(translator(ja, 'ja'), { reason: 'no_clear_voice', error: 'No voice was clear enough' }), '話者を区別できるほどはっきりした声がありませんでした。');
+assert.equal(speakersFailure(t, { reason: 'failed', error: 'stopped (/Users/fictional/x)' }), 'Speaker detection failed. Try again.');
+assert.equal(speakersFailure(t, { reason: null, error: 'Older words.' }), 'Older words.');
+
 // Every catalog has the new words.
-for (const key of ['meetingVersions.findSpeakersAgain', 'meetingVersions.findSpeakersAgainHint', 'meetingVersions.speakersFoundAgain', 'meetingVersions.whenItIsDoneSpeakers', 'meetingVersions.downloadTheSpeakerModelFirst', 'meetingVersions.tooLongForSpeakerDetection', 'meetingVersions.stoppedNothingKept'] as const) assert.ok(en[key] && ja[key], key);
+for (const key of ['meetingVersions.findSpeakersAgain', 'meetingVersions.findSpeakersAgainHint', 'meetingVersions.speakersFoundAgain', 'meetingVersions.whenItIsDoneSpeakers', 'meetingVersions.downloadTheSpeakerModelFirst', 'meetingVersions.tooLongForSpeakerDetection', 'meetingVersions.stoppedNothingKept', 'meetingVersions.reasonNoClearVoice', 'meetingVersions.reasonChanged', 'meetingVersions.reasonNotThisRecording', 'meetingVersions.reasonFailed', 'meetingVersions.findSpeakersAgainConfirmMessage'] as const) assert.ok(en[key] && ja[key], key);
 
 console.log('meetingVersions: ok');

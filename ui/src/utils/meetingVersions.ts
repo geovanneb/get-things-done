@@ -32,6 +32,25 @@ export function versionLine(t: Translate, v: Pick<Version, 'made_from' | 'model'
   return t('meetingVersions.asReviewed', { when });
 }
 
+/** The body of Find speakers again for the version shown: a version chosen elsewhere since is refused, never relabelled. */
+export function findSpeakersBody(file: string, versions: Pick<Version, 'id' | 'current'>[]): { file: string; only: 'speakers'; version?: string } {
+  const shown = versions.find((v) => v.current)?.id;
+  return { file, only: 'speakers', ...(shown ? { version: shown } : {}) };
+}
+
+/** Why Find speakers again failed, in the interface language when the reason is known. */
+export function speakersFailure(t: Translate, transcription: Pick<Transcription, 'reason' | 'error'>): string {
+  switch (transcription.reason) {
+    case 'no_clear_voice': return t('meetingVersions.reasonNoClearVoice');
+    case 'speaker_model': return t('meetingVersions.downloadTheSpeakerModelFirst');
+    case 'too_long': return t('meetingVersions.tooLongForSpeakerDetection');
+    case 'changed': return t('meetingVersions.reasonChanged');
+    case 'not_this_recording': return t('meetingVersions.reasonNotThisRecording');
+    case 'failed': return t('meetingVersions.reasonFailed');
+    default: return transcription.error ?? t('meetingVersions.itFailed');
+  }
+}
+
 /** The text of the notice of a request that waits or runs. Find speakers again works on the transcript shown. */
 export function transcriptionBody(t: Translate, transcription: Pick<Transcription, 'status' | 'only_speakers'>): string {
   if (transcription.status !== 'running') return t('meetingVersions.itStartsWhenTheMeetings');

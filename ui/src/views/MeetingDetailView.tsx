@@ -35,7 +35,7 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
-import { canFindSpeakersAgain, findSpeakersBlocked, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
+import { canFindSpeakersAgain, findSpeakersBlocked, findSpeakersBody, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
@@ -395,8 +395,9 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const recordOwner = h.record_owner?.update_id ?? h.update_id;
   // Find speakers again (#481): the same words, new speaker labels, as a new version the user chooses.
   const findSpeakers = async (file: string) => {
-    const ok = await confirm({ title: t('meetingVersions.findSpeakersAgain'), message: t('meetingVersions.findSpeakersAgainHint'), confirmLabel: t('meetingVersions.findSpeakersAgainConfirm') });
-    if (ok) void run(() => apiPost(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`, { file, only: 'speakers' }).then(() => undefined), t('meetingVersions.waitingToFindSpeakersAgain'), t('meetingVersions.speakersWereNotFoundAgain'));
+    const ok = await confirm({ title: t('meetingVersions.findSpeakersAgain'), message: t('meetingVersions.findSpeakersAgainConfirmMessage'), confirmLabel: t('meetingVersions.findSpeakersAgainConfirm') });
+    // Names the version shown, so a version chosen in another window meanwhile is refused instead of relabelled.
+    if (ok) void run(() => apiPost(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`, findSpeakersBody(file, data.versions)).then(() => undefined), t('meetingVersions.waitingToFindSpeakersAgain'), t('meetingVersions.speakersWereNotFoundAgain'));
   };
   const createTask = async (r: MeetingRecord, item: number) => {
     const ownerRef = r.action_items[item]?.owner;

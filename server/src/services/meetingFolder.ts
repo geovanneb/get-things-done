@@ -215,7 +215,25 @@ export interface TranscribeRequest {
   owner?: { pid: number; token: string };
   started_at?: string;
   error?: string;
+  /**
+   * Why Find speakers again failed, as a code the page words in its own language (`error` stays a plain English
+   * fallback for older dashboards, never a raw diagnostic).
+   */
+  reason?: SpeakersFailure;
 }
+
+/** Why Find speakers again failed (see TranscribeRequest.reason). */
+export type SpeakersFailure = 'no_clear_voice' | 'speaker_model' | 'too_long' | 'changed' | 'not_this_recording' | 'failed';
+export const SPEAKERS_FAILURES: readonly SpeakersFailure[] = ['no_clear_voice', 'speaker_model', 'too_long', 'changed', 'not_this_recording', 'failed'];
+/** The plain English `error` saved with each reason, for older dashboards; the page words the reason itself. */
+export const SPEAKERS_FAILURE_TEXT: Record<SpeakersFailure, string> = {
+  no_clear_voice: 'No voice was clear enough to tell the speakers apart; the transcript stays as it was.',
+  speaker_model: 'The speaker model is not downloaded: download it in Settings > Transcription, then try again.',
+  too_long: 'The recording is too long for speaker detection.',
+  changed: 'The transcript or recording changed since it was asked for; look again.',
+  not_this_recording: 'The transcript was not made from this recording, so its speakers cannot be found again.',
+  failed: 'Speaker detection failed. Try again.',
+};
 
 export interface FolderManifest {
   schema: 1;
@@ -313,6 +331,7 @@ function parseRequest(raw: unknown, audio: { name: string }[]): TranscribeReques
     ...(owner && typeof owner['pid'] === 'number' && typeof owner['token'] === 'string' ? { owner: { pid: owner['pid'], token: owner['token'] } } : {}),
     ...(str('started_at') ? { started_at: str('started_at')! } : {}),
     ...(str('error') ? { error: str('error')! } : {}),
+    ...(SPEAKERS_FAILURES.includes(o['reason'] as SpeakersFailure) ? { reason: o['reason'] as SpeakersFailure } : {}),
   };
 }
 
