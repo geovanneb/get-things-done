@@ -38,6 +38,17 @@ export function speakerRows(input: {
   });
 }
 
+/**
+ * The suggestions still backed by a remembered voice: one whose voice was forgotten since it was made is not shown any
+ * more, without waiting for the page to be read again. While the remembered voices are not read yet (`prints`
+ * undefined), all of them.
+ */
+export function currentSuggestions<S extends Pick<SpeakerSuggestion, 'ref'>>(suggestions: S[], prints: Pick<RememberedVoice, 'ref'>[] | undefined): S[] {
+  if (!prints) return suggestions;
+  const kept = new Set(prints.map((p) => p.ref));
+  return suggestions.filter((s) => kept.has(s.ref));
+}
+
 /** The tag a remembered voice gets, and whether it is a warning. */
 export function voiceTag(v: Pick<RememberedVoice, 'damaged' | 'stakeholder' | 'stale_model' | 'ready'>): { text: string; warning: boolean } {
   if (v.damaged) return { text: tr('voiceprints.cannotBeRead'), warning: true };

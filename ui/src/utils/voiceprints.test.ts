@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, voiceTag } from './voiceprints';
+import { consentFor, currentSuggestions, speakerRows, speechLength, voiceTag } from './voiceprints';
 
 const people = [{ id: 'STK-0001', name: 'Jane Doe' }, { id: 'STK-0002', name: 'Kim Park' }];
 const base = { labels: ['Speaker 1', 'Speaker 2', 'Speaker 3'], names: [], suggestions: [], rememberable: ['Speaker 1', 'Speaker 2'], people, prints: [], enabled: true };
@@ -14,6 +14,12 @@ const named = speakerRows({ ...base, names: [{ label: 'Speaker 2', name: 'Jane D
 assert.equal(named[1]!.suggestion, null, 'a named speaker gets no suggestion');
 assert.equal(speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'STK-0009', score: 0.9 }] })[0]!.suggestion, null, 'a person who is gone is never suggested');
 assert.equal(speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'me', score: 0.9 }] })[0]!.suggestion?.name, 'you');
+
+// A voice forgotten since the suggestion was made suggests no one any more; while the voices are not read, all stay.
+const made = [{ label: 'Speaker 1', ref: 'STK-0001', score: 0.9 }, { label: 'Speaker 2', ref: 'me', score: 0.8 }];
+assert.deepEqual(currentSuggestions(made, [{ ref: 'me' }]), [made[1]], 'Jane Doe was forgotten');
+assert.deepEqual(currentSuggestions(made, []), [], 'every voice forgotten');
+assert.deepEqual(currentSuggestions(made, undefined), made, 'not read yet');
 
 // Remembering: only a speaker named with a stakeholder, with speech of their own, whose voice is not remembered yet.
 assert.equal(named[1]!.canRemember, true);

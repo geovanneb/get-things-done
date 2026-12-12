@@ -15,7 +15,7 @@ import { consentStillAllowed, labelTarget, namingLabels, type LabelNaming } from
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
-  consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
+  consentFor, currentSuggestions, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
   type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
@@ -92,7 +92,7 @@ const NamingContext = React.createContext<NamingState | null>(null);
  */
 export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOptions & { children: React.ReactNode }) {
   const { t } = useLanguage();
-  const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
+  const { source, names, suggestions: stored = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
   const peopleVersion = useDataVersion('stakeholders');
   const voicesVersion = useDataVersion('voiceprints');
   const settingsVersion = useDataVersion('transcription');
@@ -113,6 +113,8 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   const consentReturn = React.useRef<HTMLElement | null>(null);
   const clip = useClip(audioUrl);
 
+  // A voice forgotten meanwhile (here, in Settings or on a stakeholder) suggests no one any more.
+  const suggestions = currentSuggestions(stored, voices?.prints);
   const labels = namingLabels(options.labels, text.labels, text.verified);
   const rows = speakerRows({ labels, names, suggestions, rememberable, people: people ?? [], prints: voices?.prints ?? [], enabled: Boolean(voices?.enabled) && editable });
   const choices = speakerChoices(participants, people ?? []);
