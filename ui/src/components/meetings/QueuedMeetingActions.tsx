@@ -1,3 +1,4 @@
+import { serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import React from 'react';
@@ -42,17 +43,17 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
     tone = 'var(--color-warning)';
   } else if (state.status === 'pending') text = t('queuedMeetingActions.waitsForTranscriptionOneRecording');
   else if (state.status === 'stopped') { text = t('queuedMeetingActions.stoppedTheMeetingWaitsUntil'); tone = 'var(--color-warning)'; }
-  else if (state.status === 'failed') { text = t('queuedMeetingActions.failed', { error: state.error ?? t('queuedMeetingActions.unknownError') }); tone = 'var(--color-critical)'; }
+  else if (state.status === 'failed') { text = t('queuedMeetingActions.failed', { error: serverText(state.error) ?? t('queuedMeetingActions.unknownError') }); tone = 'var(--color-critical)'; }
   else if (state.accepted) text = t('queuedMeetingActions.partialTranscriptUsedAsIt');
-  else { text = t('queuedMeetingActions.partialTranscriptUseItAs', { value: state.error ? ` (${state.error})` : '' }); tone = 'var(--color-warning)'; }
+  else { text = t('queuedMeetingActions.partialTranscriptUseItAs', { value: state.error ? ` (${serverText(state.error)})` : '' }); tone = 'var(--color-warning)'; }
   // A live transcript waits as a draft while the chosen model makes a more accurate one.
   const draft = state.draft;
   if (draft) {
-    const accurate = state.status === 'running' ? text.replace(/^Transcribing/, 'being made')
+    const accurate = state.status === 'running' ? t('meetingToasts.beingMade', { line: text })
       : state.status === 'pending' ? (missing ? t('queuedMeetingActions.waitsForWhichIsNot2', { name: name(target!) }) : t('queuedMeetingActions.waitsItsTurn'))
-        : state.status === 'stopped' ? 'stopped'
-          : state.status === 'failed' ? t('queuedMeetingActions.failed2', { error: state.error ?? t('queuedMeetingActions.unknownError') })
-            : 'partial: use one of them, or try again';
+        : state.status === 'stopped' ? t('meetingToasts.draftStopped')
+          : state.status === 'failed' ? t('queuedMeetingActions.failed2', { error: serverText(state.error) ?? t('queuedMeetingActions.unknownError') })
+            : t('meetingToasts.draftPartial');
     // From Test speed, when the model was tested; a model that has not been gives no estimate.
     const speed = target ? speeds[target] : undefined;
     const estimate = speed && state.status === 'pending' && tone !== 'var(--color-warning)' ? t('queuedMeetingActions.aboutOfWork', { minutes: minutes(draft.seconds / speed) }) : '';
@@ -66,13 +67,13 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
       {(state.status === 'running' || state.status === 'pending') && (
         <Button size="sm" variant="ghost" disabled={disabled}
           onClick={async () => {
-            if (state.status === 'running' && !(await confirm({ title: `Stop transcribing ${file}?`, message: 'What was transcribed so far is not kept. You can start again later.', confirmLabel: 'Stop transcribing', tone: 'danger' }))) return;
-            onAction('stop', `${file} will not be transcribed until you try again.`, state.generation ? { generation: state.generation } : undefined);
+            if (state.status === 'running' && !(await confirm({ title: t('meetingToasts.stopTitle', { file }), message: t('meetingToasts.stopMessage'), confirmLabel: t('meetingToasts.stopConfirm'), tone: 'danger' }))) return;
+            onAction('stop', t('meetingToasts.notTranscribedUntilRetry', { file }), state.generation ? { generation: state.generation } : undefined);
           }}>{t('meetingVersions.stop')}</Button>
       )}
       {switchTo && (
         <Button size="sm" variant="ghost" disabled={disabled}
-          onClick={() => onAction('retry', `${file} will be transcribed with ${name(switchTo)}.`, { model: switchTo })}>{rich(t, 'queuedMeetingActions.use', { name: name(switchTo) })}</Button>
+          onClick={() => onAction('retry', t('meetingToasts.transcribedWith', { file, model: name(switchTo) }), { model: switchTo })}>{rich(t, 'queuedMeetingActions.use', { name: name(switchTo) })}</Button>
       )}
       {draft && (
         <Button size="sm" variant="ghost" onClick={onRead}>{t('queuedMeetingActions.readIt')}</Button>
@@ -81,17 +82,17 @@ function RecordingLine({ meeting, file, state, progress, disabled, installed, sp
         <Button size="sm" variant="ghost" disabled={disabled}
           onClick={async () => {
             const running = state.status === 'running';
-            if (running && !(await confirm({ title: 'Use the live transcript instead?', message: 'The more accurate transcript that is running now is stopped.', confirmLabel: 'Use the live transcript' }))) return;
-            onAction('use-live', `${meeting.title} uses its live transcript and can go into a digest.`, { draft_sha256: draft.transcript_sha256, ...(state.generation ? { generation: state.generation } : {}) }, running);
+            if (running && !(await confirm({ title: t('meetingToasts.useLiveTitle'), message: t('meetingToasts.useLiveMessage'), confirmLabel: t('queuedMeetingActions.useTheLiveTranscript') }))) return;
+            onAction('use-live', t('meetingToasts.usesLive', { title: meeting.title }), { draft_sha256: draft.transcript_sha256, ...(state.generation ? { generation: state.generation } : {}) }, running);
           }}>{t('queuedMeetingActions.useTheLiveTranscript')}</Button>
       )}
       {state.status === 'partial' && !state.accepted && (
         <Button size="sm" variant="ghost" disabled={disabled}
-          onClick={() => onAction('accept', `${meeting.title} can now go into a digest with the partial transcript.`)}>{t('queuedMeetingActions.useThisTranscript')}</Button>
+          onClick={() => onAction('accept', t('meetingToasts.partialAccepted', { title: meeting.title }))}>{t('queuedMeetingActions.useThisTranscript')}</Button>
       )}
       {(state.status === 'stopped' || state.status === 'failed' || (state.status === 'partial' && !state.accepted)) && (
         <Button size="sm" variant="ghost" disabled={disabled}
-          onClick={() => onAction('retry', `${file} waits for transcription again.`)}>{t('retry')}</Button>
+          onClick={() => onAction('retry', t('meetingToasts.waitsAgain', { file }))}>{t('retry')}</Button>
       )}
     </div>
   );
@@ -142,10 +143,10 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
           {m.live.state !== 'damaged' && (
             <Button size="sm" variant="secondary" disabled={busy !== null}
               onClick={async () => {
-                if (!(await confirm({ title: `Finish "${m.title}" with what was saved?`, message: 'A page still recording it is stopped.', confirmLabel: 'Finish recording' }))) return;
+                if (!(await confirm({ title: t('meetingToasts.finishTitle', { title: m.title }), message: t('meetingToasts.finishMessage'), confirmLabel: t('queuedMeetingActions.finishRecording') }))) return;
                 void act('finish', async () => {
                   await apiPost(`/api/meeting-queue/${m.id}/recording/finish`, { recover: true, generation: m.live!.generation, queue: true });
-                  return `${m.title} is saved and waits for its transcript.`;
+                  return t('meetingToasts.savedWaits', { title: m.title });
                 });
               }}>{t('queuedMeetingActions.finishRecording')}</Button>
           )}
@@ -155,7 +156,7 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
         <div style={line}>
           <span style={{ flex: '1 1 200px', color: 'var(--color-warning)' }}>{rich(t, 'queuedMeetingActions.onHold', { held: m.held })}</span>
           <Button size="sm" variant="secondary" disabled={busy !== null}
-            onClick={() => act('queue', async () => { await apiPost(`/api/meeting-queue/${m.id}/queue`); return `${m.title} is queued again.`; })}>
+            onClick={() => act('queue', async () => { await apiPost(`/api/meeting-queue/${m.id}/queue`); return t('meetingToasts.queuedAgain', { title: m.title }); })}>
             {t('queuedMeetingActions.queueAgain')}
           </Button>
         </div>
@@ -167,7 +168,7 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{f.recording ? t('queuedMeetingActions.recording') : t('queuedMeetingActions.file')}</span>
             {f.recording?.status === 'done' && f.recording.transcript && (
               <div style={{ ...line, flexBasis: '100%', color: 'var(--color-text-secondary)' }}>
-                {t('queuedMeetingActions.transcriptReady')}{f.recording.accepted_live ? ' (the live one)' : ''}.
+                {f.recording.accepted_live ? t('meetingToasts.transcriptReadyLive') : t('meetingToasts.transcriptReadyDot')}
                 <Button size="sm" variant="ghost" onClick={() => onRead(f.name)}>{t('queuedMeetingActions.readIt')}</Button>
               </div>
             )}
@@ -193,7 +194,7 @@ export function QueuedMeetingActions({ meeting: m, job, onChanged, onRead, onRem
         <Button size="sm" variant="danger" disabled={busy !== null || m.in_digest}
           title={m.in_digest ? t('queuedMeetingActions.aDigestIsBeingMade') : undefined}
           onClick={async () => {
-            const ok = await confirm({ title: `Remove "${m.title}" from the queue?`, message: `The meeting of ${m.meeting_date} and its files are deleted. This cannot be undone.`, confirmLabel: 'Remove meeting', tone: 'danger' });
+            const ok = await confirm({ title: t('meetingToasts.removeTitle', { title: m.title }), message: t('meetingToasts.removeMessage', { date: m.meeting_date }), confirmLabel: t('meetingToasts.removeConfirm'), tone: 'danger' });
             if (!ok) return;
             void act('remove', async () => { await apiDelete(`/api/meeting-queue/${m.id}`); onRemoved(); });
           }}>{t('queuedMeetingActions.removeFromTheQueue')}</Button>

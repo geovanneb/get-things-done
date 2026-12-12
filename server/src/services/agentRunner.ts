@@ -14,6 +14,7 @@ import { processAlive, setAnalysisRunning } from './runState';
 import { refuseWhileUpdating } from './appActivity';
 import { stepsFromMessage, type RunStep } from './runSteps';
 import { parseMarkdown } from '../utils/markdown';
+import { part, said, type SaidPart } from '../i18n/said';
 import { workspaceEntry, writeWorkspaceFile } from '../utils/files';
 import { CHOSEN_FOLDER_PROBLEM, accountKey, holdFolder, withChosenFolder } from './assistantAccountFolder';
 
@@ -76,6 +77,8 @@ export interface AgentRun {
   ended_at: string | null;
   /** What happened, in plain words, and what to do next when it failed. */
   message: string;
+  /** The same message by catalog parts, for the interface language; absent on older records (see i18n/said.ts). */
+  said?: SaidPart[];
   /** Tool calls the workspace rules refused. A few are normal; the agent finds another way. */
   refused: number;
   turns: number | null;
@@ -577,63 +580,55 @@ export interface AcceptedChange { id: string; action: string; target: string }
 /** What an apply left behind: accepted changes the agent did not record as applied or merged, and the gate's log. */
 export interface ApplyFacts { not_applied: string[]; refused_writes: string[] }
 
-const WORDS: Record<RunCommand, { noun: string; again: string }> = {
-  analyze: { noun: 'analysis', again: 'run the analysis again' },
-  apply: { noun: 'apply', again: 'apply again' },
-};
-
 /** Turns what the tool left behind, and where the update ended up, into a status and a plain message. */
-export function explainOutcome(outcome: RunOutcome, updateStatus: string | null, command: RunCommand = 'analyze', apply?: ApplyFacts): Pick<AgentRun, 'status' | 'message' | 'refused' | 'turns' | 'usage_usd'> {
+export function explainOutcome(outcome: RunOutcome, updateStatus: string | null, command: RunCommand = 'analyze', apply?: ApplyFacts): Pick<AgentRun, 'status' | 'message' | 'said' | 'refused' | 'turns' | 'usage_usd'> {
   const r = outcome.result;
-  const w = WORDS[command];
+  const a = command === 'analyze';
   const facts = {
     refused: Array.isArray(r?.permission_denials) ? r!.permission_denials!.length : 0,
     turns: typeof r?.num_turns === 'number' ? r.num_turns : null,
     usage_usd: typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : null,
   };
-  const failed = (message: string) => ({ ...facts, status: 'failed' as const, message });
+  // Each message is made of catalog parts (see i18n/said.ts): the dashboard says them in the interface language.
+  const failed = (...parts: Parameters<typeof said>) => ({ ...facts, status: 'failed' as const, ...said(...parts) });
   switch (outcome.stopped) {
     case 'cancelled': {
-      const half = command === 'analyze' && updateStatus === 'analyzing'
-        ? ' The update was left half analyzed: go back to collecting, then run the analysis again.'
-        : command === 'apply' && updateStatus === 'applying'
-        ? ' Some accepted changes may already be written. Apply again: it continues where it stopped, and changes already made are merged, not repeated.'
-        : '';
-      return { ...facts, status: 'cancelled', message: `Stopped.${half}` };
+      const half = a && updateStatus === 'analyzing' ? part('server.run.halfAnalyzed')
+        : !a && updateStatus === 'applying' ? part('server.run.halfApplied') : null;
+      return { ...facts, status: 'cancelled', ...said(part('server.run.stopped'), half) };
     }
-    case 'shutdown': return failed(`The dashboard stopped while the ${w.noun} was running. ${capital(w.again)}.`);
-    case 'timeout': return failed(`The ${w.noun} took longer than 30 minutes and was stopped. ${capital(w.again)}, or run the command in Claude Code yourself.`);
-    case 'api_key': return failed('Claude Code started with an API key instead of your Claude plan, so the run was stopped as soon as it reported this. Remove the API key from your Claude Code setup, then try again.');
-    case 'not_trusted': return failed(`Claude Code has not trusted this workspace folder, so it would ignore the workspace's permission rules; the run was stopped. Open a terminal in the workspace folder, run claude once and accept "trust this folder", then ${w.again}.`);
+    case 'shutdown': return failed(part(a ? 'server.run.shutdownAnalyze' : 'server.run.shutdownApply'));
+    case 'timeout': return failed(part(a ? 'server.run.timeoutAnalyze' : 'server.run.timeoutApply'));
+    case 'api_key': return failed(part('server.run.apiKey'));
+    case 'not_trusted': return failed(part(a ? 'server.run.notTrustedAnalyze' : 'server.run.notTrustedApply'));
     default: break;
   }
   const clean = outcome.exit_code === 0 && r?.subtype === 'success' && r.is_error !== true;
   // Claude Code ended the run with an error of its own (a usage limit, an outage): its short text, said as it is.
-  const said = r?.is_error === true ? shortText(r.result, 300) : null;
-  const saidNote = said ? ` Claude Code said: "${said}".` : '';
-  if (command === 'analyze') {
-    if (updateStatus === 'in_review' && clean) return { ...facts, status: 'succeeded', message: 'The analysis finished. Review the proposals below.' };
-    if (updateStatus === 'in_review') return failed(`Proposals are ready to review, but Claude Code reported an error at the end of the run.${saidNote} Check them carefully.`);
+  const quote = r?.is_error === true ? shortText(r.result, 300) : null;
+  const saidPart = quote ? part('server.run.claudeSaid', { said: quote }) : null;
+  if (a) {
+    if (updateStatus === 'in_review' && clean) return { ...facts, status: 'succeeded', ...said(part('server.run.analysisFinished')) };
+    if (updateStatus === 'in_review') return failed(part('server.run.proposalsButError'), saidPart, part('server.run.checkThem'));
   } else {
     const missing = apply?.not_applied ?? [];
-    const blocked = apply?.refused_writes.length ? ` Writes refused because you had not accepted them: ${apply.refused_writes.join(', ')}.` : '';
-    if (updateStatus === 'done' && clean && missing.length === 0) return { ...facts, status: 'succeeded', message: `Your accepted changes are written.${blocked}` };
+    const blocked = apply?.refused_writes.length ? part('server.run.refusedWrites', { files: apply.refused_writes.join(', ') }) : null;
+    if (updateStatus === 'done' && clean && missing.length === 0) return { ...facts, status: 'succeeded', ...said(part('server.run.changesWritten'), blocked) };
     if (updateStatus === 'done') {
-      return failed(`The update is finished, but ${missing.length ? `these accepted changes are not recorded as applied: ${missing.join(', ')}` : 'Claude Code reported an error at the end of the run'}.${saidNote} Check the outcome of each change below.${blocked}`);
+      return failed(missing.length ? part('server.run.finishedNotRecorded', { changes: missing.join(', ') }) : part('server.run.finishedButError'), saidPart, part('server.run.checkEach'), blocked);
     }
   }
   const text = `${r?.result ?? ''}\n${outcome.stderr}`;
   if (/failed to authenticate|oauth session expired|not logged in|please run \/login/i.test(text)) {
-    return failed(`Claude Code needs you to sign in again. Open a terminal, run claude, sign in, then ${w.again}.`);
+    return failed(part(a ? 'server.run.signInAnalyze' : 'server.run.signInApply'));
   }
-  if (r?.subtype === 'error_max_turns') return failed(`The ${w.noun} stopped after ${MAX_TURNS} steps without finishing. ${capital(w.again)}, or run the command in Claude Code yourself.`);
-  const where = updateStatus ? ` The update is now "${updateStatus}".` : '';
+  if (r?.subtype === 'error_max_turns') return failed(part(a ? 'server.run.maxTurnsAnalyze' : 'server.run.maxTurnsApply', { turns: MAX_TURNS }));
+  const where = updateStatus ? part('server.run.updateNow', { status: updateStatus }) : null;
   // Classified on the whole text: a qualifier past the quoted 300 characters still counts.
-  if (said && typeof r?.result === 'string' && isPlanLimit(r.result)) {
-    return failed(`Claude Code stopped: "${said}". The Claude account it is signed in to has reached a usage limit.${where} ${capital(w.again)} once the limit resets, or run the command in Claude Code yourself with another account.`);
+  if (quote && typeof r?.result === 'string' && isPlanLimit(r.result)) {
+    return failed(part('server.run.claudeStopped', { said: quote }), part('server.run.limitReached'), where, part(a ? 'server.run.limitAgainAnalyze' : 'server.run.limitAgainApply'));
   }
-  if (said) return failed(`The ${w.noun} did not finish. Claude Code said: "${said}".${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`);
-  return failed(`The ${w.noun} did not finish.${where} ${capital(w.again)}, or run the command in Claude Code yourself to see what happens.`);
+  return failed(part(a ? 'server.run.didNotFinishAnalyze' : 'server.run.didNotFinishApply'), saidPart, where, part(a ? 'server.run.againAnalyze' : 'server.run.againApply'));
 }
 
 /**
@@ -645,10 +640,6 @@ export function isPlanLimit(text: string): boolean {
   if (/\bnot (?:your |the )?(?:usage |plan )?limit\b|\blimit (?:is |was |has )?not\b|\b(?:context|size|token|prompt|request|rate|output) limit\b/i.test(text)) return false;
   const plan = '(?:5-hour|five-hour|session|daily|weekly|monthly|usage|plan|opus|sonnet)';
   return new RegExp(`\\b(?:you've|you have) (?:hit|reached) your (?:${plan} )?limit\\b|\\b(?:usage|${plan}) limit (?:reached|exceeded|hit)\\b|\\b(?:5-hour|five-hour|session|daily|weekly|monthly|opus|sonnet) (?:usage )?limit\\b`, 'i').test(text);
-}
-
-function capital(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 interface Active {
@@ -676,7 +667,6 @@ let active: Active | null = null;
 interface Queued { workspace: string; run: AgentRun; service: AgentRunnerService }
 /** First in, first out. In memory only: a restart of the dashboard forgets it. */
 const queue: Queued[] = [];
-const QUEUED_MESSAGE = 'Waiting: starts when the current run ends.';
 /** While the dashboard stops: nothing in line starts. */
 let closing = false;
 
@@ -788,9 +778,9 @@ export class AgentRunnerService {
       : saved.started_at > remembered.started_at ? saved : remembered;
     if (run?.status !== 'running') return run;
     if (processAlive(run.pid)) {
-      return { ...run, message: `A run started before the dashboard restarted may still be going (process ${run.pid}). Wait for it to end, or end it yourself, before starting another.` };
+      return { ...run, ...said(part('server.run.mayStillRun', { pid: String(run.pid) })) };
     }
-    return { ...run, status: 'failed', message: 'The dashboard stopped while this was running. Start it again.' };
+    return { ...run, status: 'failed', ...said(part('server.run.dashboardStopped')) };
   }
 
   /** The accepted creates and updates of an approved update: what an apply may write. Removals are the dashboard's. */
@@ -884,7 +874,7 @@ export class AgentRunnerService {
       workspace, service: this,
       run: {
         update_id: uid, command: 'analyze', runner: this.adapter.id, status: 'queued', started_at: new Date().toISOString(), ended_at: null,
-        message: QUEUED_MESSAGE, refused: 0, turns: null, usage_usd: null, pid: null,
+        ...said(part('server.run.queued')), refused: 0, turns: null, usage_usd: null, pid: null,
       },
     });
     runsChanged(workspace);
@@ -907,7 +897,7 @@ export class AgentRunnerService {
       const reason = (err as Error).message.trim();
       const dropped: AgentRun = {
         ...entry.run, status: 'cancelled', not_started: true, ended_at: new Date().toISOString(),
-        message: `It waited for another run, then did not start: ${reason}${/[.!?]$/.test(reason) ? '' : '.'}`,
+        ...said(part('server.run.waitedNotStarted', { reason: `${reason}${/[.!?]$/.test(reason) ? '' : '.'}` })),
       };
       // Only when nothing newer was asked for this update meanwhile.
       if (!(active?.workspace === entry.workspace && active.run.update_id === entry.run.update_id)) recent.set(recentKey(entry.workspace, entry.run.update_id), dropped);
@@ -926,7 +916,7 @@ export class AgentRunnerService {
     const done = new Promise<void>((r) => { resolveDone = r; });
     const run: AgentRun = {
       update_id: uid, command, runner: this.adapter.id, status: 'running', started_at: new Date().toISOString(), ended_at: null,
-      message: command === 'analyze' ? `${this.adapter.label} is analyzing the material.` : `${this.adapter.label} is writing your accepted changes.`,
+      ...said(part(command === 'analyze' ? 'server.run.analyzing' : 'server.run.applying', { label: this.adapter.label })),
       refused: 0, turns: null, usage_usd: null, pid: null,
     };
     const current: Active = { workspace, run, handle: null, stopRequested: null, terminal: false, gate: null, accepted: [], steps: [], stepCount: 0, writes: Promise.resolve(), done, resolveDone };
@@ -1032,7 +1022,7 @@ export class AgentRunnerService {
     if (index >= 0) {
       const [entry] = queue.splice(index, 1);
       // Kept like a dropped run (in memory only), so another page that saw it waiting can say what became of it.
-      const removed: AgentRun = { ...entry!.run, status: 'cancelled', not_started: true, ended_at: new Date().toISOString(), message: 'Removed from the queue; it did not start.' };
+      const removed: AgentRun = { ...entry!.run, status: 'cancelled', not_started: true, ended_at: new Date().toISOString(), ...said(part('server.run.removedFromQueue')) };
       recent.set(recentKey(workspace, removed.update_id), removed);
       runsChanged(workspace);
       return removed;

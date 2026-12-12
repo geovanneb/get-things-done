@@ -1,3 +1,4 @@
+import { serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -63,7 +64,7 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
   if (t.status === 'failed') {
     return (
       <Notice tone="warning" title={tr('meetingVersions.theNewTranscriptionWasNot')} action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('dismiss')}</Button>}>
-        {rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: t.error ?? tr('meetingVersions.itFailed') })}
+        {rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: serverText(t.error) ?? tr('meetingVersions.itFailed') })}
       </Notice>
     );
   }

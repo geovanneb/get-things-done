@@ -135,9 +135,17 @@ test('a meeting says its record version, each file\'s hash and state, and an unc
   await updates.close('CU-2026-0001');
   await updates.trashMeeting('CU-2026-0001', 'MQ-2026-0002');
   // The photo went when the update was done; only the transcript went to the trash with the meeting.
-  assert.deepEqual((await history.detail('MQ-2026-0002')).sources.map((s) => [s.name, s.state]), [['b.vtt', 'unavailable'], ['board.png', 'missing']]);
+  const trashed = (await history.detail('MQ-2026-0002')).sources;
+  assert.deepEqual(trashed.map((s) => [s.name, s.state]), [['b.vtt', 'unavailable'], ['board.png', 'missing']]);
+  // Why, by code for the interface language, and in English as before.
+  assert.deepEqual(trashed[0]!.missing_reason, { code: 'in_trash' });
+  assert.equal(trashed[0]!.missing, 'Deleted: it is in the trash.');
+  assert.deepEqual({ ...trashed[1]!.missing_reason, at: undefined }, { code: 'removed_when_done', update_id: 'CU-2026-0001', at: undefined, before_kept: false });
+  assert.match(trashed[1]!.missing!, /^Removed when CU-2026-0001 was done, on [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/);
   await updates.purgeMeeting('CU-2026-0001', 'MQ-2026-0002');
-  assert.deepEqual((await history.detail('MQ-2026-0002')).sources.map((s) => s.state), ['missing', 'missing']);
+  const purged = (await history.detail('MQ-2026-0002')).sources;
+  assert.deepEqual(purged.map((s) => s.state), ['missing', 'missing']);
+  assert.deepEqual(purged[0]!.missing_reason, { code: 'deleted' });
 });
 
 /** update.md as written, to check what the dashboard saved. */
@@ -417,6 +425,9 @@ test('System cleanup moves old meeting text to the trash, skips kept meetings, t
   assert.deepEqual([after.deleted?.by, after.deleted?.in_trash], ['system-cleanup', true]);
 
   const later = new Date(now.getTime() + (MEETING_TRASH_DAYS + 1) * 86_400_000);
+  // The plan says the meeting is in the trash by a flag and its own title, for the interface language.
+  const planned = (await cleanup.plan(all, later)).items.find((i) => i.type === 'meetings' && i.id === 'MQ-2026-0001')!;
+  assert.deepEqual([planned.in_trash, planned.title, planned.action], [true, `${planned.name} (in the trash)`, 'delete']);
   await cleanup.runNow(later);
   const purged = (await history.list()).find((m) => m.id === 'MQ-2026-0001')!;
   assert.equal(purged.deleted?.in_trash, false);

@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { part, said, type SaidPart } from '../i18n/said';
 import * as fsp from 'fs/promises';
 import { WorkspaceService } from './workspace';
 import { TaskService } from './taskService';
@@ -95,6 +96,8 @@ export interface CleanupState {
   last_run_at?: string;
   last_status?: 'ok' | 'error';
   last_message?: string;
+  /** `last_message` by catalog parts, for the interface language. */
+  last_said?: SaidPart[];
   last_context_update?: string;
 }
 
@@ -106,6 +109,9 @@ export interface CleanupItem {
   path: string;
   age_days: number;
   action: CleanupAction;
+  /** A meeting in the trash, deleted for good now: `title` says so in English, `name` is its own title. */
+  in_trash?: boolean;
+  name?: string;
 }
 
 export interface CleanupPlan {
@@ -128,6 +134,8 @@ export interface MemoryScan {
 export interface CleanupRunResult {
   status: 'ok' | 'error';
   message: string;
+  /** `message` by catalog parts, for the interface language (see i18n/said.ts). */
+  said?: SaidPart[];
   context_update?: string;
   cleaned: { type: RuleType; id: string; action: CleanupAction }[];
   /** False when it opened nothing, cleaned nothing and nothing failed. Such scheduled runs stay out of the history. */
@@ -431,12 +439,13 @@ export class SystemCleanupService {
       last_run_at: now.toISOString(),
       last_status: result.status,
       last_message: result.message,
+      last_said: result.said ?? [],
       ...(result.context_update ? { last_context_update: result.context_update } : {}),
     };
   }
 
   private async run(settings: CleanupSettings, now: Date): Promise<CleanupRunResult> {
-    const parts: string[] = [];
+    const parts: SaidPart[] = [];
     let status: 'ok' | 'error' = 'ok';
     let contextUpdate: string | undefined;
 
@@ -444,10 +453,10 @@ export class SystemCleanupService {
       try {
         const review = await this.openMemoryReview(settings, now);
         contextUpdate = review.id;
-        parts.push(review.message);
+        parts.push(...review.said);
       } catch (err) {
         status = 'error';
-        parts.push(`The memory review failed: ${(err as Error).message}`);
+        parts.push(part('server.cleanup.reviewFailed', { reason: (err as Error).message }));
       }
     }
 
@@ -463,16 +472,16 @@ export class SystemCleanupService {
           failures.push(`${item.id}: ${(err as Error).message}`);
         }
       }
-      parts.push(cleaned.length ? describeCleaned(cleaned) : 'No file was old enough to clean up.');
-      if (plan.deferred) parts.push(`${plan.deferred} more wait for the next run (at most ${settings.max_items_per_run} per run).`);
+      parts.push(cleaned.length ? describeCleaned(cleaned) : part('server.cleanup.nothingOld'));
+      if (plan.deferred) parts.push(part('server.cleanup.deferred', { left: plan.deferred, max: settings.max_items_per_run }));
       if (failures.length) {
         status = 'error';
-        parts.push(`${failures.length} could not be cleaned up: ${failures.slice(0, 3).join('; ')}${failures.length > 3 ? '...' : ''}`);
+        parts.push(part('server.cleanup.failures', { count: failures.length, list: `${failures.slice(0, 3).join('; ')}${failures.length > 3 ? '...' : ''}` }));
       }
     }
-    if (!settings.memory_review.enabled && !anyRule) parts.push('Nothing to do: the memory review and every cleanup rule are off.');
+    if (!settings.memory_review.enabled && !anyRule) parts.push(part('server.cleanup.nothingToDo'));
     return {
-      status, message: parts.join(' '), ...(contextUpdate ? { context_update: contextUpdate } : {}), cleaned: cleaned.slice(0, 100),
+      status, ...said(...parts), ...(contextUpdate ? { context_update: contextUpdate } : {}), cleaned: cleaned.slice(0, 100),
       did_something: Boolean(contextUpdate) || cleaned.length > 0 || status === 'error',
     };
   }
@@ -534,7 +543,7 @@ export class SystemCleanupService {
               const age = ageDays(trashedAt(deleted.trash), now);
               if (age !== null && age >= MEETING_TRASH_DAYS) {
                 counts.meetings++;
-                found.push({ type: 'meetings', id: m.id, title: `${m.title} (in the trash)`, path: rel(ws, materials), age_days: age, action: 'delete' });
+                found.push({ type: 'meetings', id: m.id, title: `${m.title} (in the trash)`, in_trash: true, name: m.title, path: rel(ws, materials), age_days: age, action: 'delete' });
               }
             }
             continue;
@@ -693,7 +702,7 @@ export class SystemCleanupService {
 
   // ---- memory review -----------------------------------------------------------------
 
-  private async openMemoryReview(settings: CleanupSettings, now: Date): Promise<{ id?: string; message: string }> {
+  private async openMemoryReview(settings: CleanupSettings, now: Date): Promise<{ id?: string; said: SaidPart[] }> {
     const ws = workspaceService.getWorkspacePath();
     const withTasks = gathering(settings);
     // Switched on by hand in the settings file: start from now, like the switch in the dashboard.
@@ -705,15 +714,13 @@ export class SystemCleanupService {
     // One review at a time: a backlog of unread reviews helps nobody. Accepted tasks are not marked, so they wait.
     if (open) {
       const waiting = withTasks ? await pendingCount(ws) : 0;
-      const tasksNote = waiting === null
-        ? ' The record of gathered tasks cannot be read: no accepted task will be gathered, and every accepted task is kept from cleanup, until it is fixed or removed.'
-        : waiting ? ` ${waiting} accepted task${waiting === 1 ? ' waits' : 's wait'} for the next one.` : '';
-      return { message: `The memory review ${open} is still open, so no new one was started.${tasksNote}` };
+      const tasksNote = waiting === null ? part('server.cleanup.ledgerBroken') : waiting ? part('server.cleanup.tasksWait', { count: waiting }) : null;
+      return { said: [part('server.cleanup.reviewOpen', { update: open }), ...(tasksNote ? [tasksNote] : [])] };
     }
     const scan = await this.scanMemory(settings, now);
     const date = localDate(now);
     const tasks = withTasks ? await gatherAccepted(ws, now, date) : null;
-    if (scan.notes + scan.stakeholders === 0 && !tasks?.gathered) return { message: 'No context notes or stakeholders yet, so there is no memory to review.' };
+    if (scan.notes + scan.stakeholders === 0 && !tasks?.gathered) return { said: [part('server.cleanup.noMemory')] };
     const update = await contextUpdateService.create({
       title: `Memory review ${date}`,
       source_date: date,
@@ -723,10 +730,13 @@ export class SystemCleanupService {
     // Marked only now that the copies are saved: a failure before this gathers them again next time, never loses them.
     if (tasks) await recordGathered(ws, tasks, update.id);
     const found = scan.duplicates.length + scan.stale.length + scan.thin.length;
-    const fromTasks = tasks ? ` ${describeGathered(tasks)}` : '';
     return {
       id: update.id,
-      message: `Started memory review ${update.id} (${scan.notes} notes, ${scan.stakeholders} stakeholders; ${found} candidate${found === 1 ? '' : 's'} from the scan).${fromTasks} Run the analyze command to get proposals.`,
+      said: [
+        part('server.cleanup.reviewStarted', { update: update.id, notes: scan.notes, stakeholders: scan.stakeholders, count: found }),
+        ...(tasks ? [describeGathered(tasks)] : []),
+        part('server.cleanup.runAnalyze'),
+      ],
     };
   }
 
@@ -837,18 +847,14 @@ function gathering(settings: CleanupSettings): boolean {
   return settings.memory_review.enabled && settings.memory_review.accepted_tasks;
 }
 
-function describeGathered(g: { gathered: number; leftOut: number; waiting: number }): string {
-  const parts = [`Gathered ${g.gathered} accepted task${g.gathered === 1 ? '' : 's'}`];
-  if (g.leftOut) parts.push(`left out ${g.leftOut} marked confidential or restricted`);
-  if (g.waiting) parts.push(`${g.waiting} wait for the next review`);
-  return `${parts.join('; ')}.`;
+function describeGathered(g: { gathered: number; leftOut: number; waiting: number }): SaidPart {
+  const values = { count: g.gathered, left: g.leftOut, waiting: g.waiting };
+  return part(g.leftOut && g.waiting ? 'server.cleanup.gatheredBoth' : g.leftOut ? 'server.cleanup.gatheredLeftOut' : g.waiting ? 'server.cleanup.gatheredWaiting' : 'server.cleanup.gathered', values);
 }
 
-function describeCleaned(cleaned: CleanupRunResult['cleaned']): string {
-  const verbs: Record<CleanupAction, string> = { archive: 'archived', trash: 'moved to the trash', delete: 'deleted' };
-  const by = new Map<CleanupAction, number>();
-  for (const c of cleaned) by.set(c.action, (by.get(c.action) ?? 0) + 1);
-  return `Cleaned up ${cleaned.length} item${cleaned.length === 1 ? '' : 's'}: ${[...by].map(([a, n]) => `${n} ${verbs[a]}`).join(', ')}.`;
+function describeCleaned(cleaned: CleanupRunResult['cleaned']): SaidPart {
+  const n = (action: CleanupAction) => cleaned.filter((c) => c.action === action).length;
+  return part('server.cleanup.cleaned', { count: cleaned.length, archived: n('archive'), trashed: n('trash'), deleted: n('delete') });
 }
 
 /** The body of the update: what the analyze command should do with it. */

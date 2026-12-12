@@ -1,4 +1,5 @@
 import * as path from 'path';
+import type { SaidPart } from '../i18n/said';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import { WorkspaceService, withWorkspacePath } from './workspace';
@@ -127,6 +128,8 @@ export interface RoutineRun {
   caught_up?: string[];
   created: string[];
   message: string;
+  /** `message` by catalog parts, for the interface language, when the job words it so (see i18n/said.ts). */
+  said?: SaidPart[];
   /** System cleanup: the memory review it opened. */
   context_update?: string;
   /** Meeting digest: what its automatic analysis did with the digest, when it tried (see DigestRunResult). */
@@ -773,6 +776,7 @@ export class RoutineService {
     return {
       routine_id: SYSTEM_CLEANUP_ID, routine_title: SYSTEM_CLEANUP_TITLE, trigger, at: now.toISOString(), status: result.status,
       occurrences: [occurrenceKey(now)], skipped: [], created: [], message: result.message,
+      ...(result.said ? { said: result.said } : {}),
       ...(result.context_update ? { context_update: result.context_update } : {}),
       ...(result.cleaned.length ? { cleaned: result.cleaned } : {}),
     };
@@ -782,6 +786,7 @@ export class RoutineService {
     return {
       routine_id: MEETING_DIGEST_ID, routine_title: MEETING_DIGEST_TITLE, trigger, at: now.toISOString(), status: result.status,
       occurrences: [occurrenceKey(now)], skipped: [], created: [], message: result.message,
+      ...(result.said ? { said: result.said } : {}),
       ...(result.context_update ? { context_update: result.context_update } : {}),
       ...(result.analysis ? { analysis: result.analysis } : {}),
     };

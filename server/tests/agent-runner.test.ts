@@ -100,6 +100,17 @@ test('outcomes are explained in plain words; success needs both the update and t
   assert.equal(explainOutcome({ exit_code: null, result: null, stderr: '', stopped: 'cancelled' }, 'analyzing').status, 'cancelled');
 });
 
+test('a run\'s message comes with catalog parts the dashboard words; Claude Code\'s own text is only a value', async () => {
+  const { default: ja } = await import('../src/i18n/ja');
+  const outage = explainOutcome({ exit_code: 1, result: { subtype: 'success', is_error: true, result: 'API Error: 529' }, stderr: '' }, 'ready');
+  assert.equal(outage.message, 'The analysis did not finish. Claude Code said: "API Error: 529". The update is now "ready". Run the analysis again, or run the command in Claude Code yourself to see what happens.', 'the English message is as before');
+  assert.deepEqual(outage.said!.map((p) => p.key), ['server.run.didNotFinishAnalyze', 'server.run.claudeSaid', 'server.run.updateNow', 'server.run.againAnalyze']);
+  assert.deepEqual(outage.said![1]!.values, { said: 'API Error: 529' });
+  const stopped = explainOutcome({ exit_code: null, result: null, stderr: '', stopped: 'cancelled' } as unknown as RunOutcome, 'applying', 'apply');
+  assert.equal(stopped.message, 'Stopped. Some accepted changes may already be written. Apply again: it continues where it stopped, and changes already made are merged, not repeated.');
+  for (const p of [...outage.said!, ...stopped.said!]) assert.ok(ja[p.key], `${p.key} is translated`);
+});
+
 test('runs inherit no API key or provider setting, and trust is read from Claude Code\'s own settings', async (t) => {
   const env = childEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'fictional', ANTHROPIC_BASE_URL: 'https://x.invalid', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CONFIG_DIR: '/c' });
   assert.deepEqual(env, { PATH: '/bin', CLAUDE_CONFIG_DIR: '/c' });

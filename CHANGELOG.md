@@ -20,6 +20,15 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- **More meeting and update messages in your language.** A failed or stopped analysis or apply now explains what to
+  do next in the interface language, with what the assistant said shown apart, quoted as it said it. The meeting
+  digest and System cleanup results, the reasons a meeting's file is gone on its Files tab, a System cleanup plan's
+  "in the trash" items, common transcription errors and the confirmations and notices of the meeting pages and the
+  queue are translated too. The server still sends the English text, so older pages keep working.
+- **Stop always ends a Transcribe again that was just starting.** A Stop that came in the moment after the job was
+  picked, before it was under way, could leave it running until its next check.
+- **A forgotten voice stops suggesting names at once.** "Sounds like" suggestions from a voice forgotten in Settings or
+  on a stakeholder's page disappear from open meeting pages without a reload.
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
   never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as

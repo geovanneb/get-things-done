@@ -1,4 +1,4 @@
-import { serverText } from '@/i18n/serverText';
+import { runText, serverText } from '@/i18n/serverText';
 import { useAssistant } from '@/hooks/useAssistant';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
@@ -194,6 +194,7 @@ export default forwardRef<AnalysisRunHandle, {
   const details = [who === organization ? null : organization, account?.plan].filter(Boolean).join(', ');
   const accountText = who ? (details ? `${who} (${details})` : who) : '';
   const ended = run && !going ? run : null;
+  const endedText = ended ? runText(ended) : { text: '', quote: null };
   const command = startable ? COMMAND_FOR[status] : undefined;
   const noun = (ended ?? run)?.command === 'apply' ? t('analysisRun.apply') : t('analysisRun.analysis');
   // The dashboard runs it: one primary button, the command one click away. Otherwise copying it is the main action.
@@ -275,12 +276,18 @@ export default forwardRef<AnalysisRunHandle, {
       )}
       {ended && ended.status !== 'succeeded' && !(ended.not_started && ended.started_at === removedHere.current) && (
         <HelpBox tone={ended.status === 'cancelled' ? 'warning' : 'critical'} title={ended.not_started ? t('analysisRun.didNotStart', { noun }) : ended.status === 'cancelled' ? t('analysisRun.stopped', { noun }) : t('analysisRun.theDidNotFinishCleanly', { toLowerCase: noun.toLowerCase() })}>
-          {ended.message}
+          {endedText.text}
+          {endedText.quote && (
+            <blockquote style={{ margin: 'var(--space-2) 0 0', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--color-border)' }}>
+              <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('analysisRun.claudeCodeSaid')}</span>
+              <q lang="en">{endedText.quote}</q>
+            </blockquote>
+          )}
         </HelpBox>
       )}
       {ended && ended.status === 'succeeded' && (status === 'in_review' || status === 'done') && (
         <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-          {rich(t, 'analysisRun.fromTheDashboard', { value: ended.command === 'apply' ? t('analysisRun.applied', { message: ended.message }) : t('analysisRun.analyzed'), ended_at: formatRelativeDate(ended.ended_at ?? ended.started_at), value2: ended.turns ? t('analysisRun.inTurns', { turns: ended.turns }) : '' })}
+          {rich(t, 'analysisRun.fromTheDashboard', { value: ended.command === 'apply' ? t('analysisRun.applied', { message: endedText.text }) : t('analysisRun.analyzed'), ended_at: formatRelativeDate(ended.ended_at ?? ended.started_at), value2: ended.turns ? t('analysisRun.inTurns', { turns: ended.turns }) : '' })}
         </p>
       )}
       {error && <HelpBox tone="critical">{error}</HelpBox>}

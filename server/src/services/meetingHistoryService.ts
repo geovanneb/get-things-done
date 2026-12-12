@@ -91,6 +91,28 @@ export interface MeetingSource {
   retranscribable: boolean;
   /** Why it is not here, when it is not. */
   missing: string | null;
+  /** The same reason by code, for the interface language: `missing` stays the English text for older pages. */
+  missing_reason: MissingReason | null;
+}
+
+/** Why a file of a meeting is not here (see `MeetingSource.missing`). */
+export type MissingReason =
+  | { code: 'in_trash' | 'deleted' | 'not_in_update' | 'not_kept_recording' }
+  | { code: 'removed_when_done'; update_id: string; at: string | null; before_kept: boolean };
+
+const MISSING_TEXT: Record<Exclude<MissingReason['code'], 'removed_when_done'>, string> = {
+  in_trash: 'Deleted: it is in the trash.',
+  deleted: 'Deleted for good.',
+  not_in_update: 'It is not in the update any more.',
+  not_kept_recording: 'Removed when it went into the digest (Keep recordings is off).',
+};
+
+/** The English text of a reason, as `missing` has always said it. */
+function missingText(r: MissingReason): string {
+  if (r.code !== 'removed_when_done') return MISSING_TEXT[r.code];
+  return r.at
+    ? `Removed when ${r.update_id} was done, on ${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${r.before_kept ? ', before Meetings kept transcripts' : ''}.`
+    : `Removed when ${r.update_id} was done.`;
 }
 
 export interface MeetingDetail {
@@ -362,12 +384,10 @@ export class MeetingHistoryService {
     const prefix = meeting.origin === 'digest' ? `${meeting.id}-` : '';
     // Only the files its deletion moved: an audio file or photo was removed when the update was done, not with the meeting.
     const movedWith = (names: string[]) => Boolean(deleted && names.some((n) => deleted.files.includes(n)));
-    const why = (names: string[]): string => {
-      if (deleted && movedWith(names)) return deleted.trash ? 'Deleted: it is in the trash.' : 'Deleted for good.';
-      if (update.status !== 'done') return 'It is not in the update any more.';
-      return update.applied_at
-        ? `Removed when ${update.id} was done, on ${new Date(update.applied_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${update.keep_meeting_text ? '' : ', before Meetings kept transcripts'}.`
-        : `Removed when ${update.id} was done.`;
+    const why = (names: string[]): MissingReason => {
+      if (deleted && movedWith(names)) return { code: deleted.trash ? 'in_trash' : 'deleted' };
+      if (update.status !== 'done') return { code: 'not_in_update' };
+      return { code: 'removed_when_done', update_id: update.id, at: update.applied_at ?? null, before_kept: Boolean(update.applied_at) && !update.keep_meeting_text };
     };
     const sources: MeetingSource[] = meeting.files
       // A readable copy is how its original is read, not a file of its own; one whose original is gone stands alone.
@@ -388,13 +408,13 @@ export class MeetingHistoryService {
           readable: kind === 'transcript' || kind === 'notes' || (kind === 'recording' && Boolean(copy)),
           playable: kind === 'recording' && !deleted && present.has(file),
           retranscribable: kind === 'recording' && !deleted && present.has(file) && Boolean(folder?.manifest.audio.some((a) => a.name === file)),
-          missing: isPresent ? null : why(names),
+          ...(isPresent ? { missing: null, missing_reason: null } : (() => { const r = why(names); return { missing: missingText(r), missing_reason: r }; })()),
         };
       });
     // A recording whose audio left the queue without going into the digest (Keep recordings off).
     const digest = meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id) : undefined;
     for (const r of digest?.recordings ?? []) {
-      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, missing: 'Removed when it went into the digest (Keep recordings is off).' });
+      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, missing: MISSING_TEXT.not_kept_recording, missing_reason: { code: 'not_kept_recording' } });
     }
     const order = { transcript: 0, notes: 1, recording: 2, file: 3 };
     sources.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
