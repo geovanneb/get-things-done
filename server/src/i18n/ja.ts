@@ -686,7 +686,7 @@ export default {
   "analysisRun.reasonStopped": "停止されました。",
   "analysisRun.reasonStoppedHalf": "途中で停止されました。一部の変更はすでに書き込まれている可能性があります。",
   "analysisRun.reasonShutdown": "実行中にダッシュボードが停止しました。",
-  "analysisRun.reasonTimeout": "30 分以上かかったため停止されました。",
+  "analysisRun.reasonTimeout": "30 分を超えたため停止されました。",
   "analysisRun.reasonApiKey": "Claude Code が Claude プランではなく API キーで起動したため停止されました。",
   "analysisRun.reasonNotTrusted": "Claude Code がワークスペースのフォルダーを信頼していなかったため停止されました。",
   "analysisRun.reasonOutcomesMissing": "次の承認済みの変更は適用済みとして記録されていません: {proposals}。",
