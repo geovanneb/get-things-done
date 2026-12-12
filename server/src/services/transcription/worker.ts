@@ -11,14 +11,15 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
-import type { EngineModel, HeardVoiceReply, WorkerControl, WorkerRequest, WorkerReply } from './protocol';
+import type { EngineModel, WorkerControl, WorkerRequest, WorkerReply } from './protocol';
 import { languageAt, type LanguageChange } from './languages';
-import { contextRange, cutsAround, RecentAudio, SHORTEST_TURN, speakerCuts, speakerOf, speakerTurns, splitAtChanges, splitLong, type Part, type SpeakerTurn } from './parts';
+import { contextRange, cutsAround, RecentAudio, SHORTEST_TURN, speakerCuts, speakerOf, splitAtChanges, splitLong, type Part, type SpeakerTurn } from './parts';
 import { markRepeats } from './repeats';
 import { readWavFormat, wavChunks, WavError } from './wav';
 import { HelperError, startHelper } from './whisperHelper';
 import { detectedLanguage } from './languageSuggestion';
-import { centroid, cleanIntervals, compact, secondsOf, MIN_SAMPLE_SECONDS, type Interval } from './voices';
+import { compact, MIN_SAMPLE_SECONDS, type Interval } from './voices';
+import { speakersOf } from './speakerJob';
 
 const SAMPLE_RATE = 16000;
 /** Enough for the context around any part: a stretch is cut well before this. */
@@ -382,17 +383,41 @@ async function findSpeakers(sherpa: Sherpa, request: Extract<WorkerRequest, { ty
     clustering: { numClusters: -1, threshold: SAME_SPEAKER },
     minDurationOn: 0.3, minDurationOff: 0.5,
   });
-  const turns = speakerTurns(await diarize(diarization, samples.subarray(0, filled)), format.duration);
+  const heard = samples.subarray(0, filled);
+  const progress = progressOf();
+  const raw = await diarize(diarization, heard, (done, total) => progress(DIARIZATION_SHARE * (done / total)));
+  // One extractor for the whole job, made when first needed.
+  let extractor: SherpaExtractor | null = null;
+  const embed = (i: Interval) => embedOne(extractor ??= newExtractor(sherpa, request.embedding, request.threads), heard.subarray(Math.round(i.start * SAMPLE_RATE), Math.round(i.end * SAMPLE_RATE)));
+  const { turns, voices } = speakersOf(raw, format.duration, embed, {
+    ...(request.identify ? { identify: true } : {}),
+    ...(request.expected ? { expected: request.expected } : {}),
+    onPart: (part) => progress(DIARIZATION_SHARE + JOINING_SHARE * part),
+    log: (message) => process.stderr.write(`${message}\n`),
+  });
   send({ type: 'turns', turns });
-  if (request.identify) {
-    // Only a help for suggestions: when it fails, the speakers are still told apart.
-    try {
-      send({ type: 'voices', voices: voicesOf(sherpa, request, turns, samples.subarray(0, filled)) });
-    } catch (err) {
-      process.stderr.write(`Voices: ${(err as Error).message}\n`);
-    }
-  }
+  if (voices) send({ type: 'voices', voices });
+  progress(1);
   send({ type: 'done', seconds: format.duration, segments: 0 });
+}
+
+/**
+ * Of a speakers job's progress, the share the detection itself takes, and the share embedding its voices to join them
+ * takes; the rest (joining, suggestions) is done when the job says 100%.
+ */
+const DIARIZATION_SHARE = 0.8;
+const JOINING_SHARE = 0.15;
+
+/** The job's progress in whole percents, from a share of 0 to 1. Sent only when the percent grows. */
+function progressOf(): (share: number) => void {
+  let sent = -1;
+  return (share) => {
+    if (!Number.isFinite(share)) return;
+    const percent = Math.floor(Math.min(1, Math.max(0, share)) * 100);
+    if (percent <= sent) return;
+    sent = percent;
+    send({ type: 'progress', done: percent, total: 100 });
+  };
 }
 
 type DiarizationSegment = { start: number; end: number; speaker: number };
@@ -400,23 +425,15 @@ type DiarizationAddon = { offlineSpeakerDiarizationProcessAsync?: (handle: unkno
 
 /**
  * Who spoke when, reporting how far it got: the binding's async process calls back with the chunks it has done of its
- * total (the class does not offer it, the addon does). Sent at each whole percent, so a long recording sends little.
- * A binding without it is still used, without progress.
+ * total (the class does not offer it, the addon does). A binding without it is still used, without progress.
  */
-async function diarize(diarization: InstanceType<Sherpa['OfflineSpeakerDiarization']>, samples: Float32Array): Promise<DiarizationSegment[]> {
+async function diarize(diarization: InstanceType<Sherpa['OfflineSpeakerDiarization']>, samples: Float32Array, onChunk: (done: number, total: number) => void): Promise<DiarizationSegment[]> {
   let addon: DiarizationAddon | null = null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- native addon, loaded only inside the worker
   try { addon = require('sherpa-onnx-node/addon.js') as DiarizationAddon; } catch { /* an older binding: no progress */ }
   const handle = (diarization as { handle?: unknown }).handle;
   if (typeof addon?.offlineSpeakerDiarizationProcessAsync !== 'function' || !handle) return diarization.process(samples);
-  let sent = -1;
-  return addon.offlineSpeakerDiarizationProcessAsync(handle, samples, (done, total) => {
-    if (!(total > 0)) return;
-    const percent = Math.floor((done / total) * 100);
-    if (percent === sent) return;
-    sent = percent;
-    send({ type: 'progress', done, total });
-  });
+  return addon.offlineSpeakerDiarizationProcessAsync(handle, samples, (done, total) => { if (total > 0) onChunk(done, total); });
 }
 
 function newExtractor(sherpa: Sherpa, model: string, threads: number): SherpaExtractor {
@@ -432,21 +449,6 @@ function embedOne(extractor: SherpaExtractor, samples: Float32Array): number[] |
   stream.inputFinished();
   if (!extractor.isReady(stream)) return null;
   return Array.from(extractor.compute(stream, false));
-}
-
-/** Each voice's mean embedding over its clean speech. They leave this process only as numbers, never as audio. */
-function voicesOf(sherpa: Sherpa, request: Extract<WorkerRequest, { type: 'speakers' }>, turns: SpeakerTurn[], samples: Float32Array): HeardVoiceReply[] {
-  const extractor = newExtractor(sherpa, request.embedding, request.threads);
-  const voices: HeardVoiceReply[] = [];
-  for (const speaker of new Set(turns.map((t) => t.speaker).filter((v) => v > 0))) {
-    const intervals = cleanIntervals(turns, speaker);
-    const embeddings = intervals.map((i) => embedOne(extractor, samples.subarray(Math.round(i.start * SAMPLE_RATE), Math.round(i.end * SAMPLE_RATE))));
-    const used = intervals.filter((_, n) => embeddings[n]);
-    const mean = centroid(embeddings.filter((e): e is number[] => e !== null));
-    const each = intervals.flatMap((i, n) => (embeddings[n] ? [{ seconds: Math.round((i.end - i.start) * 1000) / 1000, embedding: compact(embeddings[n]!) }] : []));
-    if (mean) voices.push({ speaker, centroid: compact(mean), seconds: secondsOf(used), samples: each });
-  }
-  return voices;
 }
 
 /**

@@ -20,6 +20,19 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
+  two-person meeting could show dozens of labels, most holding a single word. Parts of a recording that sound like the
+  same person are now joined under one label, and a voice heard only briefly usually gets no label of its own (a guest
+  who says very little may be left unlabeled too). On six public four-person test meetings, scoring who spoke when,
+  labels went from 25.5 to 4.0 per meeting; speech under the wrong person stayed at 2.1%, speech with no label went
+  from 4.1% to 6.0%. Two parts that overlap but sound the same (one voice heard twice) are now joined too: on the
+  same meetings that gave 3.8 labels, with the same wrong and unlabeled speech (measured by replaying the joining on
+  saved detections). When a meeting lists who was expected, only the count is used, never names: if more than one
+  label beyond it is left, a speaker heard less than a minute who sounds like someone else is joined into them. One
+  person nobody listed still gets a label, and nobody with more speech is ever joined this way. On these meetings and
+  on 30 public two- and three-person VoxConverse recordings the count changed nothing: none had more than one label
+  too many. Transcripts made before keep their speakers; **Transcribe again** adds a version with the new ones.
+
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
   never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as

@@ -492,6 +492,39 @@ test('finding speakers failing leaves the transcript, the slot is kept between t
   assert.equal(TranscriptionEngine.isBusy(), false);
 });
 
+test('the speakers job is told how many people were expected, a count only, and nothing when unknown', async (t) => {
+  const dir = await tmp(t);
+  const asked = path.join(dir, 'asked.jsonl');
+  const replies: Record<string, string> = {
+    speakers: `require('fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(m) + '\\n'); process.send({ type: 'turns', turns: [] }); process.send({ type: 'done', seconds: 1, segments: 0 })`,
+    transcribe: "process.send({ type: 'segment', start: 0, end: 1, text: 'Fictional words.' }); process.send({ type: 'done', seconds: 1, segments: 1 })",
+  };
+  const script = path.join(dir, 'worker.cjs');
+  await fsp.writeFile(script, `process.on('message', (m) => { ({ ${Object.entries(replies).map(([k, v]) => `${k}: () => { ${v} }`).join(', ')} })[m.type](); });`);
+  const launcher: WorkerLauncher = () => fork(script, [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const models = {
+    readSettings: async () => ({ model: 'whisper-large-v3-turbo', language: 'auto' }),
+    lease: async () => async () => {},
+    installedPath: async () => dir,
+  } as unknown as TranscriptionModelService;
+  const engine = new TranscriptionEngine(models, launcher);
+  (engine as unknown as { engineModel: () => Promise<unknown> }).engineModel = async () => ({ kind: 'whisper', files: {}, vad: '', threads: 1 });
+  const wav = path.join(dir, 'a.wav');
+  const data = Buffer.alloc(32_000);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'ascii');
+  head.write('fmt ', 12, 'ascii'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
+  await fsp.writeFile(wav, Buffer.concat([head, data]));
+
+  await engine.transcribeWithSpeakers(wav, { expected: 3 });
+  await engine.transcribeWithSpeakers(wav);
+  const requests = (await fsp.readFile(asked, 'utf-8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+  assert.equal(requests[0]!['expected'], 3);
+  assert.equal('expected' in requests[1]!, false);
+});
+
 test('the engine says which step a job is in: finding who speaks with its chunks, loading the model, then transcribing', async (t) => {
   const dir = await tmp(t);
   const replies: Record<string, string> = {

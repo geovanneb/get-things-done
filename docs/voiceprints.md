@@ -54,6 +54,42 @@ Stakeholders with a remembered voice carry a **Voice remembered** tag in the lis
 - **Backups.** System backups (Time Machine and the like) include `~/.gtd`, so a forgotten voice may still be in
   an older backup.
 
+## Which speakers are shown
+
+Speaker detection, set to tell similar voices apart, also splits one person into many voices, most of them a
+"yes" or one word (#481). After it, the worker joins them (`server/src/services/transcription/merge.ts`): each
+detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
+groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
+that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
+never joined, also after either of them has joined others, unless their voices are at least 0.85 alike: then the
+detection heard one voice twice over the same stretch, and the job's log says so for each such join. In the
+measurements below, of the pairs of detected voices with 20 s or more each, two different people were at most 0.59
+alike (rooms with a speakerphone, reverb or a heavy codec were not measured and may bring voices closer). When the
+meeting says how many people it expected (a queued meeting's participants, or for **Transcribe again** the attendees
+of its record, plus you), only that count goes to the worker, never who; a group among them makes the count unknown,
+and none is sent. If more labels than one beyond it are left, the smallest, if heard less than 60 s, joins the
+remaining speaker it sounds most like, when they are at least 0.5 alike and do not talk over each other; one alike with
+nobody keeps its label, and anyone with more speech is never joined this way. So one person nobody listed still gets a
+label; if two or more came who were not listed, one heard only briefly who sounds like someone else may be joined into
+them. A voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short
+recording), get no label. So a voice heard only in short sounds or backchannels usually gets no label of its own; a
+short fragment may also join a speaker it sounds like, and a guest who says very little may be left unlabeled. Where
+two joined parts overlap, that stretch is never a clean sample. If joining fails, or there is no clean speech to
+compare, the speakers stay as the detection found them.
+
+Measured on six public AMI meetings with four people each, on the detection's turns (not transcript lines), run through
+the worker: 25.5 labels per meeting before, 4.0 after; speech under a label whose main person is someone else 2.1%
+before and after; speech with no label 4.1% before, 6.0% after. The later rules were measured by replaying the joining
+on the detection's turns and embeddings saved once per recording (which gave the same numbers as above for the earlier
+rules). Joining one voice heard twice: 3.8 labels (the one meeting where a person overlapped themselves now has them
+once), the same 2.1% and 6.0%. On 30 public VoxConverse recordings (CC BY 4.0, two or three people each): 1.9 labels
+per recording for 2.4 people, 17 of 30 exact and none with too many, 6.5% under the wrong person (mostly where the
+detection itself heard two people as one), 4.0% unlabeled, unchanged by that rule. The expected count changed nothing
+on either set, with the true count or one more (someone who did not come): no recording had more than one label too
+many. With a count one to three below the truth it joined only one 24 s fragment, rightly; without the 60 s limit,
+two below, wrong speech rose from 2.1% to 3.5% on AMI. Suggestions and remembered samples use the joined speakers, so they
+match the labels shown.
+
 ## Which speech is used
 
 Transcript lines are not clean samples: each decoded part gets one speaker even with a minority second voice,

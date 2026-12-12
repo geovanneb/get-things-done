@@ -7,6 +7,7 @@ import { TranscriptionModelService, CATALOG, languagesFor, runnableModel, SPEAKE
 import type { LanguageChange } from './transcription/languages';
 import { hasWords } from './transcription/repeats';
 import { forgetSpeed, ranOnGpu } from './transcription/speedTest';
+import { expectedSpeakers } from './transcription/speakerJob';
 import { GPU_FAILURES } from './transcription/whisperHelper';
 import { TranscriptionEngine, Segment, engineEvents, setLiveRoomMaker, type TranscribeOptions } from './transcription/engine';
 import { hashFile } from '../utils/fileHash';
@@ -861,7 +862,7 @@ export class MeetingTranscriptionService {
       const options: TranscribeOptions = {
         model, language, changes: job.changes, signal: job.abort.signal,
         onSegment: (s) => { segments.push(s); },
-        // Speakers report how many of their chunks are done; transcribing starts once the model has loaded.
+        // Speakers report how much of their work is done; transcribing starts once the model has loaded.
         onPhase: (phase, done, total) => {
           this.phase(job, phase, phase === 'speakers' && done !== undefined && total ? Math.min(1, done / total) : undefined);
           const now = Date.now();
@@ -877,9 +878,12 @@ export class MeetingTranscriptionService {
       };
       // Voices are compared only when Recognize known voices is on and some are remembered: otherwise no voice is computed.
       const identify = job.speakers && await this.voiceprints.enabled().catch(() => false) && (await this.voiceprints.known().catch(() => [])).length > 0;
+      // How many people were expected (a count only): the queued meeting's participants, or a Transcribe again's record.
+      const expected = job.speakers ? expectedSpeakers(job.folder ? await this.voiceprints.attendeesForFolder(job.meeting)
+        : (await this.queue.loadMeeting(job.meeting).catch(() => null))?.participants ?? []) : undefined;
       const attempt = async (with_: string) => {
         segments.length = 0;
-        const run = { ...options, model: with_, ...(identify ? { identify: true } : {}) };
+        const run = { ...options, model: with_, ...(identify ? { identify: true } : {}), ...(expected ? { expected } : {}) };
         return job.speakers ? await this.engine.transcribeWithSpeakers(wav!, run) : { ...await this.engine.transcribe(wav!, run), speaker_note: null, voices: [] as RecordingVoice[] };
       };
       const gpu = CATALOG.find((c) => c.id === model)?.gpu;

@@ -23,8 +23,9 @@ export type WorkerRequest =
   /**
    * Who spoke when in a whole recording. A job of its own: if it fails, the transcript does not. `identify`: also the
    * mean embedding of each voice's clean speech, to compare with remembered voices (Recognize known voices).
+   * `expected`: how many people the meeting expected (a count, never who), so joining may keep at most one more label.
    */
-  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean }
+  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean; expected?: number }
   /** One embedding per stretch of a recording, to remember a voice the user named. Light: no transcription model. */
   | { type: 'embed'; wav: string; embedding: string; threads: number; intervals: Interval[] }
   /**
@@ -58,7 +59,7 @@ export type WorkerReply =
    * a model, and the dashboard makes sure it is gone before the job's slot and model are free.
    */
   | { type: 'helper'; pid: number }
-  /** Seconds of audio done of the total; in a `speakers` job, the speaker library's chunks done of its total. */
+  /** Seconds of audio done of the total; in a `speakers` job, percent done of 100 (detecting, then joining voices). */
   | { type: 'progress'; done: number; total: number }
   | { type: 'segment'; start: number; end: number; text: string; speaker?: number }
   /** A follow job's decoded part, with or without words: its own speech and the language it sounded like. */
