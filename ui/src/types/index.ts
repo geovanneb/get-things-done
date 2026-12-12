@@ -994,6 +994,34 @@ export interface Voiceprints {
   moved: { key: string; workspace: string; prints: { ref: string; name: string }[] }[];
 }
 
+/**
+ * A person named in recent meetings whose voice can be learned there, from their newest such recording
+ * (GET /api/voiceprints/to-learn). `source` and `label` are exactly what that transcript's naming sends.
+ */
+export interface VoiceToLearn {
+  ref: string;
+  name: string;
+  meeting: string;
+  title: string;
+  meeting_date: string;
+  source: VoiceSource;
+  label: string;
+  seconds: number;
+  /** The recording, to listen to; a kept meeting's text is read through it too. */
+  audio_file: string;
+  /** A queued recording's transcript file; null for a kept meeting. */
+  transcript_file: string | null;
+  /** Other meetings the same voice could be learned from. */
+  others: number;
+  /** Adds to a voice remembered with too little speech (no consent asked again); false: a first voice. */
+  adding: boolean;
+  /** For an addition: seconds of clear speech still needed before the name is suggested. */
+  seconds_needed: number | null;
+}
+
+/** GET /api/voiceprints/to-learn */
+export interface VoicesToLearn { enabled: boolean; items: VoiceToLearn[] }
+
 /** The transcription this dashboard is running; `done` and `total` are seconds of audio. */
 /** The step a transcription is in; only `transcribing` has `done` and `total`, seconds of audio. */
 export type TranscriptionPhase = 'converting' | 'speakers' | 'loading' | 'transcribing';

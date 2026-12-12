@@ -111,3 +111,12 @@ export function consentStillAllowed(asking: Pick<SpeakerRow, 'label' | 'named'>,
   const row = rows.find((r) => r.label === asking.label);
   return Boolean(row?.canRemember && asking.named && row.named?.ref === asking.named.ref && row.named?.name === asking.named.name);
 }
+
+/**
+ * A speaker's row shown on its own, away from the transcript it names (a list of voices to remember): it acts on a
+ * voice only once the user can check it, from the verified transcript's first words and Listen. `failed` when the
+ * transcript was read (or could not be) and still gives nothing to check.
+ */
+export function compactRowGate(input: { evidence: boolean; read: boolean; error: boolean }): { act: boolean; failed: boolean } {
+  return { act: input.evidence, failed: !input.evidence && (input.read || input.error) };
+}

@@ -9,6 +9,7 @@ import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { useConfirm } from '@/components/common/ConfirmDialog';
+import { VoicesToLearn } from '@/components/meetings/VoicesToLearn';
 import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiDelete, apiPost } from '@/utils/api';
@@ -67,6 +68,9 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
         <p>{rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}</p>
       </MoreInfo>
       {blocked && <p role="note" style={hintStyle}>{blocked}</p>}
+      {/* Right under what it is for: with many voices remembered, registering a new one stays in view. */}
+      {data.enabled && <div style={{ maxWidth: 640 }}><VoicesToLearn headingLevel={3} /></div>}
+      {/* Right under what it is for: with many voices remembered, registering a new one stays in view. */}
       {notice && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{notice}</Notice>}
       {data.moved.map((m) => (
         <Notice key={m.key} tone="info" title={t('rememberedVoices.voicesOfAWorkspaceThat')}
