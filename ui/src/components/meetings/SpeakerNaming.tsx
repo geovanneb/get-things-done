@@ -116,7 +116,7 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   // A voice forgotten meanwhile (here, in Settings or on a stakeholder) suggests no one any more.
   const suggestions = currentSuggestions(stored, voices?.prints);
   const labels = namingLabels(options.labels, text.labels, text.verified);
-  const rows = speakerRows({ labels, names, suggestions, rememberable, people: people ?? [], prints: voices?.prints ?? [], enabled: Boolean(voices?.enabled) && editable });
+  const rows = speakerRows({ labels, names, suggestions: stored, rememberable, people: people ?? [], prints: voices?.prints, enabled: Boolean(voices?.enabled) && editable });
   const choices = speakerChoices(participants, people ?? []);
   const expected = new Set(participants.map((p) => p.ref ?? `name:${p.name.toLowerCase()}`));
   const pending = rows.filter((r) => !r.named && r.suggestion);
