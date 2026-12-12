@@ -30,9 +30,12 @@ minor versions may include breaking changes.
 - **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
   someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in plain
   words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
-  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section. Settings > Transcription
-  keeps the speaker model and points there. Any part of Settings can now be linked as `/settings/<part>`; `#part`
-  links keep working.
+  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section (in every state).
+  Settings > Transcription keeps the speaker model and Tell speakers apart and points there; when either is missing,
+  Settings > Voices and Remember voice say which one and where. Settings links now also work as
+  `/settings/<part>` for `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced` and
+  `workspace-checks` (`#part` links keep working): the part stays in view while the cards above it load, and the
+  keyboard moves there.
 
 ### Fixed
 

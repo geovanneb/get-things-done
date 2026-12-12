@@ -7,7 +7,7 @@ import { useApi } from '@/hooks/useApi';
 import { useAppState, useDataVersion } from '@/store';
 import { formatDate } from '@/utils/format';
 import { namingSourceKey } from '@/utils/speakerLabels';
-import { settingsPath } from '@/utils/settingsSections';
+import { ManageVoicesLink } from '@/components/settings/ManageVoicesLink';
 import { readNotNow, saveNotNow, visibleVoices, voiceToLearnUrls } from '@/utils/voicesToLearn';
 import { personWords } from '@/utils/voiceprints';
 import type { VoiceToLearn, VoicesToLearn as VoicesToLearnView } from '@/types';
@@ -43,7 +43,7 @@ export function VoicesToLearn({ headingLevel = 2, manageLink = false }: { headin
   };
   return (
     <Card title={t('voicesToLearn.title')} description={t('voicesToLearn.description')} padding="none" headingLevel={headingLevel}
-      actions={manageLink ? <VoicesToLearnManageLink /> : undefined}>
+      actions={manageLink ? <ManageVoicesLink /> : undefined}>
       <NamingDataProvider>
         <ul ref={list} tabIndex={-1} className="gtd-list" aria-label={t('voicesToLearn.title')}>
           {shown.map((item) => <VoiceRow key={`${item.ref}|${namingSourceKey(item.source)}`} item={item} onChanged={refetch} onNotNow={() => putOff(item)} />)}
@@ -79,10 +79,4 @@ function VoiceRow({ item, onChanged, onNotNow }: { item: VoiceToLearn; onChanged
       </div>
     </li>
   );
-}
-
-/** On the Meetings page: the way to every voice setting, Settings > Voices. */
-export function VoicesToLearnManageLink() {
-  const { t } = useLanguage();
-  return <Link to={settingsPath('voices')} className="gtd-link">{t('voicesToLearn.manageVoices')}</Link>;
 }

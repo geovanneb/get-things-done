@@ -985,8 +985,12 @@ export interface VoiceDetail {
 /** GET /api/voiceprints */
 export interface Voiceprints {
   enabled: boolean;
+  /** Recognize known voices itself, and what it needs first: Tell speakers apart and the speaker model. */
   setting: boolean;
+  speakers: boolean;
   speaker_model: boolean;
+  /** The folder the voices are kept in (all workspaces). */
+  folder: string;
   consent_version: number;
   consent_text: string;
   min_seconds: number;

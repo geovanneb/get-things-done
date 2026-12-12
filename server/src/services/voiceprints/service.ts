@@ -130,8 +130,12 @@ export interface VoiceDetail {
 export interface VoiceprintsView {
   /** Recognize known voices is on, and the speaker model is here. */
   enabled: boolean;
+  /** Recognize known voices itself, and what it needs first: Tell speakers apart and the speaker model. */
   setting: boolean;
+  speakers: boolean;
   speaker_model: boolean;
+  /** The folder the voices are kept in (all workspaces), shown folded away in Settings > Voices. */
+  folder: string;
   consent_version: number;
   /** The wording asked for a person's consent; `{person}` stands for their name. */
   consent_text: string;
@@ -179,6 +183,13 @@ export interface VoicesToLearnView {
 /** At most this many people are listed, those with the newest meetings first. */
 export const VOICES_TO_LEARN_MAX = 20;
 
+/** Why a voice cannot be remembered yet: fixed text, which the dashboard shows in the interface language (server.*). */
+export const VOICES_OFF = {
+  model: 'Download the speaker model under Tell speakers apart in Settings > Transcription, then turn on Recognize known voices in Settings > Voices.',
+  speakers: 'Turn on Tell speakers apart in Settings > Transcription, then Recognize known voices in Settings > Voices.',
+  switch: 'Turn on Recognize known voices in Settings > Voices first.',
+} as const;
+
 type HeldList = () => Promise<Pick<HistoryMeeting, 'id' | 'title' | 'meeting_date' | 'linkable' | 'deleted'>[]>;
 
 export class VoiceprintService {
@@ -194,8 +205,18 @@ export class VoiceprintService {
 
   /** The setting is on and the speaker model is downloaded. */
   async enabled(): Promise<boolean> {
+    return (await this.whyOff()) === null;
+  }
+
+  /**
+   * What is missing before a voice can be remembered, in the order it has to be done, or null when nothing is. The
+   * speaker model and Tell speakers apart are in Settings > Transcription; the switch itself in Settings > Voices.
+   */
+  private async whyOff(): Promise<string | null> {
     const settings = await this.models.readSettings();
-    return settings.recognize_voices === true && settings.speakers === true && Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
+    if (!await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null)) return VOICES_OFF.model;
+    if (settings.speakers !== true) return VOICES_OFF.speakers;
+    return settings.recognize_voices === true ? null : VOICES_OFF.switch;
   }
 
   private async people(): Promise<Map<string, string>> {
@@ -225,7 +246,7 @@ export class VoiceprintService {
       };
     });
     return {
-      enabled: settings.recognize_voices === true && settings.speakers === true && model, setting: settings.recognize_voices === true, speaker_model: model,
+      enabled: settings.recognize_voices === true && settings.speakers === true && model, setting: settings.recognize_voices === true, speakers: settings.speakers === true, speaker_model: model, folder: this.store.folder(),
       consent_version: CONSENT_VERSION, consent_text: consentText('{person}'), min_seconds: MATCH_RULES.printSeconds,
       prints, moved: await this.store.moved(ws),
     };
@@ -560,7 +581,8 @@ export class VoiceprintService {
    * name, the transcript and the recording still stand and nothing was forgotten meanwhile.
    */
   async remember(input: unknown): Promise<PrintView> {
-    if (!await this.enabled()) throw httpError(409, 'Turn on Recognize known voices in Settings > Transcription first');
+    const off = await this.whyOff();
+    if (off) throw httpError(409, off);
     const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
     const source = parseVoiceSource(body['source']);
     const label = typeof body['label'] === 'string' ? body['label'] : '';

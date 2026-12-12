@@ -171,6 +171,11 @@ export interface MovedBinding { key: string; workspace: string; prints: { ref: s
 export class VoiceprintStore {
   constructor(private readonly root: () => string = voiceprintsRoot) {}
 
+  /** Where the voices of every workspace are kept on this computer. */
+  folder(): string {
+    return this.root();
+  }
+
   private dir(workspace: string): string {
     return path.join(this.root(), bindingKey(workspace));
   }

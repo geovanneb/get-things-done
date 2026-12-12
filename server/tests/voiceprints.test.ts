@@ -8,7 +8,8 @@ import { centroid, cleanIntervals, cosine, isEmbedding, MAX_VOICE_SAMPLES, MAX_V
 import { voicesOfLabels } from '../src/services/transcription/engine';
 import { MATCH_RULES, suggestSpeakers } from '../src/services/voiceprints/matching';
 import { bindingKey, MAX_PRINT_SAMPLES, parsePrint, VoiceprintStore, type Consent, type SampleSource, type VoiceSample } from '../src/services/voiceprints/store';
-import { parseVoiceSource, VoiceprintService, VOICE_MODEL } from '../src/services/voiceprints/service';
+import { parseVoiceSource, VoiceprintService, VOICE_MODEL, VOICES_OFF } from '../src/services/voiceprints/service';
+import { en } from '../src/i18n/en';
 import { parseSpeakerSuggestions, parseSpeakerVoices } from '../src/services/speakerData';
 import { MeetingDigestService } from '../src/services/meetingDigestService';
 import { MeetingTranscriptionService } from '../src/services/meetingTranscription';
@@ -284,11 +285,11 @@ test('forgetting moved voices cannot succeed while relink still has a copy to pu
 // ---- the service: suggestions, remembering, and the lifecycle -------------------------------------------------
 
 /** Fictional stakeholders, models with Recognize known voices on, and an engine whose embed job returns `vectors`. */
-function fakes(ws: string, options: { people?: { id: string; name: string }[]; vectors?: () => (number[] | null)[]; enabled?: boolean } = {}) {
+function fakes(ws: string, options: { people?: { id: string; name: string }[]; vectors?: () => (number[] | null)[]; enabled?: boolean; speakers?: boolean; speakerModel?: boolean } = {}) {
   const calls: { wav: string; intervals: unknown[] }[] = [];
   const models = {
-    readSettings: async () => ({ model: 'whisper-large-v3-turbo', language: 'auto', speakers: true, recognize_voices: options.enabled ?? true }),
-    installedPath: async () => '/fictional/models',
+    readSettings: async () => ({ model: 'whisper-large-v3-turbo', language: 'auto', speakers: options.speakers ?? true, recognize_voices: options.enabled ?? true }),
+    installedPath: async () => (options.speakerModel === false ? null : '/fictional/models'),
   } as unknown as TranscriptionModelService;
   const engine = { embed: async (wav: string, intervals: unknown[]) => { calls.push({ wav, intervals }); return options.vectors ? options.vectors() : intervals.map(() => voice(1)); } } as unknown as TranscriptionEngine;
   const stakeholders = { listStakeholders: async () => options.people ?? [{ id: 'STK-0002', name: 'Kim Park' }, { id: 'STK-0003', name: 'Jo Lin' }] } as unknown as StakeholderService;
@@ -388,7 +389,20 @@ test('remembering a voice: only a speaker named with a stakeholder, with consent
 
   // Off in Settings: nothing is remembered.
   const off = new VoiceprintService(store, fakes(ws, { enabled: false }).engine, fakes(ws, { enabled: false }).models, queue, f.stakeholders, () => ws);
-  await assert.rejects(off.remember({ source: src, label: 'Speaker 1' }), /Turn on Recognize known voices/);
+  await assert.rejects(off.remember({ source: src, label: 'Speaker 1' }), (err: Error) => err.message === VOICES_OFF.switch);
+  // Each missing step says what to do and where: the speaker model and Tell speakers apart are in Transcription, the
+  // switch in Voices; and each is text the dashboard shows in the interface language.
+  const without = (o: Parameters<typeof fakes>[1]) => { const x = fakes(ws, o); return new VoiceprintService(store, x.engine, x.models, queue, f.stakeholders, () => ws); };
+  await assert.rejects(without({ speakerModel: false, speakers: false, enabled: false }).remember({ source: src, label: 'Speaker 1' }), (err: Error) => err.message === VOICES_OFF.model);
+  await assert.rejects(without({ speakers: false }).remember({ source: src, label: 'Speaker 1' }), (err: Error) => err.message === VOICES_OFF.speakers);
+  assert.match(VOICES_OFF.switch, /Settings > Voices/);
+  // Settings > Voices reads the switch and what it needs from the voices themselves, not from the model list.
+  const needs = await without({ speakers: false, enabled: true }).view();
+  assert.deepEqual([needs.setting, needs.speakers, needs.speaker_model, needs.enabled], [true, false, true, false]);
+  assert.equal(needs.folder, root, 'the folder really used, not the usual one');
+  assert.ok(!VOICES_OFF.switch.includes('Settings > Transcription'), 'the switch is no longer in Transcription');
+  const serverTexts = Object.entries(en).filter(([k]) => k.startsWith('server.')).map(([, v]) => v);
+  for (const text of Object.values(VOICES_OFF)) assert.ok(serverTexts.includes(text), `translated as a server.* message: ${text}`);
   // A recording whose bytes changed is never read.
   await fsp.appendFile(path.join(await queue.meetingFolder(id), 'call.wav'), Buffer.alloc(2));
   await assert.rejects(service.remember({ source: src, label: 'Speaker 1' }), /recording changed/);
