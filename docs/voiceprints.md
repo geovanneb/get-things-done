@@ -61,11 +61,16 @@ Speaker detection, set to tell similar voices apart, also splits one person into
 detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
 groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
 that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
-never joined. A voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short
-recording), get no label: short sounds and backchannels are not shown as speakers. Measured on six public AMI meetings
-with four people each: 25.5 labels per meeting before, 4.0 after, with the same share of speech under someone else's
-label (2.1%); a private two-person recording went from 79 labels to 2. Suggestions and remembered samples use the
-joined speakers, so they match the labels shown.
+never joined, also after either of them has joined others. A voice with no clean stretch, and a group heard for less
+than 20 s (or a tenth of all speech, in a short recording), get no label. So a voice heard only in short sounds or
+backchannels usually gets no label of its own; a short fragment may also join a speaker it sounds like, and a guest who
+says very little may be left unlabeled. Where two joined parts overlap, that stretch is never a clean sample. If
+joining fails, or there is no clean speech to compare, the speakers stay as the detection found them.
+
+Measured on six public AMI meetings with four people each, on the detection's turns (not transcript lines): 25.5
+labels per meeting before, 4.0 after; speech under a label whose main person is someone else 2.1% before and after;
+speech with no label 4.1% before, 6.0% after. Suggestions and remembered samples use the joined speakers, so they
+match the labels shown.
 
 ## Which speech is used
 

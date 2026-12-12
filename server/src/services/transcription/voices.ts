@@ -20,19 +20,20 @@ export const MAX_VOICE_SAMPLES = 20;
 const EDGE_SECONDS = 0.2;
 
 /**
- * The stretches where `voice` speaks and no other sound of the diarization does, cut to sample size. Diarization keeps
- * overlapping turns of two voices; the transcript does not (it gives each part one speaker), which is why samples are
- * taken from these turns and never from the transcript's lines. The longest go first, up to the caps, returned in time order.
+ * The stretches where `voice` speaks and no other sound of the diarization does (not even another turn of its own), cut
+ * to sample size. Diarization keeps overlapping turns of two voices; the transcript does not (it gives each part one
+ * speaker), which is why samples are taken from these turns and never from the transcript's lines. The longest go first, up to the caps, returned in time order.
  * `limits`: other caps than a remembered voice's (joining the parts of one voice, see merge.ts, takes more samples).
  */
 export function cleanIntervals(turns: readonly SpeakerTurn[], voice: number, limits: { samples: number; seconds: number } = { samples: MAX_VOICE_SAMPLES, seconds: MAX_VOICE_SECONDS }): Interval[] {
   if (voice <= 0) return [];
-  const others = turns.filter((t) => t.speaker !== voice);
   const pieces: Interval[] = [];
   for (const turn of turns.filter((t) => t.speaker === voice)) {
     let free: Interval[] = [{ start: turn.start + EDGE_SECONDS, end: turn.end - EDGE_SECONDS }];
-    for (const o of others) {
-      if (o.end <= turn.start || o.start >= turn.end) continue;
+    // Every other turn, also another of the same voice: two parts of one voice that were joined (merge.ts) and overlap
+    // are still two sounds at once there.
+    for (const o of turns) {
+      if (o === turn || o.end <= turn.start || o.start >= turn.end) continue;
       // The other sound and its edge are taken out: what is left on either side is this voice alone.
       free = free.flatMap((f) => [
         { start: f.start, end: Math.min(f.end, o.start - EDGE_SECONDS) },

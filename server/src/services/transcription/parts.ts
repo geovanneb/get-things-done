@@ -82,6 +82,18 @@ export function speakerTurns(raw: readonly { start: number; end: number; speaker
   });
 }
 
+/** Seconds covered by some stretches, each moment once. */
+function timeOf(stretches: readonly { start: number; end: number }[]): number {
+  let total = 0;
+  let reached = -Infinity;
+  for (const s of [...stretches].sort((a, b) => a.start - b.start)) {
+    const from = Math.max(s.start, reached);
+    if (s.end > from) total += s.end - from;
+    reached = Math.max(reached, s.end);
+  }
+  return total;
+}
+
 /** Where one voice gives way to another. */
 export function speakerCuts(turns: readonly SpeakerTurn[]): number[] {
   return turns.filter((t, i) => i > 0 && t.speaker !== turns[i - 1]!.speaker).map((t) => t.start);
@@ -97,17 +109,24 @@ const OTHER_VOICE = 0.25;
 const KNOWN_SPEECH = 0.3;
 
 export function speakerOf(start: number, end: number, turns: readonly SpeakerTurn[]): number | undefined {
-  const heard = new Map<number, number>();
+  // Per voice, the time it was heard in the stretch: two turns of one voice that overlap (joined parts) count once.
+  const within = new Map<number, { start: number; end: number }[]>();
+  let unknown = 0;
   for (const t of turns) {
-    const overlap = Math.min(end, t.end) - Math.max(start, t.start);
-    if (overlap > 0) heard.set(t.speaker, (heard.get(t.speaker) ?? 0) + overlap);
+    if (t.speaker === 0) unknown += t.end - t.start;
+    const [from, to] = [Math.max(start, t.start), Math.min(end, t.end)];
+    if (to > from) within.set(t.speaker, [...(within.get(t.speaker) ?? []), { start: from, end: to }]);
   }
+  const heard = new Map([...within].map(([voice, stretches]) => [voice, timeOf(stretches)]));
   const [first, second] = [...heard].sort((a, b) => b[1] - a[1]);
   const voiced = [...heard.values()].reduce((sum, s) => sum + s, 0);
   // One voice in the whole recording: a part with speech is it, even where the voice was hardly heard, unless most of
-  // what was heard there is a short other sound (someone's brief reply, which has no voice of its own).
+  // what was heard there is a short other sound (someone's brief reply, which has no voice of its own). Where the voice
+  // was not heard at all, only when the recording has hardly any sound without a voice: once other voices were heard
+  // and left without a label (merge.ts), a part nobody was heard in may be one of them.
   const voices = new Set(turns.map((t) => t.speaker).filter((v) => v > 0));
-  if (voices.size === 1 && (heard.get(0) ?? 0) <= voiced / 2) return [...voices][0];
+  const only = voices.size === 1 ? [...voices][0]! : undefined;
+  if (only !== undefined && ((heard.get(only) ?? 0) > 0 || unknown < LEAST_SPEECH) && (heard.get(0) ?? 0) <= voiced / 2) return only;
   if (!first || first[0] === 0 || voiced < (end - start) * KNOWN_SPEECH) return undefined;
   return first[1] >= voiced * CLEAR_SHARE && (second?.[1] ?? 0) <= voiced * OTHER_VOICE ? first[0] : undefined;
 }
