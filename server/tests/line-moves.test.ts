@@ -732,3 +732,20 @@ test('the routes move a line in the queue and on a reviewed meeting', async (t) 
   assert.deepEqual(files.find((x) => x.name === 'call.wav')!.recording!.speaker_moves!.moves.map((x) => x.to), ['Speaker 3']);
   assert.ok(ws);
 });
+
+test('a digest checks names against the transcript even when no line was moved', async (t) => {
+  const { list } = await reviewed(t, {
+    moveInQueue: false,
+    beforeDigest: async (_w, mid, queue, _transcription, sha256) => {
+      // A name an older version left for a Speaker 3 whose move it lost: the transcript has no Speaker 3.
+      await queue.withQueue(async () => {
+        const meeting = await queue.loadMeeting(mid);
+        const r = meeting.files.find((x) => x.name === 'a.wav')!.recording!;
+        r.speaker_names = { transcript_sha256: sha256, names: [...r.speaker_names!.names, { label: 'Speaker 3', name: 'Guest', ref: 'STK-0003' }] };
+        await queue.saveMeeting(meeting);
+      });
+    },
+  });
+  assert.match(list, /Speaker 1 = Kim Park/);
+  assert.doesNotMatch(list, /Speaker 3 = Guest/);
+});
