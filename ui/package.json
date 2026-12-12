@@ -61,7 +61,8 @@
     "test:problem-fix": "tsx src/utils/problemFix.test.ts",
     "test:process-now": "tsx src/utils/processNow.test.ts",
     "test:assistant-accounts": "tsx src/utils/assistantAccounts.test.ts",
-    "test:format": "tsx src/utils/format.test.ts"
+    "test:format": "tsx src/utils/format.test.ts",
+    "test:dom": "tsx src/components/common/dialogs.dom.test.tsx && tsx src/components/common/Tabs.dom.test.tsx && tsx src/components/meetings/SpeakerLabel.dom.test.tsx"
   },
   "dependencies": {
     "date-fns": "^3.6.0",
@@ -73,9 +74,11 @@
     "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "21.0.4",
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "happy-dom": "21.0.4",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "typescript": "^5.4.3",

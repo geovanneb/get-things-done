@@ -207,6 +207,9 @@ with the keyboard.
 
 - `npm test` includes `test:design`, a static check of the rules. A justified exception takes a
   `// design-exception: <reason>` comment.
+- Behaviour a person triggers (clicks, focus, keys, dialogs) is tested in a DOM in plain Node:
+  `*.dom.test.tsx` files run by `npm run test:dom --workspace=ui`. See "Testing behaviour in a
+  DOM" in [docs/design-system.md](docs/design-system.md).
 - `npm run test:visual` checks every page in a browser (no sideways scroll, labelled fields, named
   buttons, colour contrast, dialog keyboard behaviour) and compares screenshots of stable screens.
   It needs `npm run build` and Playwright (`npm i --no-save playwright && npx playwright install chromium`).
