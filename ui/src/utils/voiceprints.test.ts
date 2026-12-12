@@ -155,3 +155,22 @@ assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: true
 assert.equal(asksToKeepForVoices({ recognize_voices: false, keep_recordings: false, keep_recordings_for_voices: null }), false);
 assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false }), false, 'a dashboard that does not know the choice never asks');
 console.log('recordings kept for voices: ok');
+
+// Days kept for voices are plural messages: one day and many read right in every language.
+for (const [catalog, locale, one, many] of [
+  [en, 'en', 'for 1 day ', 'for 30 days '],
+  [catalogOf(ja), 'ja', '1日間', '30日間'],
+  [catalogOf(es419), 'es-419', '1 día ', '30 días '],
+  [catalogOf(ptBR), 'pt-BR', '1 dia ', '30 dias '],
+] as const) {
+  const t = translator(catalog, locale);
+  for (const key of ['keepForVoices.question', 'keepForVoices.label'] as const) {
+    assert.ok(t(key, { count: 1 }).includes(one), `${locale}: ${key} for one day: ${t(key, { count: 1 })}`);
+    assert.ok(t(key, { count: 30 }).includes(many), `${locale}: ${key} for 30 days: ${t(key, { count: 30 })}`);
+  }
+  for (const key of ['keepForVoices.yes', 'keepForVoices.stayOnThisComputer', 'keepForVoices.onShort'] as const) {
+    assert.ok(t(key, { count: 1 }).includes('1') && !t(key, { count: 1 }).includes('{'), `${locale}: ${key}`);
+    if (locale !== 'ja') assert.notEqual(t(key, { count: 1 }).replace('1', 'N'), t(key, { count: 2 }).replace('2', 'N'), `${locale}: ${key} one and many differ`);
+  }
+}
+console.log('days kept for voices are plural: ok');
