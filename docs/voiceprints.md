@@ -31,6 +31,29 @@ name is worse than none, because it would land quietly in records, tasks and del
 
 Stakeholders with a remembered voice carry a **Voice remembered** tag in the list and on their page.
 
+### Voices to learn
+
+While Recognize known voices is on, a **Voices to learn** card (on the Meetings page and under Recognize known voices
+in Settings) lists people named in recent meetings whose voice could be remembered and is not yet: one row per person,
+from their newest such meeting ("also in 2 other meetings"), with **Listen** and **Remember voice** (the same consent
+dialog). A remembered voice leaves the list. **Not now** hides a person in this browser until a newer meeting of theirs
+comes in. The card shows nothing when there is nothing to learn.
+
+`GET /api/voiceprints/to-learn` lists (person, recording) pairs, newest meeting first, at most 20, where all of these
+hold, so that Remember voice would be accepted there:
+
+- the person is a stakeholder (or `me`) named on that transcript; a typed name never counts;
+- the transcript can still be named: a queued recording's final transcript of a meeting no digest holds, or, for a kept
+  meeting that is not deleted, the current Transcribe again version's speakers or a recording's original transcript
+  that the current version shows (the source is the same one the meeting page's naming sends);
+- the recording is still there (listed and present; never read), and the speaker has clean speech of their own;
+- the person has no remembered voice at all (a remembered voice learns from each later naming by itself, and the row's
+  Remember voice is only for a first voice), and no sample from that meeting's same recording.
+
+It reads the queue, the meetings list and each meeting's folder manifest (and an original's transcript, to check its
+labels, as Remember does), and changes nothing. Each row reuses that meeting's own naming row, bound to its source,
+so the stale-write checks and consent are the same path as on the meeting page.
+
 ## Where voices are kept
 
 ```

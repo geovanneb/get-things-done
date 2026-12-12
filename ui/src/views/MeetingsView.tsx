@@ -13,6 +13,7 @@ import Page, { PageHeader } from '@/components/common/Page';
 import Toggle from '@/components/common/Toggle';
 import { LiveTranscript } from '@/components/meetings/LiveTranscript';
 import { TranscriptReader } from '@/components/meetings/TranscriptReader';
+import { VoicesToLearn } from '@/components/meetings/VoicesToLearn';
 import { recordingElsewhere } from '@/utils/meetingQueue';
 import { MeetingsList } from '@/components/meetings/MeetingsList';
 import { AutoPrepareCard } from '@/components/routines/AutoPrepare';
@@ -175,6 +176,7 @@ export default function MeetingsView() {
         </Card>
       )}
       {data && <AutoPrepareCard job={data} onChanged={changed} />}
+      <VoicesToLearn />
       <MeetingsList job={data ?? null} history={history ?? null} error={error ?? historyError} retention={retention} onChanged={changed}
         actions={data && <DigestNow job={data} onDone={changed} />} />
       <Outlet context={{ job: data ?? null, retention, onChanged: changed } satisfies MeetingsOutlet} />

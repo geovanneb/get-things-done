@@ -54,6 +54,10 @@ const inList = renderToStaticMarkup(<SpeakerRowControls {...row} />);
 check('in the list the row says which speaker and who it is', inList.includes('gtd-chip">Speaker 3<') && inList.includes('Not named yet'), inList);
 const readRow = renderToStaticMarkup(<SpeakerRowControls {...row} editable={false} />);
 check('a read-only row has no picker and no suggestion actions', !readRow.includes('<select') && !readRow.includes('Not them'), readRow);
+const namedRow = { ...row, row: { ...row.row, named: { label: 'Speaker 3', name: 'Kim Park', ref: 'STK-0001' }, suggestion: null, canRemember: true } };
+const compact = renderToStaticMarkup(<SpeakerRowControls {...namedRow} invitee={{ name: 'Jo Lin', ref: 'STK-0002' }} layout="compact" />);
+check('a compact row (Voices to learn) shows who, Listen and Remember voice', compact.includes('Kim Park') && compact.includes('aria-label="Listen to Speaker 3"') && compact.includes('aria-label="Remember the voice of Kim Park"'), compact);
+check('a compact row never renames: no picker, no suggestion, no expected person, no label chip', !compact.includes('<select') && !compact.includes('Use name') && !compact.includes('gtd-chip'), compact);
 
 if (failures) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log('\nAll speaker label checks passed');

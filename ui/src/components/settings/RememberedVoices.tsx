@@ -9,6 +9,7 @@ import MoreInfo from '@/components/common/MoreInfo';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { useConfirm } from '@/components/common/ConfirmDialog';
+import { VoicesToLearn } from '@/components/meetings/VoicesToLearn';
 import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiDelete, apiPost } from '@/utils/api';
@@ -104,6 +105,7 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
           </ul>
         )}
       {data.prints.length > 1 && <div><Button size="sm" variant="danger" disabled={busy} onClick={() => void forgetAll()}>{t('rememberedVoices.forgetAllVoices')}</Button></div>}
+      {data.enabled && <div style={{ maxWidth: 640 }}><VoicesToLearn headingLevel={3} /></div>}
     </section>
   );
 }

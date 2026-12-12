@@ -293,11 +293,14 @@ export function SpeakerLabelView({ label, name, nameable, expanded = false, onOp
   );
 }
 
+/** How a speaker's row is laid out: in a list, stacked for a popover, or `compact`: only who it is, Listen and Remember voice. */
+export type RowLayout = 'row' | 'stacked' | 'compact';
+
 /**
  * A row of one source's naming, by label, inside its `SpeakerNamingProvider`: for a page that lists speakers its own
  * way (a list of voices still to remember across meetings), with the same actions and consent as the panel.
  */
-export function NamingRow({ label, layout }: { label: string; layout?: 'row' | 'stacked' }) {
+export function NamingRow({ label, layout }: { label: string; layout?: RowLayout }) {
   const state = React.useContext(NamingContext);
   const row = state?.rows.find((r) => r.label === label);
   return state && row ? <SpeakerRowControls {...state.rowProps(row)} {...(layout ? { layout } : {})} /> : null;
@@ -317,15 +320,19 @@ export interface SpeakerRowProps {
 /**
  * One speaker: who they are and what helps tell (left), then what can be done (right): the picker, Listen, a
  * suggestion with Use and Not them, and Remember voice. Wraps on a phone; `stacked` puts the parts under each other,
- * for a popover. The caller gives the frame (a list row, a popover).
+ * for a popover; `compact` leaves naming out (the name is given already) for a list of voices to remember. The caller
+ * gives the frame (a list row, a popover).
  */
-export function SpeakerRowControls({ row, evidence, editable, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row' }: SpeakerRowProps & { layout?: 'row' | 'stacked' }) {
+export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row' }: SpeakerRowProps & { layout?: RowLayout }) {
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
   const hintId = React.useId();
   const [typed, setTyped] = React.useState('');
   const at = evidence ? secondsOfTime(evidence.first.time) : null;
   const stacked = layout === 'stacked';
+  const compact = layout === 'compact';
+  // Naming (the picker, a suggestion, the expected person left) only where a name is given; Remember voice either way.
+  const editable = canEdit && !compact;
   const pick = (value: string) => {
     if (value === SOMEONE_ELSE) { setTyped(''); setTyping(true); return; }
     setTyping(false);
@@ -339,7 +346,7 @@ export function SpeakerRowControls({ row, evidence, editable, busy, invitee, onU
         {/* In a popover its title says which speaker, and the picker who it is: only what adds to them. */}
         {stacked ? row.remembered && <span><Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge></span> : (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
-            <span className="gtd-chip">{row.label}</span>
+            {!compact && <span className="gtd-chip">{row.label}</span>}
             <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: name ? 'var(--color-text)' : 'var(--color-text-muted)' }}>{name ?? t('speakerNaming.notNamedYet')}</span>
             {row.remembered && <Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge>}
           </div>

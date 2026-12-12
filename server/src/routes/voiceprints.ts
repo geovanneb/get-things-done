@@ -23,6 +23,11 @@ router.get('/', async (_req: Request, res: Response) => {
   res.json(await voiceprints.view());
 });
 
+// GET /api/voiceprints/to-learn  people named in recent meetings whose voice could be remembered there and is not yet
+router.get('/to-learn', async (_req: Request, res: Response) => {
+  res.json(await voiceprints.toLearn());
+});
+
 // POST /api/voiceprints  { source, label, consent? }  remembers the voice of a speaker named with a stakeholder
 router.post('/', async (req: Request, res: Response) => {
   res.status(201).json(await voiceprints.remember(body(req)));
