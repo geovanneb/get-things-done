@@ -495,7 +495,22 @@ test('Stop catches a Transcribe again claimed just before it, even before it bec
   go();
   await ticked;
   await MeetingTranscriptionService.settled();
-  assert.ok(signals.every((aborted) => aborted), 'the job was stopped before it transcribed anything');
+  assert.ok(signals.length > 0 && signals.every((aborted) => aborted), 'the job started, and was stopped before it transcribed anything');
+  assert.equal(MeetingTranscriptionService.pendingClaim(), null, 'nothing is kept for it');
   const m = await manifest(ws);
   assert.deepEqual([m.transcribe, m.versions.length], [undefined, 1], 'nothing kept');
+});
+
+test('Stop of a transcription left running here, but not claimed now, keeps nothing for later', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  // Marked running by this dashboard (a job whose end could not be saved), yet no job runs and none is being claimed.
+  const file = path.join(ws, 'meetings', 'MQ-2026-0003', 'meeting.json');
+  const data = JSON.parse(await fsp.readFile(file, 'utf-8'));
+  data.transcribe = { ...data.transcribe, status: 'running', generation: randomUUID(), owner: { pid: process.pid, token: 't' }, started_at: '2026-10-28T00:00:00.000Z' };
+  await fsp.writeFile(file, JSON.stringify(data));
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, engine(speaks(['x'])).engine).stopFolder('MQ-2026-0003');
+  assert.equal((await manifest(ws)).transcribe, undefined);
+  assert.equal(MeetingTranscriptionService.pendingClaim(), null, 'no stop is remembered for a job that will never start');
 });
