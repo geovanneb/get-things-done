@@ -1,7 +1,7 @@
 import type { HeardVoiceReply } from './protocol';
 import { soundTurns, speakerTurns, type SpeakerTurn } from './parts';
 import { centroid, cleanIntervals, compact, secondsOf, type Interval } from './voices';
-import { MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, type Cluster } from './merge';
+import { MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, type Cluster, type MergeSettings } from './merge';
 
 /**
  * What a speakers job does after the detection, without the models: the worker gives it the detection's turns and a
@@ -26,7 +26,7 @@ export function cachedEmbed(embed: Embed): Embed {
  * each cluster's clean stretches are embedded with the same model, then grouped and numbered by who speaks first.
  * Null when there is nothing to judge by (no clean stretch anywhere); throws when the model told nothing from any.
  */
-export function refinedTurns(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, onPart: (part: number) => void = () => {}): SpeakerTurn[] | null {
+export function refinedTurns(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, onPart: (part: number) => void = () => {}, settings: MergeSettings = {}): SpeakerTurn[] | null {
   const sound = soundTurns(raw, seconds);
   // Internal numbers from 1: the detection's cluster 0 is a voice like any other, not "no label".
   const ids = [...new Set(sound.map((t) => t.speaker))];
@@ -48,7 +48,7 @@ export function refinedTurns(raw: readonly { start: number; end: number; speaker
     intervals: own.filter((t) => t.speaker === n + 1),
   }));
   if (clusters.every((c) => c.embeddings.length === 0)) throw new Error(`no embedding from any of ${total} clean stretches`);
-  return mergedSpeakerTurns(raw, mergeClusters(clusters), seconds);
+  return mergedSpeakerTurns(raw, mergeClusters(clusters, settings), seconds);
 }
 
 /**
@@ -69,15 +69,30 @@ export function voicesOf(embed: Embed, turns: readonly SpeakerTurn[]): HeardVoic
 }
 
 /**
+ * How many people a meeting expected, for the speakers job's `expected`: each person listed once (the same stakeholder,
+ * or the same name written either way), plus the one recording it, who is rarely listed; `me` is that person. Undefined
+ * when nobody is listed: then the number is unknown, not one. Only the count leaves the dashboard, never who.
+ */
+export function expectedSpeakers(people: readonly { ref?: string | null; name?: string }[]): number | undefined {
+  const others = new Set<string>();
+  for (const p of people) {
+    if (p.ref === 'me') continue;
+    const key = p.ref ? `ref:${p.ref}` : p.name?.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (key) others.add(key);
+  }
+  return others.size ? others.size + 1 : undefined;
+}
+
+/**
  * A speakers job's result. Joining and suggestions are only a help: when joining fails, or has nothing to judge by,
  * the speakers are as the detection found them; when suggestions fail, the speakers are still told apart.
  */
-export function speakersOf(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, options: { identify?: boolean; onPart?: (part: number) => void; log?: (message: string) => void } = {}): { turns: SpeakerTurn[]; voices?: HeardVoiceReply[] } {
+export function speakersOf(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, options: { identify?: boolean; expected?: number; onPart?: (part: number) => void; log?: (message: string) => void } = {}): { turns: SpeakerTurn[]; voices?: HeardVoiceReply[] } {
   const log = options.log ?? (() => {});
   const cached = cachedEmbed(embed);
   let turns: SpeakerTurn[] | null = null;
   try {
-    turns = refinedTurns(raw, seconds, cached, options.onPart);
+    turns = refinedTurns(raw, seconds, cached, options.onPart, options.expected ? { expected: options.expected } : {});
     if (!turns) log('Joining speakers: no clean speech to compare, kept as detected');
   } catch (err) {
     log(`Joining speakers: ${(err as Error).message}`);

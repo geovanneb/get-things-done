@@ -61,15 +61,26 @@ Speaker detection, set to tell similar voices apart, also splits one person into
 detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
 groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
 that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
-never joined, also after either of them has joined others. A voice with no clean stretch, and a group heard for less
-than 20 s (or a tenth of all speech, in a short recording), get no label. So a voice heard only in short sounds or
-backchannels usually gets no label of its own; a short fragment may also join a speaker it sounds like, and a guest who
+never joined, also after either of them has joined others, unless their voices are at least 0.75 alike: then the
+detection heard one voice twice over the same stretch (two different people were never that alike in the measurements
+below; the most alike pair was 0.59). When the meeting says how many people it expected (a queued meeting's
+participants, or for **Transcribe again** the attendees of its record, plus you), only that count goes to the worker,
+never who. If more labels than one beyond it are left, the smallest joins the remaining speaker it sounds most like,
+when they are at least 0.5 alike and do not talk over each other (on its own 0.5 is not proof; the count with one to
+spare is what keeps it careful); one alike with nobody keeps its label. The number of speakers is never forced, so a
+guest nobody listed still gets a label. A voice with no clean stretch, and a group heard for less than 20 s (or a
+tenth of all speech, in a short recording), get no label. So a voice heard only in short sounds or backchannels usually gets no label of its own; a short fragment may also join a speaker it sounds like, and a guest who
 says very little may be left unlabeled. Where two joined parts overlap, that stretch is never a clean sample. If
 joining fails, or there is no clean speech to compare, the speakers stay as the detection found them.
 
 Measured on six public AMI meetings with four people each, on the detection's turns (not transcript lines): 25.5
 labels per meeting before, 4.0 after; speech under a label whose main person is someone else 2.1% before and after;
-speech with no label 4.1% before, 6.0% after. Suggestions and remembered samples use the joined speakers, so they
+speech with no label 4.1% before, 6.0% after. With the two later rules: 3.8 labels (the one meeting where a person
+overlapped themselves now has them once), the same 2.1% and 6.0%. On 30 public VoxConverse recordings (CC BY 4.0, two or
+three people each): 1.9 labels per recording for 2.4 people, 17 of 30 exact and none with too many, 6.5% under the
+wrong person (mostly where the detection itself heard two people as one), 4.0% unlabeled, unchanged by the later rules.
+With the expected count set to the true count, or one more (someone who did not come), nothing changed on either set:
+no recording had more than one label too many. Suggestions and remembered samples use the joined speakers, so they
 match the labels shown.
 
 ## Which speech is used

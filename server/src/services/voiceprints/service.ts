@@ -252,14 +252,29 @@ export class VoiceprintService {
       const folder = await readFolder(this.workspace(), meetingId);
       if (folder.state !== 'ok') return [];
       const refs = new Set<string>(folder.manifest.versions.flatMap((v) => [...v.speakers?.names ?? [], ...(v.originals ?? []).flatMap((o) => o.names ?? [])].map((n) => n.ref).filter((r): r is string => Boolean(r))));
-      const update = (await new ContextUpdateService().list()).find((u) => u.id === folder.manifest.update_id);
-      const record = update ? heldMeetings(update).find((m) => m.id === meetingId)?.record : null;
+      const record = await this.folderRecord(folder.manifest.update_id, meetingId);
       for (const p of record?.attendees ?? []) if (p.ref) refs.add(p.ref);
       for (const s of record?.speakers ?? []) if (s.person?.ref) refs.add(s.person.ref);
       return [...refs];
     } catch {
       return [];
     }
+  }
+
+  /** Who the record of a kept meeting lists as attendees, for how many speakers a Transcribe again expects. Empty when unknown. */
+  async attendeesForFolder(meetingId: string): Promise<{ ref: string | null; name: string }[]> {
+    try {
+      const folder = await readFolder(this.workspace(), meetingId);
+      if (folder.state !== 'ok') return [];
+      return (await this.folderRecord(folder.manifest.update_id, meetingId))?.attendees ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async folderRecord(updateId: string, meetingId: string) {
+    const update = (await new ContextUpdateService().list()).find((u) => u.id === updateId);
+    return update ? heldMeetings(update).find((m) => m.id === meetingId)?.record ?? null : null;
   }
 
   /** The stretches to keep for a transcript: times only, rounded, as the recording stores them. */

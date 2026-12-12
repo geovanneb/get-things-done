@@ -23,8 +23,9 @@ export type WorkerRequest =
   /**
    * Who spoke when in a whole recording. A job of its own: if it fails, the transcript does not. `identify`: also the
    * mean embedding of each voice's clean speech, to compare with remembered voices (Recognize known voices).
+   * `expected`: how many people the meeting expected (a count, never who), so joining may keep at most one more label.
    */
-  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean }
+  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean; expected?: number }
   /** One embedding per stretch of a recording, to remember a voice the user named. Light: no transcription model. */
   | { type: 'embed'; wav: string; embedding: string; threads: number; intervals: Interval[] }
   /**
