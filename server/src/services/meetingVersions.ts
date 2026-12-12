@@ -10,6 +10,7 @@ import { lock, unlock } from '../utils/fileLock';
 import { processAlive } from './runState';
 import { applyChanges } from './transcriptChanges';
 import { decodeText } from '../utils/transcript';
+import { MAX_SPEAKER_SECONDS, transcriptParts, transcriptSeconds, transcriptSource } from './transcription/relabel';
 
 /**
  * The versions of a meeting's text in its folder, and Transcribe again: everything that changes meeting.json after
@@ -84,16 +85,65 @@ export async function requestTranscription(ws: string, id: string, input: Omit<T
     if (!audio) throw httpError(404, 'No such recording kept in this meeting');
     const full = await fileInside(folder.audioDir, audio.name).catch(() => null);
     if (!full) throw httpError(410, 'This recording is no longer kept');
-    const next: FolderManifest = { ...m, transcribe: { ...input, status: 'pending', requested_at: new Date().toISOString(), request_id: randomUUID() } };
+    // Find speakers again relabels the transcript shown now: it must be one made from this very recording.
+    const { base: _base, ...asked } = input;
+    if (asked.only === 'speakers') {
+      const { problem } = await speakersAgainCheck(folder, audio, asked.transcript);
+      if (problem) throw httpError(409, problem);
+    }
+    const next: FolderManifest = { ...m, transcribe: { ...asked, ...(asked.only === 'speakers' ? { base: m.current } : {}), status: 'pending', requested_at: new Date().toISOString(), request_id: randomUUID() } };
     await writeManifest(folder, next);
     return next;
   });
 }
 
-/** Stops a transcription that waits or runs, or clears one that failed. Nothing it made is kept. */
-export async function cancelTranscription(ws: string, id: string): Promise<FolderManifest> {
+/** Why the speakers of a transcript cannot be found again, when they cannot (see `speakersAgainCheck`). */
+export interface SpeakersAgainCheck {
+  problem: string | null;
+  /** The recording is longer than speaker detection takes. */
+  too_long: boolean;
+}
+
+const checked = new Map<string, SpeakersAgainCheck>();
+const MAX_CHECKED = 500;
+
+/**
+ * Whether the speakers of `transcript` in the current version can be found again from `audio`: the version lists it,
+ * its bytes are as listed, it is a transcript this app made from that very recording, with timed parts to label, and
+ * the recording is not longer than speaker detection takes. Read only. `cached`: for the meeting's page, which asks
+ * often; a listed version never changes, so the answer is kept per version, transcript hash and recording hash. Asking
+ * for it and running it always check again.
+ */
+export async function speakersAgainCheck(folder: Folder, audio: { name: string; sha256: string }, transcript: string, cached = false): Promise<SpeakersAgainCheck> {
+  const listed = folder.version.files.find((f) => f.name === transcript)?.sha256;
+  const key = `${folder.dir}|${folder.version.id}|${transcript}|${listed ?? ''}|${audio.sha256}`;
+  const known = cached ? checked.get(key) : undefined;
+  if (known) return known;
+  const text = listed ? await versionReader(folder, folder.version)(transcript).catch(() => null) : null;
+  const source = text === null ? null : transcriptSource(text);
+  const seconds = text === null ? null : transcriptSeconds(text);
+  const too_long = seconds !== null && seconds > MAX_SPEAKER_SECONDS;
+  const problem = text === null ? 'The transcript shown now cannot be read, so its speakers cannot be found again.'
+    : source === null ? 'The transcript shown now was not made on this computer from a recording, so its speakers cannot be found again: use Transcribe again.'
+      : source !== audio.sha256 ? 'The transcript shown now was made from another recording, so its speakers cannot be found again: use Transcribe again.'
+        : transcriptParts(text) === 0 ? 'The transcript shown now has no timed parts to put speakers on: use Transcribe again.'
+          : too_long ? `The recording is longer than ${MAX_SPEAKER_SECONDS / 3600} hours, too long for speaker detection.` : null;
+  const result = { problem, too_long };
+  if (text !== null) {
+    if (checked.size >= MAX_CHECKED) checked.clear();
+    checked.set(key, result);
+  }
+  return result;
+}
+
+/**
+ * Stops a transcription that waits or runs, or clears one that failed. Nothing it made is kept. `request`: the request
+ * the page showed (its `request_id`); another one, asked for since, is never stopped or dismissed in its place.
+ */
+export async function cancelTranscription(ws: string, id: string, request?: string): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
     if (!folder.manifest.transcribe) throw httpError(409, 'No transcription of this meeting waits or runs');
+    if (request !== undefined && requestIdentity(folder.manifest.transcribe) !== request) throw httpError(409, 'The transcription changed meanwhile; look again');
     const { transcribe: _gone, ...rest } = folder.manifest;
     await writeManifest(folder, rest);
     return rest;
@@ -143,7 +193,11 @@ export async function claimTranscription(ws: string, id: string, identity: strin
       await writeManifest(folder, { ...folder.manifest, transcribe: { ...t, status: 'failed', error: 'The recording changed or went missing since it was kept.' } });
       return null;
     }
-    const claimed: TranscribeRequest = { ...t, status: 'running', model: job.model, language: job.language, generation: job.generation, owner: { pid: process.pid, token: job.token }, started_at: new Date().toISOString() };
+    const claimed: TranscribeRequest = {
+      ...t, status: 'running', model: job.model, language: job.language, generation: job.generation, owner: { pid: process.pid, token: job.token }, started_at: new Date().toISOString(),
+      // Find speakers again relabels the version it was asked on; one whose base was lost relabels the one shown now.
+      ...(t.only === 'speakers' ? { base: t.base ?? folder.manifest.current } : {}),
+    };
     runningHere.add(job.generation);
     try {
       await writeManifest(folder, { ...folder.manifest, transcribe: claimed });
@@ -216,7 +270,12 @@ export async function publishTranscription(ws: string, id: string, job: { genera
       await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: 'The recording changed or went missing while it was being transcribed.' } });
       return null;
     }
-    const base = m.versions.find((v) => v.id === m.current)!;
+    // Find speakers again keeps the words of the version it relabelled; versions never change, so that one is still it.
+    const base = t.only === 'speakers' ? m.versions.find((v) => v.id === t.base) : m.versions.find((v) => v.id === m.current)!;
+    if (!base) {
+      await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: 'The version whose speakers were found again is gone.' } });
+      return null;
+    }
     const id_ = nextVersionId(m);
     const draft = path.join(folder.dir, `.${id_}.${randomUUID()}.draft`);
     try {
@@ -224,8 +283,13 @@ export async function publishTranscription(ws: string, id: string, job: { genera
       const files: FolderVersion['files'] = [];
       for (const f of base.files) {
         if (f.name === t.transcript) continue;
-        const sha = await place(path.join(folder.versionDir, f.name), path.join(draft, f.name), f.sha256);
-        if (!sha) throw new Error(`${f.name} could not be carried over to the new version`);
+        // From the base version's own folder: for Find speakers again it may not be the current one.
+        const sha = await place(path.join(folder.dir, base.id, f.name), path.join(draft, f.name), f.sha256);
+        if (!sha) {
+          // Changed or gone on disk: running it again would fail the same way, so it fails now and says why.
+          await writeManifest(folder, { ...m, transcribe: { ...t, status: 'failed', error: `${f.name} of ${base.id} changed or went missing, so it could not be carried over to the new version.` } });
+          return null;
+        }
         files.push({ name: f.name, sha256: sha });
       }
       await fsp.writeFile(path.join(draft, t.transcript), result.content, { flag: 'wx' });
@@ -241,7 +305,10 @@ export async function publishTranscription(ws: string, id: string, job: { genera
       const { transcribe: _done, ...rest } = m;
       await writeManifest(folder, {
         ...rest,
-        versions: [...m.versions, { id: id_, at: new Date().toISOString(), made_from: 'transcription', model: result.model, language: result.language, from: { name: audio.name, sha256: audio.sha256 }, files, ...(speakers ? { speakers } : {}) }],
+        versions: [...m.versions, {
+          id: id_, at: new Date().toISOString(), made_from: 'transcription', model: result.model, language: t.only === 'speakers' ? base.language ?? result.language : result.language,
+          from: { name: audio.name, sha256: audio.sha256 }, ...(t.only === 'speakers' ? { only_speakers: true as const, base: base.id } : {}), files, ...(speakers ? { speakers } : {}),
+        }],
       });
       return id_;
     } finally {

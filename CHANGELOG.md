@@ -10,6 +10,14 @@ minor versions may include breaking changes.
 
 ### Added
 
+- **Find speakers again on a reviewed meeting (#481).** When only the speakers of a transcript look wrong, **Find
+  speakers again** next to **Transcribe again** keeps the text and only finds who spoke again, which is much faster
+  than a new transcript. Every line stays word for word; only the speaker labels change, and the result is a new
+  version (with its speakers unnamed) that you choose with **Use this version**. It needs the speaker model and is
+  offered where the transcript shown was made on this computer from the kept recording; without the speaker model, or for a
+  recording too long for speaker detection, it is shown disabled with the reason. An older dashboard on the same
+  workspace transcribes such a request again in full instead. Stop and Dismiss of a
+  transcription now name the request the page showed, so a newer one is never stopped by a page that was out of date.
 - **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
   is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
   (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same

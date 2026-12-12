@@ -73,7 +73,8 @@ router.get('/:id/files/:file', async (req: Request, res: Response) => {
   sendFile(res, await service.file(meetingId(req), param(req, 'file')), req.query['download'] === '1');
 });
 
-// POST /api/meetings/:id/transcriptions  { file, model }  transcribes a kept recording again; the result is a new version
+// POST /api/meetings/:id/transcriptions  { file, model } | { file, only: 'speakers' }  transcribes a kept recording again,
+// or only finds its speakers again (#481); the result is a new version
 router.post('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
   await service.transcribeAgain(id, req.body);
@@ -81,11 +82,13 @@ router.post('/:id/transcriptions', async (req: Request, res: Response) => {
   res.status(202).json(await service.detail(id));
 });
 
-// DELETE /api/meetings/:id/transcriptions  stops a transcription that waits or runs, or clears one that failed
+// DELETE /api/meetings/:id/transcriptions?request=<request_id>  stops a transcription that waits or runs, or clears one that failed
 router.delete('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
   await service.detail(id);
-  await transcription.stopFolder(id);
+  // The request the page showed: a newer one is never stopped or dismissed in its place.
+  const request = req.query['request'];
+  await transcription.stopFolder(id, typeof request === 'string' && request ? request : undefined);
   res.status(204).send();
 });
 

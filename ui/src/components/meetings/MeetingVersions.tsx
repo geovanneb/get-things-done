@@ -8,6 +8,7 @@ import Notice from '@/components/common/Notice';
 import { Select } from '@/components/common/Input';
 import { TranscriptionBar } from '@/components/meetings/TranscriptionBar';
 import { transcriptionView } from '@/utils/transcriptionProgress';
+import { transcriptionBody, transcriptionTitle, versionLine } from '@/utils/meetingVersions';
 import type { MeetingDetail, MeetingDigest } from '@/types';
 
 /**
@@ -62,16 +63,18 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
   const p = detail.transcription_progress;
   if (t.status === 'failed') {
     return (
-      <Notice tone="warning" title={tr('meetingVersions.theNewTranscriptionWasNot')} action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('dismiss')}</Button>}>
-        {rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: t.error ?? tr('meetingVersions.itFailed') })}
+      <Notice tone="warning" title={transcriptionTitle(tr, t, model, '')} action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('dismiss')}</Button>}>
+        {t.only_speakers ? tr('meetingVersions.theTranscriptShownIsStill', { error: t.error ?? tr('meetingVersions.itFailed') })
+          : rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: t.error ?? tr('meetingVersions.itFailed') })}
       </Notice>
     );
   }
   // The same wording and bar as the Meetings list (see transcriptionProgress.ts). Only this dashboard's job has progress.
   const view = t.status === 'running' && p ? transcriptionView(p, Date.now()) : null;
+  // The percent of transcribing goes in the title; finding speakers says its own under it, once.
   const progress = view?.phase === 'transcribing' && view.percent !== null ? ` ${view.percent}%` : '';
   return (
-    <Notice tone="info" title={t.status === 'running' ? tr('meetingVersions.transcribingAgainWith', { model, progress }) : tr('meetingVersions.waitingToTranscribeAgainWith', { model })}
+    <Notice tone="info" title={transcriptionTitle(tr, t, model, progress)}
       action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('meetingVersions.stop')}</Button>}>
       {view && (
         <span style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1)', marginBottom: 'var(--space-2)' }}>
@@ -79,7 +82,7 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
           <TranscriptionBar percent={view.percent} spoken={view.spoken} width={200} />
         </span>
       )}
-      {t.status === 'running' ? tr('meetingVersions.whenItIsDoneIt') : tr('meetingVersions.itStartsWhenTheMeetings')}
+      {transcriptionBody(tr, t)}
     </Notice>
   );
 }
@@ -99,8 +102,7 @@ export function VersionsSection({ detail, names, busy, onChoose }: {
             <span style={{ flex: '1 1 140px', minWidth: 0 }}>
               <strong>{v.id === 'v1' ? t('taskMeetingSources.reviewed') : t('meetingVersions.version', { slice: v.id.slice(1) })}</strong>
               <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-                {v.made_from === 'transcription' ? `${names[v.model ?? ''] ?? v.model}, ${when(v.at)}`
-                  : v.made_from === 'correction' ? t('meetingVersions.correctedIn', { correction: v.correction, when: when(v.at) }) : t('meetingVersions.asReviewed', { when: when(v.at) })}
+                {versionLine(t, v, names, when(v.at))}
               </span>
             </span>
             {v.current

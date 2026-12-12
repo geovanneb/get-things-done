@@ -8,7 +8,8 @@ import type { LanguageChange } from './transcription/languages';
 import { hasWords } from './transcription/repeats';
 import { forgetSpeed, ranOnGpu } from './transcription/speedTest';
 import { GPU_FAILURES } from './transcription/whisperHelper';
-import { TranscriptionEngine, Segment, engineEvents, setLiveRoomMaker, type TranscribeOptions } from './transcription/engine';
+import { TranscriptionEngine, Segment, engineEvents, setLiveRoomMaker, voicesOfLabels, type TranscribeOptions } from './transcription/engine';
+import { relabelTranscript, speakersLine } from './transcription/relabel';
 import { hashFile } from '../utils/fileHash';
 import { HeldLock, readLock, tryLock, unlock } from '../utils/fileLock';
 import { processAlive } from './runState';
@@ -21,7 +22,7 @@ import { convertToWav } from './transcription/convert';
 import { VoiceprintService } from './voiceprints/service';
 import type { RecordingVoice } from './transcription/engine';
 import type { SpeakerSuggestions } from './speakerData';
-import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions } from './meetingVersions';
+import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, readVersionFile, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions } from './meetingVersions';
 
 /**
  * Transcribes the recordings in the meeting queue, one at a time, on this computer.
@@ -120,7 +121,11 @@ interface Job { meeting: string; file: string; generation: string; token: string
    * Transcribe again of a reviewed meeting: its recording in the meeting's folder, and the transcript the new version
    * replaces. Absent for a recording in the queue.
    */
-  folder?: { dir: string; audio: string; transcript: string } }
+  folder?: { dir: string; audio: string; transcript: string };
+  /** Find speakers again (#481): only speaker detection, its labels put on the lines of version `base`'s transcript. */
+  only?: { base: string };
+  /** Find speakers again: the relabelled transcript, once made. */
+  relabelled?: string }
 /** The job this dashboard runs; null when none. */
 let active: Job | null = null;
 /** Checks still choosing a job; tests wait for them too. */
@@ -195,8 +200,7 @@ export function audioTranscriptMarkdown(source: string, hash: string, model: str
     `Made on this computer from the recording \`${source}\` with ${name} (language: ${languageLine(language, changes)}${changesLate ? ' as asked, but parts around a change may be in the language before it' : ''}). Source SHA-256: \`${hash}\`.`,
     '',
     `- Length: ${clock(seconds)}, ${segments.length} parts with speech`,
-    voices ? `- ${voices} ${voices === 1 ? 'voice' : 'voices'} told apart. Speaker 1 and so on are labels for this recording, not names; a part without one is not clear.`
-      : `- Speakers are not told apart${speakerNote ? ` (${speakerNote})` : ''}: each part is what was said, in order.`,
+    speakersLine(voices, speakerNote),
     ...(engineNote ? [`- ${engineNote}`] : []),
     '',
     complete
@@ -781,13 +785,19 @@ export class MeetingTranscriptionService {
       if ((setAside.get(path.join(w.dir, w.request.file)) ?? 0) > Date.now()) continue;
       // The very request listed: one stopped and asked for again meanwhile is not claimed on this one's behalf.
       const identity = requestIdentity(w.request);
-      const model = await runnableModel(w.request.model);
+      const onlySpeakers = w.request.only === 'speakers';
+      // Find speakers again needs only the speaker model. Its request keeps the transcription model it names (for an
+      // older dashboard, which knows no `only` and transcribes again in full): the claim leaves it as it is.
+      const model = onlySpeakers ? SPEAKER_MODEL.id : await runnableModel(w.request.model);
+      const recorded = onlySpeakers ? w.request.model : model;
       const generation = randomUUID();
       const token = randomUUID();
       if (!await this.models.installedPath(model)) {
-        if (await claimTranscription(ws, w.id, identity, { generation, token, model, language: w.request.language })) {
+        if (await claimTranscription(ws, w.id, identity, { generation, token, model: recorded, language: w.request.language })) {
           try {
-            await failTranscription(ws, w.id, { generation, token }, 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
+            await failTranscription(ws, w.id, { generation, token }, onlySpeakers
+              ? 'The speaker model is not downloaded: download it in Settings > Transcription, then try again.'
+              : 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
           } catch (err) {
             // Not saved: recovery puts it back later; meanwhile it waits a while, and the others go on.
             setAside.set(path.join(w.dir, w.request.file), Date.now() + SET_ASIDE_MS);
@@ -796,9 +806,18 @@ export class MeetingTranscriptionService {
         }
         continue;
       }
-      const use = { model, ...languagesFor(model, w.request.language) };
-      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: use.model, language: use.language });
+      const use = onlySpeakers ? { model, language: w.request.language, changes: [] as LanguageChange[] } : { model, ...languagesFor(model, w.request.language) };
+      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: onlySpeakers ? recorded : use.model, language: use.language });
       if (!claimed) continue;
+      if (claimed.only === 'speakers') {
+        return {
+          meeting: w.id, file: claimed.file, generation, token, abort: new AbortController(), lock, model: use.model, language: use.language, changes: [],
+          // The claim names the base: the version asked on, or for a request that lost it, the one shown when claimed.
+          speakers: true, frees, workspace: ws, only: { base: claimed.base! },
+          folder: { dir: w.dir, audio: path.join(path.dirname(w.audio), claimed.file), transcript: claimed.transcript },
+          progress: startProgress(w.id, claimed.file),
+        };
+      }
       // What runs is what was claimed: its recording, the transcript it replaces, whether speakers were asked for.
       const speakerModel = Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
       return {
@@ -812,13 +831,16 @@ export class MeetingTranscriptionService {
     return null;
   }
 
-  /** Stops a Transcribe again of a reviewed meeting, or clears one that failed. Nothing it made is kept. */
-  async stopFolder(meetingId: string): Promise<void> {
+  /**
+   * Stops a Transcribe again (or Find speakers again) of a reviewed meeting, or clears one that failed. Nothing it made
+   * is kept. `request`: the request the page showed; another one is never stopped in its place.
+   */
+  async stopFolder(meetingId: string, request?: string): Promise<void> {
     // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
     // that started after.
     const ws = new WorkspaceService().getWorkspacePath();
     const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId);
+    await cancelTranscription(ws, meetingId, request);
     if (job && active === job) job.abort.abort();
   }
 
@@ -877,46 +899,50 @@ export class MeetingTranscriptionService {
       };
       // Voices are compared only when Recognize known voices is on and some are remembered: otherwise no voice is computed.
       const identify = job.speakers && await this.voiceprints.enabled().catch(() => false) && (await this.voiceprints.known().catch(() => [])).length > 0;
-      const attempt = async (with_: string) => {
-        segments.length = 0;
-        const run = { ...options, model: with_, ...(identify ? { identify: true } : {}) };
-        return job.speakers ? await this.engine.transcribeWithSpeakers(wav!, run) : { ...await this.engine.transcribe(wav!, run), speaker_note: null, voices: [] as RecordingVoice[] };
-      };
-      const gpu = CATALOG.find((c) => c.id === model)?.gpu;
-      let result: Awaited<ReturnType<typeof attempt>>;
-      try {
-        result = await attempt(model);
-        // Done, but not on the GPU (the engine fell back to the CPU by itself): a GPU failure like any other.
-        if (gpu && !ranOnGpu({ backend: result.backend } as Parameters<typeof ranOnGpu>[0])) {
-          throw Object.assign(new Error(`The GPU engine ran on ${result.backend ?? 'an unknown device'}, not the graphics chip`), { failure: 'gpu' });
+      if (job.only && job.folder) {
+        await this.findSpeakersAgain(job, job.only.base, job.folder.transcript, wav, options, identify);
+      } else {
+        const attempt = async (with_: string) => {
+          segments.length = 0;
+          const run = { ...options, model: with_, ...(identify ? { identify: true } : {}) };
+          return job.speakers ? await this.engine.transcribeWithSpeakers(wav!, run) : { ...await this.engine.transcribe(wav!, run), speaker_note: null, voices: [] as RecordingVoice[] };
+        };
+        const gpu = CATALOG.find((c) => c.id === model)?.gpu;
+        let result: Awaited<ReturnType<typeof attempt>>;
+        try {
+          result = await attempt(model);
+          // Done, but not on the GPU (the engine fell back to the CPU by itself): a GPU failure like any other.
+          if (gpu && !ranOnGpu({ backend: result.backend } as Parameters<typeof ranOnGpu>[0])) {
+            throw Object.assign(new Error(`The GPU engine ran on ${result.backend ?? 'an unknown device'}, not the graphics chip`), { failure: 'gpu' });
+          }
+        } catch (err) {
+          // The GPU model failed on the GPU itself (not a Stop, a busy engine or a recording it cannot read): it must
+          // pass a new speed test before it is chosen again, and this recording is made once more, whole, on the CPU.
+          const failure = (err as { failure?: string }).failure;
+          if (!gpu || job.abort.signal.aborted || !failure || !GPU_FAILURES.includes(failure)) throw err;
+          await forgetSpeed(model);
+          // What the GPU heard is not kept: the CPU starts over, and the page shows it from the beginning.
+          segments.length = 0;
+          job.progress = { ...job.progress, done: 0, total: 0 };
+          this.phase(job, 'loading');
+          meetingTranscriptionEvents.emit('change');
+          const cpu = CATALOG.find((c) => c.id === gpu.cpu)!;
+          if (!await this.models.installedPath(cpu.id)) throw new Error(`The GPU engine failed (${(err as Error).message}). Download ${cpu.name} in Settings > Transcription to transcribe it on the CPU instead, then try again.`, { cause: err });
+          if (job.abort.signal.aborted || !await this.stillOurs(job)) throw new Error('Cancelled.', { cause: err });
+          console.error(`[transcription] ${job.meeting}/${job.file}: the GPU engine failed, transcribing on the CPU: ${(err as Error).message}`);
+          job.engineNote = `Made with ${cpu.name} on the CPU: the GPU engine failed (${(err as Error).message.slice(0, 200)}).`;
+          used = cpu.id;
+          result = await attempt(used);
         }
-      } catch (err) {
-        // The GPU model failed on the GPU itself (not a Stop, a busy engine or a recording it cannot read): it must
-        // pass a new speed test before it is chosen again, and this recording is made once more, whole, on the CPU.
-        const failure = (err as { failure?: string }).failure;
-        if (!gpu || job.abort.signal.aborted || !failure || !GPU_FAILURES.includes(failure)) throw err;
-        await forgetSpeed(model);
-        // What the GPU heard is not kept: the CPU starts over, and the page shows it from the beginning.
-        segments.length = 0;
-        job.progress = { ...job.progress, done: 0, total: 0 };
-        this.phase(job, 'loading');
-        meetingTranscriptionEvents.emit('change');
-        const cpu = CATALOG.find((c) => c.id === gpu.cpu)!;
-        if (!await this.models.installedPath(cpu.id)) throw new Error(`The GPU engine failed (${(err as Error).message}). Download ${cpu.name} in Settings > Transcription to transcribe it on the CPU instead, then try again.`, { cause: err });
-        if (job.abort.signal.aborted || !await this.stillOurs(job)) throw new Error('Cancelled.', { cause: err });
-        console.error(`[transcription] ${job.meeting}/${job.file}: the GPU engine failed, transcribing on the CPU: ${(err as Error).message}`);
-        job.engineNote = `Made with ${cpu.name} on the CPU: the GPU engine failed (${(err as Error).message.slice(0, 200)}).`;
-        used = cpu.id;
-        result = await attempt(used);
-      }
-      job.speakerNote = result.speaker_note ?? job.speakerNote;
-      seconds = result.seconds;
-      job.voices = result.voices ?? [];
-      if (identify) {
-        const expected = job.folder ? await this.voiceprints.expectedForFolder(job.meeting)
-          : ((await this.queue.loadMeeting(job.meeting).catch(() => null))?.participants ?? []).map((p) => p.ref).filter((r): r is string => Boolean(r));
-        const found = await this.voiceprints.suggest(job.voices, expected);
-        if (found) job.suggestions = found;
+        job.speakerNote = result.speaker_note ?? job.speakerNote;
+        seconds = result.seconds;
+        job.voices = result.voices ?? [];
+        if (identify) {
+          const expected = job.folder ? await this.voiceprints.expectedForFolder(job.meeting)
+            : ((await this.queue.loadMeeting(job.meeting).catch(() => null))?.participants ?? []).map((p) => p.ref).filter((r): r is string => Boolean(r));
+          const found = await this.voiceprints.suggest(job.voices, expected);
+          if (found) job.suggestions = found;
+        }
       }
     } catch (err) {
       error = err as Error;
@@ -933,6 +959,26 @@ export class MeetingTranscriptionService {
       const folder = job.folder ? job.folder.dir : await this.queue.meetingFolder(job.meeting).catch(() => null);
       if (folder) setAside.set(path.join(folder, job.file), Date.now() + SET_ASIDE_MS);
       console.error(`[transcription] ${job.meeting}/${job.file}: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Find speakers again: only speaker detection on the recording, then the new labels on the lines of the base version's
+   * transcript, whose words stay as they were. No voice clear enough is a failure: a version without labels helps no one.
+   */
+  private async findSpeakersAgain(job: Job, base: string, transcript: string, wav: string, options: TranscribeOptions, identify: boolean): Promise<void> {
+    // Read as the version lists it (hash checked): a transcript changed on disk is never relabelled as if it were that text.
+    const text = await readVersionFile(job.workspace, job.meeting, base, transcript).catch(() => null);
+    if (text === null) throw new Error('The transcript whose speakers were to be found again cannot be read any more.');
+    const found = await this.engine.findSpeakers(wav, { ...(options.signal ? { signal: options.signal } : {}), ...(options.onPhase ? { onPhase: options.onPhase } : {}), ...(identify ? { identify: true } : {}) });
+    const relabelled = relabelTranscript(text, found.turns);
+    if (!relabelled) throw new Error('The transcript has no parts to put speakers on.');
+    if (!relabelled.labels.length) throw new Error('No voice was clear enough to tell the speakers apart; the transcript stays as it was.');
+    job.relabelled = relabelled.markdown;
+    job.voices = voicesOfLabels(found.turns, relabelled.labels, found.heard);
+    if (identify) {
+      const found_ = await this.voiceprints.suggest(job.voices, await this.voiceprints.expectedForFolder(job.meeting));
+      if (found_) job.suggestions = found_;
     }
   }
 
@@ -1018,6 +1064,14 @@ export class MeetingTranscriptionService {
     if (job.yielded || (error && segments.length === 0 && (error as { engineBusy?: boolean }).engineBusy)) {
       if (!job.yielded) job.engineBusy = true;
       await giveBackTranscription(ws, job.meeting, job);
+      return;
+    }
+    if (job.only) {
+      if (error || job.relabelled === undefined) { await failTranscription(ws, job.meeting, job, error?.message ?? 'The speakers were not found.'); return; }
+      await publishTranscription(ws, job.meeting, job, {
+        content: Buffer.from(job.relabelled, 'utf-8'), model, language,
+        ...(job.voices?.length ? { speakers: { voices: VoiceprintService.stretches(job.voices), ...(job.suggestions?.items.length ? { suggestions: job.suggestions } : {}) } } : {}),
+      });
       return;
     }
     const complete = !error && hasWords(segments.map((x) => x.text));

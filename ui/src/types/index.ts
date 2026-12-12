@@ -1206,6 +1206,10 @@ export interface MeetingSource {
   playable: boolean;
   /** A recording its meeting's folder holds: only those can be transcribed again. */
   retranscribable?: boolean;
+  /** Its speakers can be found again: the transcript shown now was made from it on this computer (#481). */
+  speakers_again?: boolean;
+  /** Why it is offered but cannot run now: the speaker model is not downloaded, or the recording is too long. */
+  speakers_again_blocked?: 'speaker_model' | 'too_long' | null;
   missing: string | null;
 }
 
@@ -1222,9 +1226,15 @@ export interface MeetingDetail {
   update_records: { id: string; title: string; meeting_date: string; confirmation: MeetingRecord['confirmation'] }[];
   sources: MeetingSource[];
   /** The versions of its text, when it has a folder of its own: the reviewed one (`v1`) and any made by Transcribe again. */
-  versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers?: VersionSpeakers | null }[];
+  versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers?: VersionSpeakers | null;
+    /** Made by Find speakers again: the same words, new speaker labels. */
+    only_speakers?: boolean }[];
   /** Transcribe again: waiting, running or failed; null when none. */
-  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null;
+    /** Find speakers again rather than a new transcription. */
+    only_speakers?: boolean;
+    /** Named by Stop and Dismiss, so a newer request is never stopped in its place. */
+    request_id?: string | null } | null;
   /** The speakers of each recording's original transcript in the reviewed version. Absent from older dashboards. */
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */

@@ -1124,6 +1124,8 @@ Enable **Keep recordings after transcription** if you want playback later. For n
 
 From a reviewed meeting's **Files** tab, choose **Transcribe again** and a downloaded model. Queued recordings take priority. The new transcript is added as another version; choose **Use this version** explicitly to make it current. The confirmed meeting record does not automatically change when the transcript does.
 
+When only the speakers look wrong (two people under one label, or one person split in two), choose **Find speakers again** next to **Transcribe again** instead. It keeps the text and only finds who spoke again, which is much faster than a new transcript. Every line of the transcript stays word for word; only the "Speaker N" labels change, and a line where the voice is not clear stays without one. The result is another version, with its speakers unnamed: name them on that version, then choose **Use this version**. It needs the speaker model (Settings > Transcription) and is offered only where the transcript shown was made on this computer from the kept recording.
+
 ### Opening a meeting's folder
 
 A meeting's recording and text are ordinary files on your computer. **Open folder** (the folder button on each row of the Meetings list, and at the top of a meeting) takes you to them, to play the recording in another app, attach the transcript to an email or back it up. The folder depends on where the meeting is: the meeting queue (`context-updates/meeting-queue/<id>/`) while it waits for a digest, its update's `materials/` while that update is not done, and `meetings/<id>/` once it is reviewed. Meetings kept from before `meetings/` existed stay in their update's `materials/`.

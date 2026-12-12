@@ -58,6 +58,11 @@ files copied, the transcript replaced), listed only when complete. Versions neve
 version's file in place leaves every other version as it was. Nothing switches the current version
 by itself, and a task's pins on an older version stay valid. Every change to `meeting.json` after the
 folder is made holds that meeting's lock (`meetings/.<id>.lock`).
+Find speakers again (#481) is the same request with `only: "speakers"` and `base` (the version shown when it was
+asked): the job runs only the `speakers` worker job (`engine.findSpeakers`), and `transcription/relabel.ts` puts the
+new labels on the base transcript's lines with the transcription's own `speakerOf`, leaving every line of text as it
+was. The version stays `made_from: "transcription"` (with `only_speakers` and `base`), so older dashboards read it as
+one and record names never carry over to it.
 Corrections to the words go through the same writer: `checkTranscriptChanges` (read only, for the
 review) and `writeCorrectedVersion` in `meetingVersions.ts` take changes `{ file, turn, before, after }`
 against a numbered turn of a readable copy (`transcriptChanges.ts`). `before` must stand once in that

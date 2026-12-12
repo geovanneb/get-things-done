@@ -35,6 +35,7 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { transcriptOnItsWay } from '@/utils/transcriptReading';
+import { canFindSpeakersAgain, findSpeakersBlocked, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
@@ -375,6 +376,11 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     } catch (err) { notify.error(err, t('meetingDetail.couldNotStartACorrection')); changed(); } finally { setBusy(false); }
   };
   const recordOwner = h.record_owner?.update_id ?? h.update_id;
+  // Find speakers again (#481): the same words, new speaker labels, as a new version the user chooses.
+  const findSpeakers = async (file: string) => {
+    const ok = await confirm({ title: t('meetingVersions.findSpeakersAgain'), message: t('meetingVersions.findSpeakersAgainHint'), confirmLabel: t('meetingVersions.findSpeakersAgainConfirm') });
+    if (ok) void run(() => apiPost(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`, { file, only: 'speakers' }).then(() => undefined), t('meetingVersions.waitingToFindSpeakersAgain'), t('meetingVersions.speakersWereNotFoundAgain'));
+  };
   const createTask = async (r: MeetingRecord, item: number) => {
     const ownerRef = r.action_items[item]?.owner;
     let owner: Stakeholder | undefined;
@@ -434,7 +440,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
-        onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
+        onStop={() => { const said = stopToasts(t, data.transcription); void run(() => apiDelete(stopTranscriptionUrl(h.id, data.transcription)), said.done, said.failed); }} />
       {tab === 'transcript' && (shown ? (
         <>
           <SourcePicker sources={readable.map((s) => ({ key: s.file, label: s.kind === 'recording' ? t('meetingDetail.transcript', { name: s.name }) : s.name }))} value={shown.file} onChange={setPicked} />
@@ -559,6 +565,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
               {s.playable && <Button size="sm" variant="secondary" onClick={() => { setPicked(s.file); setTab('transcript'); }}>{t('meetingDetail.play')}</Button>}
               {s.retranscribable && data.versions.length > 0 && !h.deleted && (
                 <Button size="sm" variant="ghost" disabled={busy || Boolean(transcribing)} onClick={() => setAgain(s.file)}>{t('meetingDetail.transcribeAgain')}</Button>
+              )}
+              {canFindSpeakersAgain(s, data, Boolean(h.deleted)) && (
+                <Button size="sm" variant="ghost" disabled={busy || Boolean(transcribing) || Boolean(findSpeakersBlocked(t, s))} onClick={() => void findSpeakers(s.file)}>{t('meetingVersions.findSpeakersAgain')}</Button>
+              )}
+              {canFindSpeakersAgain(s, data, Boolean(h.deleted)) && findSpeakersBlocked(t, s) && (
+                <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{findSpeakersBlocked(t, s)}</em>
               )}
               {s.playable && !s.retranscribable && !h.deleted && (
                 <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.playsFromItsUpdate')}</em>
