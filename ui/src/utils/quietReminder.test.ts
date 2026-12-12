@@ -2,7 +2,7 @@
  * Unit tests for the quiet reminder of a running recording. Run with `npm run test:quiet-reminder --workspace=ui`.
  */
 import {
-  DEFAULT_QUIET_MINUTES, QUIET_MINUTES_KEY, QuietTracker, quietMinutes, quietNoticeTag, remindersDue, setQuietMinutes, SPEECH_LEVEL,
+  declineNotifications, DEFAULT_QUIET_MINUTES, NOTIFICATIONS_DECLINED_KEY, notificationsDeclined, offerNotifications, QUIET_MINUTES_KEY, QuietTracker, quietMinutes, quietNoticeTag, remindersDue, setQuietMinutes, SPEECH_LEVEL,
 } from './quietReminder';
 
 let failures = 0;
@@ -172,6 +172,22 @@ check('Off: never', remindersDue(0, 600 * MIN).length === 0);
   check('after speech resumed, a late Stop or Keep to that question is not taken', !r.tracker.asks(asked.id, 1_000_000 + 5.2 * MIN, 5));
 }
 check('each recording has its own notification tag', quietNoticeTag('MQ-1') !== quietNoticeTag('MQ-2') && quietNoticeTag('MQ-1') === quietNoticeTag('MQ-1'));
+
+{
+  const base = { desktop: false, permission: 'default' as NotificationPermission, quietMinutes: 5, declined: false };
+  check('the first recording in a browser not asked yet: offer to allow notifications', offerNotifications(base));
+  check('not in the desktop app, which has its own', !offerNotifications({ ...base, desktop: true }));
+  check('not once the browser was asked (allowed or blocked), nor without notifications',
+    !offerNotifications({ ...base, permission: 'granted' }) && !offerNotifications({ ...base, permission: 'denied' }) && !offerNotifications({ ...base, permission: null }));
+  check('not while the quiet question is off', !offerNotifications({ ...base, quietMinutes: 0 }));
+  check('not after Not now', !offerNotifications({ ...base, declined: true }));
+  check('Not now is remembered in this browser', !notificationsDeclined() && (declineNotifications(), notificationsDeclined()) && store.get(NOTIFICATIONS_DECLINED_KEY) === '1');
+  const saved = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+  declineNotifications();
+  check('without storage: nothing breaks, and it reads as not declined', notificationsDeclined() === false);
+  (globalThis as { localStorage?: unknown }).localStorage = saved;
+}
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);
