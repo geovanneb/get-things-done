@@ -1451,6 +1451,7 @@ export default {
   "speakerNaming.onlyThisLineHint": "Si la detección de hablantes se equivocó solo en esta línea, dásela al hablante correcto. La transcripción en sí no cambia.",
   "speakerNaming.chooseASpeaker": "Elige un hablante",
   "speakerNaming.newSpeaker": "Nuevo hablante",
+  "speakerNaming.moveLine": "Mover",
   "speakerNaming.moved": "movida",
   "speakerNaming.movedFrom": "Movida desde {label}",
   "speakerNaming.undoMove": "Deshacer",
