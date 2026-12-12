@@ -11,7 +11,7 @@ import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
 import { apiPost } from '@/utils/api';
 import { speakerChoices } from '@/utils/speakerChoices';
-import { consentStillAllowed, labelTarget, namingLabels, type LabelNaming } from '@/utils/speakerLabels';
+import { compactRowGate, consentStillAllowed, labelTarget, namingLabels, namingSourceKey, type LabelNaming } from '@/utils/speakerLabels';
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
@@ -75,11 +75,41 @@ interface NamingState {
   acceptAll: () => void;
   /** The label whose popover is open, and the occurrence it was opened from. */
   opened: { label: string; anchor: HTMLElement } | null;
+  /** Adds this source's speech of `label` to the voice already remembered for its person: no consent asked again. */
+  add: (label: string) => void;
   openLabel: (label: string, anchor: HTMLElement) => void;
   closeLabel: () => void;
 }
 
 const NamingContext = React.createContext<NamingState | null>(null);
+
+/** What every naming reads the same way: the people, the remembered voices, and one clip playing at a time. */
+interface NamingData {
+  people: Stakeholder[] | null;
+  voices: Voiceprints | null;
+  refetchVoices: () => void;
+  clip: Clip;
+}
+
+const NamingDataContext = React.createContext<NamingData | null>(null);
+
+function useNamingData(): NamingData {
+  const peopleVersion = useDataVersion('stakeholders');
+  const voicesVersion = useDataVersion('voiceprints');
+  const settingsVersion = useDataVersion('transcription');
+  const { data: people } = useApi<Stakeholder[]>('/api/stakeholders?type=people', [peopleVersion]);
+  const { data: voices, refetch: refetchVoices } = useApi<Voiceprints>('/api/voiceprints', [voicesVersion, settingsVersion]);
+  const clip = useClip();
+  return { people, voices, refetchVoices, clip };
+}
+
+/**
+ * For a page that shows many sources' namings at once (a list of voices to remember across meetings): they share one
+ * read of the people and the remembered voices, and one clip plays at a time.
+ */
+export function NamingDataProvider({ children }: { children: React.ReactNode }) {
+  return <NamingDataContext.Provider value={useNamingData()}>{children}</NamingDataContext.Provider>;
+}
 
 /**
  * The naming of one source (a recording in the queue, a Transcribe again version, or a reviewed meeting's original
@@ -90,14 +120,19 @@ const NamingContext = React.createContext<NamingState | null>(null);
  * Give it `key={namingSourceKey(source)}`: whatever is open, typed, heard or waiting for consent belongs to that one
  * source and must not carry over to another recording or a transcript made again.
  */
-export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOptions & { children: React.ReactNode }) {
+export function SpeakerNamingProvider(props: SpeakerNamingOptions & { children: React.ReactNode }) {
+  const shared = React.useContext(NamingDataContext);
+  return shared ? <NamingCore {...props} data={shared} /> : <OwnNamingData {...props} />;
+}
+
+function OwnNamingData(props: SpeakerNamingOptions & { children: React.ReactNode }) {
+  return <NamingCore {...props} data={useNamingData()} />;
+}
+
+function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { children: React.ReactNode; data: NamingData }) {
   const { t } = useLanguage();
   const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
-  const peopleVersion = useDataVersion('stakeholders');
-  const voicesVersion = useDataVersion('voiceprints');
-  const settingsVersion = useDataVersion('transcription');
-  const { data: people } = useApi<Stakeholder[]>('/api/stakeholders?type=people', [peopleVersion]);
-  const { data: voices, refetch: refetchVoices } = useApi<Voiceprints>('/api/voiceprints', [voicesVersion, settingsVersion]);
+  const { people, voices, refetchVoices } = data;
   const read = useTranscriptText(transcriptUrl, source.transcript_sha256, (status) => t('meetingText.theTextCouldNotBe', { status }));
   const text = React.useMemo(() => {
     const parts = read.loaded ? transcriptParts(read.loaded.text) ?? [] : [];
@@ -111,7 +146,8 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   const [opened, setOpened] = React.useState<{ label: string; anchor: HTMLElement } | null>(null);
   // Where focus goes once the consent dialog closes: the label it was asked from, when it was.
   const consentReturn = React.useRef<HTMLElement | null>(null);
-  const clip = useClip(audioUrl);
+  // One clip at a time, across every naming that shares the data: keyed by the source and the speaker.
+  const clipKey = (label: string) => `${namingSourceKey(source)}|${label}`;
 
   const labels = namingLabels(options.labels, text.labels, text.verified);
   const rows = speakerRows({ labels, names, suggestions, rememberable, people: people ?? [], prints: voices?.prints ?? [], enabled: Boolean(voices?.enabled) && editable });
@@ -159,8 +195,8 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
       onUseInvitee: () => invitee && void run(() => onName(row.label, invitee.person)),
       onDismissInvitee: () => invitee && setDismissedHint(hintKey(invitee)),
       options: personOptions({ label: row.label, choices, expected, names }),
-      listening: clip.playing === row.label, canListen: Boolean(audioUrl),
-      onListen: (at) => clip.toggle(row.label, at),
+      listening: data.clip.playing === clipKey(row.label), canListen: Boolean(audioUrl),
+      onListen: (at) => { if (audioUrl) data.clip.toggle(clipKey(row.label), at, audioUrl); },
       onPick: (person) => void run(() => onName(row.label, person)),
       onPickValue: (value) => personOf(value, choices, names),
       onUse: () => void run(() => use(row)),
@@ -168,6 +204,7 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
       onRemember: () => { setError(null); onRemember?.(); setAsking(row); },
     }),
     acceptAll: () => void run(async () => { for (const row of pending) await use(row); }),
+    add: (label) => void run(() => apiPost('/api/voiceprints', { source, label })),
     openLabel: (label, anchor) => setOpened((o) => (o?.label === label && o.anchor === anchor ? null : { label, anchor })),
     closeLabel: () => setOpened(null),
   };
@@ -300,10 +337,31 @@ export type RowLayout = 'row' | 'stacked' | 'compact';
  * A row of one source's naming, by label, inside its `SpeakerNamingProvider`: for a page that lists speakers its own
  * way (a list of voices still to remember across meetings), with the same actions and consent as the panel.
  */
-export function NamingRow({ label, layout }: { label: string; layout?: RowLayout }) {
+export function NamingRow({ label, layout, adding = null }: {
+  label: string; layout?: RowLayout;
+  /** The person's voice is remembered with too little speech: offer adding this recording, and how many seconds it still needs. */
+  adding?: { seconds: number | null } | null;
+}) {
+  const { t } = useLanguage();
   const state = React.useContext(NamingContext);
   const row = state?.rows.find((r) => r.label === label);
-  return state && row ? <SpeakerRowControls {...state.rowProps(row)} {...(layout ? { layout } : {})} /> : null;
+  if (!state || !row) return null;
+  const props = state.rowProps(row);
+  const remember = state.options.rememberable?.includes(label) ?? false;
+  const canAdd = Boolean(adding && row.remembered && row.named?.ref && state.voicesEnabled && state.options.editable && remember);
+  // A row on its own (not under the transcript it names) acts only on a voice that can be checked first: the verified
+  // transcript gives its first words and where to listen.
+  const gate = compactRowGate({ evidence: Boolean(props.evidence), read: Boolean(state.transcript.loaded), error: Boolean(state.transcript.error) });
+  const unchecked = layout === 'compact' && !gate.act;
+  const failed = layout === 'compact' && gate.failed;
+  return (
+    <div className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
+      {layout === 'compact' && state.error && !state.busy && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{state.error}</Notice>}
+      <SpeakerRowControls {...props} row={unchecked ? { ...row, canRemember: false } : row} {...(layout ? { layout } : {})}
+        {...(canAdd && !unchecked ? { add: { seconds: adding!.seconds, onAdd: () => state.add(label) } } : {})} />
+      {failed && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.checkOnTheMeetingPage')}</p>}
+    </div>
+  );
 }
 
 /** Everything one speaker's row shows and does. Plain props: a row can be used wherever a speaker is named. */
@@ -323,7 +381,11 @@ export interface SpeakerRowProps {
  * for a popover; `compact` leaves naming out (the name is given already) for a list of voices to remember. The caller
  * gives the frame (a list row, a popover).
  */
-export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row' }: SpeakerRowProps & { layout?: RowLayout }) {
+export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row', add }: SpeakerRowProps & {
+  layout?: RowLayout;
+  /** Add this recording to the person's remembered voice (it still needs `seconds` more speech). */
+  add?: { seconds: number | null; onAdd: () => void };
+}) {
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
   const hintId = React.useId();
@@ -340,6 +402,8 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
   };
   const saveTyped = () => { if (typed.trim()) { onPick({ name: typed.trim() }); setTyping(false); } };
   const name = row.named?.ref === 'me' ? t('updateDetail.you2') : row.named?.name;
+  // A compact row shows the person, not the speaker number: its controls are named after who is shown.
+  const heard = compact && name ? name : row.label;
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', alignItems: 'stretch' } : {}) }}>
       <div style={{ flex: stacked ? '0 0 auto' : '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
@@ -358,7 +422,7 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
               {rich(t, 'speakerNaming.firstAtParts', { count: evidence.count, replace: evidence.first.time.replace(/^00:/, '') })}
             </span>
             {canListen && at !== null && (
-              <Button size="sm" variant="ghost" aria-label={listening ? t('speakerNaming.stopListeningTo', { label: row.label }) : t('speakerNaming.listenTo', { label: row.label })} aria-pressed={listening} onClick={() => onListen(at)}>
+              <Button size="sm" variant="ghost" aria-label={listening ? t('speakerNaming.stopListeningTo', { label: heard }) : t('speakerNaming.listenTo', { label: heard })} aria-pressed={listening} onClick={() => onListen(at)}>
                 {listening ? t('meetingVersions.stop') : t('speakerNaming.listen')}
               </Button>
             )}
@@ -392,29 +456,38 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
           <Select size="sm" aria-label={t('speakerNaming.whoIs', { label: row.label })} value={personValue(row.named)} options={options} disabled={busy} onChange={pick} />
         ))}
         {row.canRemember && (
-          <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.rememberTheVoiceOf', { name: row.named!.name })} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
+          <Button size="sm" variant={compact ? 'secondary' : 'ghost'} disabled={busy} aria-label={t('speakerNaming.rememberTheVoiceOf', { name: name ?? row.named!.name })} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
             {t('speakerNaming.rememberVoice')}
           </Button>
+        )}
+        {add && name && (
+          <>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{t('voicesToLearn.addToVoice', { name })}</Button>
+            {add.seconds !== null && add.seconds > 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.needsMore', { seconds: Math.ceil(add.seconds) })}</span>}
+          </>
         )}
       </div>
     </div>
   );
 }
 
-/** One short clip at a time from the recording: a speaker's first words, to recognise the voice. */
-function useClip(url: string | undefined): { playing: string | null; toggle: (label: string, at: number) => void } {
+/** One short clip at a time: a speaker's first words, to recognise the voice. `key` says whose clip it is. */
+interface Clip { playing: string | null; toggle: (key: string, at: number, url: string) => void }
+
+function useClip(): Clip {
   const audio = React.useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = React.useState<string | null>(null);
   React.useEffect(() => () => { audio.current?.pause(); }, []);
-  const toggle = (label: string, at: number) => {
+  const toggle = (key: string, at: number, url: string) => {
+    // Starting another clip stops the one playing: never two voices at once.
     audio.current?.pause();
-    if (playing === label || !url) { setPlaying(null); return; }
+    if (playing === key) { setPlaying(null); return; }
     const a = new Audio(`${url}#t=${at},${at + CLIP_SECONDS}`);
-    a.onpause = () => setPlaying((p) => (p === label ? null : p));
+    a.onpause = () => setPlaying((p) => (p === key ? null : p));
     a.onended = a.onpause;
     audio.current = a;
-    setPlaying(label);
-    a.play().catch(() => setPlaying(null));
+    setPlaying(key);
+    a.play().catch(() => setPlaying((p) => (p === key ? null : p)));
   };
   return { playing, toggle };
 }

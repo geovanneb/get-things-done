@@ -33,11 +33,15 @@ Stakeholders with a remembered voice carry a **Voice remembered** tag in the lis
 
 ### Voices to learn
 
-While Recognize known voices is on, a **Voices to learn** card (on the Meetings page and under Recognize known voices
-in Settings) lists people named in recent meetings whose voice could be remembered and is not yet: one row per person,
+While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, and in Settings right under
+Recognize known voices) lists people named in recent meetings whose voice can be learned there: one row per person,
 from their newest such meeting ("also in 2 other meetings"), with **Listen** and **Remember voice** (the same consent
-dialog). A remembered voice leaves the list. **Not now** hides a person in this browser until a newer meeting of theirs
-comes in. The card shows nothing when there is nothing to learn.
+dialog), or **Add this meeting to their voice** for a voice remembered with too little speech (no consent asked again,
+with the seconds it still needs). The row acts only once its transcript was read and verified, so the voice can be
+checked first; otherwise it points to the meeting. A voice learned leaves the list. **Not now** hides a person, per
+workspace and in this browser, until a newer meeting of theirs comes in (the same recording moved, transcribed again,
+or an older one coming first never brings them back). The rows share one read of the people and voices, and one clip
+plays at a time. The card shows nothing when there is nothing to learn.
 
 `GET /api/voiceprints/to-learn` lists one item per person (at most 20, those with the newest meetings first), from
 their newest recording where all of these hold, so that Remember voice would be accepted there, and counts the other

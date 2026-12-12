@@ -995,7 +995,7 @@ export interface Voiceprints {
 }
 
 /**
- * A person named in a recent meeting whose voice could be remembered there and is not remembered yet
+ * A person named in recent meetings whose voice can be learned there, from their newest such recording
  * (GET /api/voiceprints/to-learn). `source` and `label` are exactly what that transcript's naming sends.
  */
 export interface VoiceToLearn {
@@ -1011,6 +1011,12 @@ export interface VoiceToLearn {
   audio_file: string;
   /** A queued recording's transcript file; null for a kept meeting. */
   transcript_file: string | null;
+  /** Other meetings the same voice could be learned from. */
+  others: number;
+  /** Adds to a voice remembered with too little speech (no consent asked again); false: a first voice. */
+  adding: boolean;
+  /** For an addition: seconds of clear speech still needed before the name is suggested. */
+  seconds_needed: number | null;
 }
 
 /** GET /api/voiceprints/to-learn */

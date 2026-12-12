@@ -13,8 +13,10 @@ minor versions may include breaking changes.
 - **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and in Settings under Recognize
   known voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
   their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
-  remembered voice leaves the list; **Not now** hides a person until a newer meeting of theirs. Only meetings whose
-  recording is still here and where the person spoke on their own are listed. New `GET /api/voiceprints/to-learn`.
+  voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
+  little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
+  consent asked again), with the seconds still needed. Only meetings whose recording and transcript are still here and
+  where the person spoke on their own are listed. New `GET /api/voiceprints/to-learn`.
 - **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
   is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
   (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same

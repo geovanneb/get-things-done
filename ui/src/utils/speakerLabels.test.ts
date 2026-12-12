@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourceKey, queueNaming, readTranscript } from './speakerLabels';
+import { compactRowGate, consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourceKey, queueNaming, readTranscript } from './speakerLabels';
 import { speakerEvidence } from './voiceprints';
 import { transcriptParts, transcriptTurns } from './transcriptReading';
 import { placeBy } from '../components/common/Popover';
@@ -129,5 +129,11 @@ for (const locale of locales) {
     assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
   }));
 }
+
+// A row on its own acts only once the voice can be checked: the verified transcript gave its first words.
+assert.deepEqual(compactRowGate({ evidence: false, read: false, error: false }), { act: false, failed: false }, 'still reading: nothing yet');
+assert.deepEqual(compactRowGate({ evidence: false, read: true, error: false }), { act: false, failed: true }, 'another text: nothing to check, say so');
+assert.deepEqual(compactRowGate({ evidence: false, read: false, error: true }), { act: false, failed: true }, 'the transcript is gone');
+assert.deepEqual(compactRowGate({ evidence: true, read: true, error: false }), { act: true, failed: false });
 
 void Promise.all(checks).then(() => console.log('speaker labels: all checks passed'), (err) => { console.error(err); process.exit(1); });
