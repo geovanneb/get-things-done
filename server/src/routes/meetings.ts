@@ -73,7 +73,8 @@ router.get('/:id/files/:file', async (req: Request, res: Response) => {
   sendFile(res, await service.file(meetingId(req), param(req, 'file')), req.query['download'] === '1');
 });
 
-// POST /api/meetings/:id/transcriptions  { file, model }  transcribes a kept recording again; the result is a new version
+// POST /api/meetings/:id/transcriptions  { file, model } | { file, only: 'speakers' }  transcribes a kept recording again,
+// or only finds its speakers again (#481); the result is a new version
 router.post('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
   await service.transcribeAgain(id, req.body);
