@@ -5,6 +5,9 @@ import { TranscriptionEngine } from '../services/transcription/engine';
 
 import { runSpeedTest } from '../services/transcription/speedTest';
 import { dictate, MAX_DICTATION_BYTES } from '../services/transcription/dictation';
+import { sweepVoiceRecordings } from '../services/voiceRecordings';
+import { markRevoked } from '../services/voiceRetention';
+import { WorkspaceService } from '../services/workspace';
 
 const router = Router();
 const service = new TranscriptionModelService();
@@ -15,9 +18,22 @@ router.get('/', async (_req: Request, res: Response) => {
   res.json(await service.view());
 });
 
-// PUT /api/transcription/settings  { model?, language?, keep_recordings?, live_model?, speakers? }  how recordings are transcribed and kept
+// PUT /api/transcription/settings  { model?, language?, keep_recordings?, live_model?, speakers?, recognize_voices?,
+// keep_recordings_for_voices? }  how recordings are transcribed and kept
 router.put('/settings', async (req: Request, res: Response) => {
-  res.json(await service.updateSettings(req.body));
+  const before = (await service.readSettings()).voice_recordings_revoked_at;
+  const view = await service.updateSettings(req.body);
+  // Keeping recordings for voices just stopped: those kept so far are no longer usable already; their files go now.
+  const revoked = view.settings.voice_recordings_revoked_at;
+  if (revoked && revoked !== before) {
+    // Recorded with the workspace too, so the stop holds wherever the workspace goes (and if these settings are lost).
+    const ws = (() => { try { return new WorkspaceService().getWorkspacePath(); } catch { return null; } })();
+    if (ws) {
+      await markRevoked(ws, revoked).catch((err: Error) => console.error(`[voice recordings] ${err.message}`));
+      void sweepVoiceRecordings(ws).catch(() => {});
+    }
+  }
+  res.json(view);
 });
 
 // POST /api/transcription/models/:id/download  starts the download; progress arrives as "transcription" events

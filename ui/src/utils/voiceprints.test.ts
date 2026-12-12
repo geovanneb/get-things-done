@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, voiceTag } from './voiceprints';
+import { asksToKeepForVoices, consentFor, speakerRows, speechLength, suggestedName, voiceRecordingLine, voiceTag } from './voiceprints';
+import { translator } from '../../../server/src/i18n/messages';
+import { en } from '../../../server/src/i18n/en';
+import ja from '../../../server/src/i18n/ja';
+import es419 from '../../../server/src/i18n/es-419';
+import ptBR from '../../../server/src/i18n/pt-BR';
 
 const people = [{ id: 'STK-0001', name: 'Jane Doe' }, { id: 'STK-0002', name: 'Kim Park' }];
 const base = { labels: ['Speaker 1', 'Speaker 2', 'Speaker 3'], names: [], suggestions: [], rememberable: ['Speaker 1', 'Speaker 2'], people, prints: [], enabled: true };
@@ -121,3 +126,32 @@ assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }])
 assert.equal(rowsOf([{ label: 'Speaker 2', name: 'Kim Park', ref: 'STK-0002' }])[1]!.canRemember, false, 'no speech of their own');
 assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }], false)[0]!.canRemember, false, 'recognition off');
 console.log('original transcript names: ok');
+
+// A suggestion of your own voice reads in the page's language, never the English "you" inside a translated sentence.
+// A default export reads as the module under some loaders: take the catalog either way.
+const catalogOf = <T extends object>(m: T): T => ((m as { default?: T }).default ?? m);
+for (const [catalog, locale, you] of [[en, 'en', 'you'], [catalogOf(ja), 'ja', 'あなた'], [catalogOf(es419), 'es-419', 'tú'], [catalogOf(ptBR), 'pt-BR', 'você']] as const) {
+  const t = translator(catalog, locale);
+  const row = speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'me', score: 0.9 }] })[0]!;
+  assert.equal(suggestedName(row.suggestion!, t('speakerNaming.you')), you, locale);
+  assert.equal(suggestedName({ ref: 'STK-0002', name: 'Kim Park' }, t('speakerNaming.you')), 'Kim Park');
+}
+
+// Recordings kept for a while to remember voices: the earliest deadline while one is kept, else the last removal.
+assert.equal(voiceRecordingLine([]), null);
+assert.equal(voiceRecordingLine(undefined), null);
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: '2026-11-17T00:00:00.000Z', removed_at: null }]), { kind: 'kept', until: '2026-11-17T00:00:00.000Z', count: 2 });
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: null, removed_at: '2026-11-10T00:00:00.000Z' }]), { kind: 'kept', until: '2026-11-20T00:00:00.000Z', count: 1 }, 'one still kept: the line says so');
+// Not kept for lack of room: said, rather than nothing.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: null, why: 'no_room' }]), { kind: 'no_room' });
+// Stopped (revoked) before its date: the server reports it removed, and the line never promises the date.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-05T00:00:00.000Z', why: 'revoked' }]), { kind: 'removed', at: '2026-11-05T00:00:00.000Z' });
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-10T00:00:00.000Z' }, { until: null, removed_at: '2026-11-12T00:00:00.000Z' }]), { kind: 'removed', at: '2026-11-12T00:00:00.000Z' });
+// Asked once: recognition on, Keep recordings off, not answered. A no (0) or a yes is an answer; older settings ask too.
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: null }), true);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 0 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 14 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: true, keep_recordings_for_voices: null }), false, 'kept for good already');
+assert.equal(asksToKeepForVoices({ recognize_voices: false, keep_recordings: false, keep_recordings_for_voices: null }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false }), false, 'a dashboard that does not know the choice never asks');
+console.log('recordings kept for voices: ok');

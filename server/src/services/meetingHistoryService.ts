@@ -6,12 +6,15 @@ import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES } from '../utils/transcript';
-import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
-import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
+import { meetingFiles, originalSeeds, type FolderState, type OriginalSpeakers } from './meetingFolder';
+import { chooseVersion, dismissOriginalSuggestion, nameOriginalSpeakers, openOriginalSuggestions, openSuggestions, readVersionFile, requestTranscription } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
-import { CATALOG, runnableModel, TranscriptionModelService } from './transcriptionModels';
+import { CATALOG, runnableModel, SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
+import { suggestibleRefs } from './voiceprints/eligible';
 import { WorkspaceService } from './workspace';
+import { lapsedFiles, readRetention, temporaryFiles } from './voiceRetention';
+import { settleFolder } from './voiceRecordings';
 import { MAX_QUERY, MIN_QUERY, queryWords, searchMeeting, type SearchHit } from './meetingSearch';
 
 /**
@@ -91,6 +94,8 @@ export interface MeetingSource {
   retranscribable: boolean;
   /** Why it is not here, when it is not. */
   missing: string | null;
+  /** The same as a code the page words in its language, where there is one: not kept for lack of room to keep it for voices. */
+  missing_code?: 'no_room';
 }
 
 export interface MeetingDetail {
@@ -108,6 +113,12 @@ export interface MeetingDetail {
   transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
   /** The speakers of each recording's original transcript in the reviewed version, to name (see OriginalSpeakersView). */
   originals: OriginalSpeakersView[];
+  /**
+   * Its recordings kept for a while to remember voices (voiceRetention.ts): until when, or when one was removed and
+   * why. Empty when none was kept that way. `removable`: Remove now can remove the ones still kept.
+   */
+  voice_recordings: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
+  voice_recordings_removable: boolean;
 }
 
 /**
@@ -132,6 +143,12 @@ export interface OriginalSpeakersView {
   timings: boolean;
   /** The current version shows this very transcript, so the names belong to the text on the page. */
   shown: boolean;
+  /**
+   * "Sounds like" suggestions still open from the queue (not for a named label), made with the speaker model in use now;
+   * empty otherwise. `model_sha256` goes back with Use.
+   */
+  suggestions: SpeakerSuggestion[];
+  model_sha256: string | null;
 }
 
 /**
@@ -187,13 +204,7 @@ function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
 }
 
-/** The recordings of a digest's meeting as its update recorded them, as starting points for naming (see OriginalSeed). */
-function seedsOf(u: ContextUpdate, m: HeldMeeting): OriginalSeed[] {
-  const recordings = m.origin === 'digest' ? u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? [] : [];
-  return recordings.filter((r) => /^[0-9a-f]{64}$/.test(r.source_sha256) && /^[0-9a-f]{64}$/.test(r.transcript_sha256)).map((r) => ({
-    source: { name: r.source, sha256: r.source_sha256 }, audio: r.file, transcript: r.transcript, transcript_sha256: r.transcript_sha256, names: r.speaker_names ?? [],
-  }));
-}
+const seedsOf = originalSeeds;
 
 const labelOrder = (a: string, b: string) => Number(a.slice(8)) - Number(b.slice(8));
 
@@ -209,6 +220,8 @@ async function originalsView(ws: string, folder: Extract<FolderState, { state: '
     transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}),
   }));
   const out: OriginalSpeakersView[] = [];
+  // Only people a suggestion may still name (recognition on, voice remembered, still a stakeholder); read once.
+  const suggestible = stored.some((o) => o.suggestions?.items.length) ? await suggestibleRefs(ws) : new Set<string>();
   for (const o of [...stored, ...seeded]) {
     if (!v1.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256)) continue;
     const text = await readVersionFile(ws, folder.manifest.id, v1.id, o.transcript).catch(() => null);
@@ -216,6 +229,9 @@ async function originalsView(ws: string, folder: Extract<FolderState, { state: '
     const labels = [...transcriptSpeakers(text)].sort(labelOrder);
     if (!labels.length) continue;
     const audioKept = Boolean(o.from && folder.manifest.audio.some((a) => a.name === o.from!.name && a.sha256 === o.from!.sha256));
+    // A suggestion made with another speaker model is stale: not shown (Use would be refused anyway).
+    const fresh = o.suggestions?.model_sha256 === SPEAKER_MODEL.files[1]!.sha256;
+    const suggestions = fresh ? openOriginalSuggestions(o).filter((i) => labels.includes(i.label) && suggestible.has(i.ref)) : [];
     out.push({
       // The page lists a recording by the audio name its digest gave it, kept here or not; without one, by its transcript.
       recording: o.source.name, file: seeds.find((x) => x.source.name === o.source.name)?.audio ?? o.from?.name ?? o.transcript, audio: o.from?.name ?? null, transcript: o.transcript, transcript_sha256: o.transcript_sha256,
@@ -225,6 +241,7 @@ async function originalsView(ws: string, folder: Extract<FolderState, { state: '
       }),
       names: (o.names ?? []).filter((n) => labels.includes(n.label)), audio_kept: audioKept, timings: o.voices.some((v) => v.intervals.length > 0),
       shown: current.files.some((f) => f.name === o.transcript && f.sha256 === o.transcript_sha256),
+      suggestions, model_sha256: suggestions.length ? o.suggestions!.model_sha256 : null,
     });
   }
   return out;
@@ -362,8 +379,28 @@ export class MeetingHistoryService {
     const prefix = meeting.origin === 'digest' ? `${meeting.id}-` : '';
     // Only the files its deletion moved: an audio file or photo was removed when the update was done, not with the meeting.
     const movedWith = (names: string[]) => Boolean(deleted && names.some((n) => deleted.files.includes(n)));
+    // Recordings kept for a while to remember voices: from the folder once it has them, else from the digest's record.
+    const voiceRecordings: MeetingDetail['voice_recordings'] = [];
+    const temporary = temporaryFiles(update);
+    const over = temporary.size ? lapsedFiles(update, await readRetention(workspace.getWorkspacePath())) : new Map<string, { why: 'expired' | 'revoked'; at: string }>();
+    for (const [file, t] of temporary) {
+      if (!meeting.files.includes(file)) continue;
+      const inFolder = folder?.manifest.audio.find((a) => a.name === file && a.until);
+      const removed = folder?.manifest.audio_removed?.find((r) => r.name === file);
+      const gone = removed ? { at: removed.at, why: removed.why } : inFolder ? null : over.get(file) ?? null;
+      voiceRecordings.push({ file, name: file, until: gone ? null : inFolder?.until ?? t?.until ?? null, removed_at: gone?.at ?? null, why: gone?.why ?? null });
+    }
+    // One that would have been kept, but there was no room: when the digest was made, or when its folder was written.
+    for (const r of (meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id)?.recordings : undefined) ?? []) {
+      if (r.audio_not_kept === 'no_room') voiceRecordings.push({ file: r.source, name: r.source, until: null, removed_at: null, why: 'no_room' });
+    }
+    for (const v of voiceRecordings) if (v.why === 'no_room') v.removed_at = null;
+    for (const v of voiceRecordings) if (v.name.startsWith(prefix)) v.name = v.name.slice(prefix.length);
+    const removedForVoices = new Map(voiceRecordings.filter((v) => v.removed_at).map((v) => [v.file, v.removed_at!]));
     const why = (names: string[]): string => {
       if (deleted && movedWith(names)) return deleted.trash ? 'Deleted: it is in the trash.' : 'Deleted for good.';
+      const removed = names.map((n) => removedForVoices.get(n)).find(Boolean);
+      if (removed) return `Kept for a while to remember voices; removed on ${new Date(removed).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.`;
       if (update.status !== 'done') return 'It is not in the update any more.';
       return update.applied_at
         ? `Removed when ${update.id} was done, on ${new Date(update.applied_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${update.keep_meeting_text ? '' : ', before Meetings kept transcripts'}.`
@@ -394,7 +431,13 @@ export class MeetingHistoryService {
     // A recording whose audio left the queue without going into the digest (Keep recordings off).
     const digest = meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id) : undefined;
     for (const r of digest?.recordings ?? []) {
-      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, missing: 'Removed when it went into the digest (Keep recordings is off).' });
+      if (r.file === null) {
+        sources.push({
+          file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false,
+          missing: r.audio_not_kept === 'no_room' ? 'Removed when it went into the digest: there was not enough room to keep it for remembering voices.' : 'Removed when it went into the digest (Keep recordings is off).',
+          ...(r.audio_not_kept === 'no_room' ? { missing_code: 'no_room' as const } : {}),
+        });
+      }
     }
     const order = { transcript: 0, notes: 1, recording: 2, file: 3 };
     sources.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
@@ -414,19 +457,43 @@ export class MeetingHistoryService {
         : null,
       // Only while its text is here: a meeting in the trash names nothing.
       originals: folder && !deleted ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting) : [],
+      voice_recordings: deleted ? [] : voiceRecordings,
+      voice_recordings_removable: Boolean(folder && !deleted && voiceRecordings.some((v) => v.until)),
     };
+  }
+
+  /**
+   * Remove now: removes the recordings of a reviewed meeting that are kept for a while to remember voices, before their
+   * time is up. Its names, text and remembered voices stay; a recording kept for good or with the update's files stays.
+   */
+  async removeVoiceRecordings(id: string): Promise<void> {
+    const { update, meeting } = await this.held(id);
+    if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
+    const where = await meetingFiles(workspace.getWorkspacePath(), update, meeting);
+    if (!where.folder || !where.folder.manifest.audio.some((a) => a.until)) throw httpError(409, 'This meeting has no recording kept to remember voices');
+    await settleFolder(workspace.getWorkspacePath(), id, true);
+    // And any copy of them still left in its update's materials (an install cut short, say).
+    await contextUpdates.retireTemporaryMaterials(update.id);
   }
 
   /**
    * Names speakers of one recording's original transcript in the reviewed version (`recording`, as queued), apart from
    * the confirmed record. A v1 kept before its originals were starts from the names its update recorded, once.
    */
-  async nameOriginalSpeakers(id: string, version: string, body: Record<string, unknown>, names: unknown): Promise<Awaited<ReturnType<typeof nameOriginalSpeakers>>> {
+  async nameOriginalSpeakers(id: string, version: string, body: Record<string, unknown>, names: unknown,
+    suggestion?: { label: string; ref: string; model_sha256: string }): Promise<Awaited<ReturnType<typeof nameOriginalSpeakers>>> {
     const { update, meeting } = await this.held(id);
     if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
     const seeds = seedsOf(update, meeting);
     return nameOriginalSpeakers(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, names,
-      (recording) => seeds.find((s) => s.source.name === recording) ?? null);
+      (recording) => seeds.find((s) => s.source.name === recording) ?? null, suggestion);
+  }
+
+  /** "Not them" on a suggestion of one recording's original transcript in the reviewed version. Nothing is learned. */
+  async dismissOriginalSuggestion(id: string, version: string, body: Record<string, unknown>, label: unknown, shown: { ref: unknown; model_sha256: unknown }): Promise<void> {
+    const { update, meeting } = await this.held(id);
+    if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
+    await dismissOriginalSuggestion(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, label, shown);
   }
 
   /**
@@ -676,6 +743,8 @@ export class MeetingHistoryService {
   async restore(id: string): Promise<void> {
     const { update, meeting } = await this.held(id);
     await contextUpdates.restoreMeeting(update.id, meeting.key);
+    // A recording kept for voices whose time ran out in the trash goes before the meeting is shown again.
+    await settleFolder(workspace.getWorkspacePath(), id).catch(() => 0);
   }
 
   async purge(id: string): Promise<void> {

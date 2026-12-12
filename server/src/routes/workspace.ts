@@ -24,6 +24,7 @@ import {
 import {
   InvalidBoardColumnsError, readBoardColumns, resetBoardColumns, saveBoardColumns,
 } from '../services/boardColumns';
+import { retiredAudio } from '../services/voiceRecordings';
 
 const router = Router();
 const workspaceService = new WorkspaceService();
@@ -541,7 +542,13 @@ router.get('/git/enabled', async (req: Request, res: Response) => {
 
 // GET /api/workspace/files/* — serve any file from within the workspace
 router.get('/files/*splat', async (req: Request, res: Response) => {
-  const fullPath = await fileInside(workspaceService.getWorkspacePath(), param(req, 'splat'));
+  const ws = workspaceService.getWorkspacePath();
+  const fullPath = await fileInside(ws, param(req, 'splat'));
+  // A recording kept for a while to remember voices is never served here once it is no longer kept.
+  if (await retiredAudio(ws, fullPath)) {
+    res.status(410).json({ error: 'Gone', message: 'This recording is no longer kept' });
+    return;
+  }
   sendFile(res, fullPath, req.query['download'] === '1');
 });
 

@@ -31,6 +31,7 @@ import DiffView from './DiffView';
 import { MeetingScope } from './MeetingFocus';
 import { DropZone, uploadMaterial } from './ImportUpdateModal';
 import { CommandBox, HelpBox, STATUS_META, StatusPill, StepIndicator, TypeBadge, copyText, formatBytes, sectionLabel } from './shared';
+import { voiceRecordingLine, type VoiceRecordingLine, type VoiceRecordingState } from '@/utils/voiceprints';
 
 const card: React.CSSProperties = {
   background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', padding: 16,
@@ -133,6 +134,17 @@ function SpeakerRow({ speaker, reviewing, people, onSet }: {
   );
 }
 
+/**
+ * What the review says about the recordings of a record's meeting kept to remember voices, from the server's report
+ * (`voice_recordings`): kept until when (naming and Remember voice open on the meeting's page once approved), removed
+ * and why, or not kept for lack of room. Null when there is nothing to say.
+ */
+function voicesOf(u: { voice_recordings?: (VoiceRecordingState & { meeting: string })[]; digest_meetings?: { id: string }[] }, r: MeetingRecord): VoiceRecordingLine | null {
+  const meetings = (u.digest_meetings ?? []).filter((m) => !r.meeting || m.id === r.meeting).map((m) => m.id);
+  if (!r.meeting && meetings.length !== 1) return null;
+  return voiceRecordingLine((u.voice_recordings ?? []).filter((v) => meetings.includes(v.meeting)));
+}
+
 /** The voices of one meeting. The stakeholders to choose from load only where there are voices to name. */
 function SpeakerList({ speakers, title, reviewing, onSet }: {
   speakers: MeetingSpeaker[];
@@ -140,12 +152,14 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   reviewing: boolean;
   onSet: (speaker: MeetingSpeaker, person: { ref?: string; name: string } | null) => void;
 }) {
+  const { t } = useLanguage();
   const version = useDataVersion('stakeholders');
   const { data } = useApi<Stakeholder[]>('/api/stakeholders', [version], useContext(PageWorkspace));
   const people = data ?? [];
   return (
     <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
       <div style={{ fontWeight: 600 }}>{title}</div>
+      {reviewing && <p style={{ margin: '2px 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('updateDetail.speakersCarryOver')}</p>}
       <datalist id="speaker-people">{people.map((p) => <option key={p.id} value={personOption(p)} />)}</datalist>
       <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
         {speakers.map((s) => <SpeakerRow key={`${s.source}/${s.label}`} speaker={s} reviewing={reviewing} people={people} onSet={(person) => onSet(s, person)} />)}
@@ -154,9 +168,11 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   );
 }
 
-export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker }: {
+export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker, voices }: {
   record: MeetingRecord;
   reviewing: boolean;
+  /** Before approval: its recordings kept to remember voices, as the server reports them (see voicesOf). */
+  voices?: VoiceRecordingLine | null;
   confirmation: MeetingRecord['confirmation'];
   onChoose: (value: MeetingRecord['confirmation']) => void;
   /** Set when the record's action items can become tasks: it is confirmed and the update is done. */
@@ -188,6 +204,13 @@ export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, o
       )}
       {record.speakers.length > 0 && (
         <SpeakerList speakers={record.speakers} title={t('updateDetail.speakers', { value: confirmed ? '' : ' (proposed, until you confirm this record)' })} reviewing={reviewing} onSet={onSpeaker} />
+      )}
+      {voices && (
+        <p role="note" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+          {voices.kind === 'kept' ? t('updateDetail.voicesAfterApprove', { date: new Date(voices.until).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })
+            : voices.kind === 'removed' ? t('updateDetail.voicesRemoved', { date: new Date(voices.at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) })
+              : t('updateDetail.voicesNoRoom')}
+        </p>
       )}
       <RecordList label={t('updateDetail.decisions')} items={record.decisions.map((d) => <>{d}<NotSure doubts={doubtsAbout(record.unsure, 'decisions', d)} /></>)} />
       <RecordList label={t('updateDetail.openQuestions')} items={record.open_questions.map((q) => <>{q}<NotSure doubts={doubtsAbout(record.unsure, 'open_questions', q)} /></>)} />
@@ -848,7 +871,8 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
       <MeetingRecordCard record={r} reviewing={reviewing} confirmation={recordChoice(r)}
         onChoose={(value) => void chooseRecord(r, value)}
         onSpeaker={(speaker, person) => void setSpeaker(r, speaker, person)}
-        onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined} />
+        onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined}
+        voices={u.status === 'done' ? null : voicesOf(u, r)} />
     </div>
   );
   const approve = () => {

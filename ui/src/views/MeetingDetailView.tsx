@@ -35,7 +35,7 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { readableTranscript, speakerLabelsOf, transcriptOnItsWay } from '@/utils/transcriptReading';
-import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
+import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants, voiceRecordingLine } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
@@ -396,6 +396,25 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     if (ok) void run(() => apiDelete(`/api/meetings/${h.id}`), t('meetingDetail.isInTheTrash', { title: h.title }), t('meetingDetail.couldNotDeleteTheMeeting'));
   };
 
+  // Recordings kept for a while to remember voices: until when, and Remove now; or when they were removed.
+  const voiceLine = h.deleted ? null : voiceRecordingLine(data.voice_recordings);
+  const removeVoices = async () => {
+    const ok = await confirm({
+      title: t('meetingDetail.removeTheRecordingNow', { count: voiceLine?.kind === 'kept' ? voiceLine.count : 1 }), message: t('meetingDetail.removeTheRecordingNowMessage'),
+      confirmLabel: t('meetingDetail.removeNow'), tone: 'danger',
+    });
+    if (ok) void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/voice-recordings`), t('meetingDetail.theRecordingWasRemoved'), t('meetingDetail.couldNotRemoveTheRecording'));
+  };
+  const voiceNote = voiceLine && (
+    <p role="note" style={{ margin: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
+      <span>{voiceLine.kind === 'kept' ? t('meetingDetail.recordingKeptUntil', { date: day(voiceLine.until) })
+        : voiceLine.kind === 'removed' ? t('meetingDetail.recordingRemovedOn', { date: day(voiceLine.at) }) : t('meetingDetail.recordingNotKeptNoRoom')}</span>
+      {voiceLine.kind === 'kept' && data.voice_recordings_removable && (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void removeVoices()}>{t('meetingDetail.removeNow')}</Button>
+      )}
+    </p>
+  );
+
   const trashNotice = h.deleted && (
     <Notice tone="warning" title={h.deleted.in_trash ? t('meetingDetail.thisMeetingIsInThe') : t('meetingDetail.thisMeetingSTextWas')}
       action={h.deleted.in_trash ? (
@@ -422,6 +441,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   const main = (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
+      {voiceNote}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
         onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
       {tab === 'transcript' && (shown ? (
@@ -557,7 +577,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
                 ? <a href={fileUrl(h.id, s.file)} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingDetail.open3')}</a>
                 : s.present
                   ? <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.itsAudioIsNotKept')}</em>
-                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{s.missing}</em>}
+                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{s.missing_code === 'no_room' ? t('meetingDetail.recordingNotKeptNoRoom') : s.missing}</em>}
             </li>
           ))}
           {sources.length === 0 && <li className="gtd-list__row" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.noFilesAreRecordedFor')}</li>}
@@ -676,10 +696,12 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
         transcriptUrl={transcriptUrl} {...(clipUrl ? { audioUrl: clipUrl } : {})}
         hint={<>
           {t('meetingDetail.theseNamesAreForReading')}
+          {record?.confirmed && <>{' '}{t('meetingDetail.namesCarryOver')}</>}
           {record && <>{' '}<Button size="sm" variant="ghost" onClick={record.open}>{record.confirmed ? t('meetingDetail.seeTheConfirmedRecord') : t('meetingDetail.readTheRecord')}</Button></>}
         </>}
         {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
         labels={original.labels.map((l) => l.label)} names={original.names}
+        suggestions={original.suggestions ?? []} modelSha={original.model_sha256 ?? null}
         rememberable={originalRememberable(original)} participants={participants}
         editable={editable} onName={name} onChanged={onChanged} />
     </div>

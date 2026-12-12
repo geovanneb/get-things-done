@@ -64,6 +64,7 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
       <p style={hintStyle}>{t('rememberedVoices.short')}</p>
       <MoreInfo summary={t('rememberedVoices.more')}>
         <p>{t('rememberedVoices.suggestsASpeakerSName')}</p>
+        <p>{t('rememberedVoices.suggestionsGoWithTheDigest')}</p>
         <p>{rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}</p>
       </MoreInfo>
       {blocked && <p role="note" style={hintStyle}>{blocked}</p>}

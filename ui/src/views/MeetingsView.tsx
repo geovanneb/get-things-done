@@ -19,7 +19,8 @@ import { AutoPrepareCard } from '@/components/routines/AutoPrepare';
 import { useRecordLauncher } from '@/components/recording/RecordLauncher';
 import { useRecorder } from '@/components/recording/RecordingProvider';
 import { readableTranscript, transcriptOnItsWay } from '@/utils/transcriptReading';
-import type { HistoryMeeting, MeetingDigest, SystemCleanup } from '@/types';
+import type { HistoryMeeting, MeetingDigest, SystemCleanup, Transcription } from '@/types';
+import { KeepForVoices } from '@/components/settings/KeepForVoices';
 import type { MeetingsOutlet } from './MeetingDetailView';
 
 
@@ -122,6 +123,7 @@ export default function MeetingsView() {
   const { data, error, refetch } = useApi<MeetingDigest>('/api/routines/meeting-digest', [routines, updates, transcription]);
   const { data: history, error: historyError, refetch: refetchHistory } = useApi<HistoryMeeting[]>('/api/meetings/history', [routines, updates]);
   const { data: cleanup, refetch: refetchCleanup } = useApi<SystemCleanup>('/api/routines/system-cleanup', [routines]);
+  const { data: speech, refetch: refetchSpeech } = useApi<Transcription>('/api/transcription', [transcription]);
   const retention = cleanup ? { keep_text: cleanup.settings.meetings?.keep_text ?? null, enabled: cleanup.settings.rules.meetings?.enabled ?? false, days: cleanup.settings.rules.meetings?.older_than_days ?? 180, action: cleanup.settings.rules.meetings?.action ?? 'trash' } : null;
   const changed = React.useCallback(() => { refetch(); refetchHistory(); }, [refetch, refetchHistory]);
   // Nothing announces audio arriving or a page that crashed, so while a recording exists its state is asked for.
@@ -157,6 +159,8 @@ export default function MeetingsView() {
     <Page width="default">
       <PageHeader description={t('meetings.everyMeetingRecordedHereOr')} />
       {retention && retention.keep_text === null && <KeepTextQuestion days={retention.days} onAnswered={() => { refetchCleanup(); refetchHistory(); }} />}
+      {/* Asked once of someone who turned on Recognize known voices before recordings could be kept for it. */}
+      <KeepForVoices variant="meetings" settings={speech?.settings} onChanged={refetchSpeech} />
       <Card
         title={own ? recorder.title : elsewhere ? t('meetings.recordingInAnotherPage', { title: elsewhere.title }) : t('queuedMeetingActions.recording')}
         description={following ? undefined : t('meetings.transcribedOnThisComputerWith')}
