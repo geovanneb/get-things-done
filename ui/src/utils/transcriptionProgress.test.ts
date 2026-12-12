@@ -18,6 +18,8 @@ assert.equal(half.badge, 'Transcribing 32%');
 assert.equal(half.percent, 32);
 assert.equal(half.detail, '52 min recording · about 20 min left');
 assert.equal(half.line, 'Transcribing: 32% of 52 min · about 20 min left');
+// Beside a live transcript: said once, never "being made (Transcribing: …)".
+assert.equal(half.draft, 'being made: 32% of 52 min · about 20 min left');
 assert.equal(half.spoken, 'Transcribing, 32 percent, about 20 minutes left');
 // Before a minute of audio is done: just the recording's length.
 assert.equal(transcriptionView(job({ phase: 'transcribing', done: 50, total: 3120 }), at(40)).detail, '52 min recording');

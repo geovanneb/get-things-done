@@ -15,6 +15,7 @@ import { fileInside, safeFileName, topLevelName, workspaceEntry } from '../utils
 import { Schedule, ScheduleError, describeSchedule, localDate, nextOccurrences, occurrencesBetween, parseSchedule } from './routineSchedule';
 import { reserveIds, reservedSequence } from './idReservations';
 import { processAlive } from './runState';
+import { part, said, type SaidPart } from '../i18n/said';
 import { AgentRunnerService, accountFingerprint, type RunnerStatus } from './agentRunner';
 import { readWavFormat, WavError } from './transcription/wav';
 import { parseHandoffMeetings, writeHandoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
@@ -140,11 +141,13 @@ export interface DigestState {
   last_run_at?: string;
   last_status?: 'ok' | 'error';
   last_message?: string;
+  /** `last_message` by catalog parts, for the interface language (see i18n/said.ts). */
+  last_said?: SaidPart[];
   last_context_update?: string;
   /** The queue as it was when a digest right after a meeting could not be made: not tried again until the queue changes. */
   after_meeting_skip?: string;
   /** The automatic analysis of the open digest: started, waiting for another run to end, or not started (and why). */
-  analysis?: { update_id: string; status: 'started' | 'waiting' | 'not_started' | 'account_changed'; message: string; at: string };
+  analysis?: { update_id: string; status: 'started' | 'waiting' | 'not_started' | 'account_changed'; message: string; said?: SaidPart[]; at: string };
 }
 
 /** What the digest needs from the dashboard runner. */
@@ -434,6 +437,8 @@ export interface QueuedMeeting {
 export interface DigestRunResult {
   status: 'ok' | 'error';
   message: string;
+  /** `message` by catalog parts, for the interface language; absent when it holds text from elsewhere (an error). */
+  said?: SaidPart[];
   context_update?: string;
   /** False when nothing was made, finished, removed or failed. Such scheduled runs stay out of the history. */
   did_something: boolean;
@@ -497,7 +502,7 @@ function liveBuilder(batch: Batch): boolean {
 }
 
 /** What recovery answers while another build is still at work: nothing to do now, and nothing to make either. */
-const BUSY: DigestRunResult = { status: 'ok', message: 'A digest is being made right now; this check waits for it.', did_something: false };
+const BUSY: DigestRunResult = { status: 'ok', ...said(part('server.digest.busyWaits')), did_something: false };
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
@@ -732,10 +737,10 @@ interface MakePlan {
   chosen: { meeting: QueuedMeeting; files: { from: string; file: QueuedFile }[]; characters: number }[];
   queued: QueuedMeeting[];
   broken: string[];
-  brokenNote: string;
+  brokenNote: SaidPart | null;
   problems: { id: string; reason: string }[];
   keepsRecordings: boolean | undefined;
-  unreadable: string;
+  unreadable: SaidPart | null;
   characters: number;
 }
 
@@ -1459,7 +1464,7 @@ export class MeetingDigestService {
   async runNow(now: Date, one?: OneMeetingRun): Promise<DigestRunResult> {
     if (one) return this.runOne(now, one);
     const recovered = await this.recover();
-    if (recovered === BUSY) return { status: 'error', message: 'A digest is being made right now, in this or another dashboard; try again when it is done.', did_something: false };
+    if (recovered === BUSY) return { status: 'error', ...said(part('server.digest.busy')), did_something: false };
     if (recovered?.status === 'error') return this.stopped(recovered, now, true);
     const result = await this.make(await this.readSettings(), now);
     await this.writeJson('meeting-digest-state.json', { ...await this.readState(), ...this.stateFor(result, now) });
@@ -1506,7 +1511,7 @@ export class MeetingDigestService {
       // A paused routine starts nothing on its own: the user starts it, or resumes the routine.
       return combine(result, {
         ...analysis, analysis: 'paused_waiting',
-        message: `The analysis of ${result.context_update} waits for another run to end, and the routine is paused, so it does not start by itself: start it from the update when that run ends, or resume the routine.`,
+        ...said(part('server.digest.pausedWaiting', { update: result.context_update })),
       })!;
     }
     return combine(result, analysis) ?? result;
@@ -1537,27 +1542,27 @@ export class MeetingDigestService {
     const expect = settings.confirmed_account;
     let analysis: NonNullable<DigestState['analysis']>;
     if (!expect) {
-      analysis = { update_id: open.id, status: 'account_changed', message: `The analysis of ${open.id} did not start: confirm the account of the background runner on the Meetings page first, or start it from the digest's page.`, at: now.toISOString() };
+      analysis = { update_id: open.id, status: 'account_changed', ...said(part('server.digest.confirmAccount', { update: open.id })), at: now.toISOString() };
       await this.writeJson('meeting-digest-state.json', { ...await this.readState(), analysis });
-      return { status: 'error', message: analysis.message, context_update: open.id, did_something: true, analysis: analysis.status };
+      return { status: 'error', message: analysis.message, said: analysis.said!, context_update: open.id, did_something: true, analysis: analysis.status };
     }
     try {
       await this.runner.startAnalysis(open.id, { queue: false, expect_account: expect });
-      analysis = { update_id: open.id, status: 'started', message: `Started the analysis of ${open.id}.`, at: now.toISOString() };
+      analysis = { update_id: open.id, status: 'started', ...said(part('server.digest.analysisStarted', { update: open.id })), at: now.toISOString() };
     } catch (err) {
       const reason = (err as Error).message;
       const busy = /Another run is going|may still be going/.test(reason);
       const changed = (err as { details?: { code?: string } }).details?.code === 'runner_account_changed';
       analysis = changed
-        ? { update_id: open.id, status: 'account_changed', message: `The analysis of ${open.id} did not start: another account is signed in to the background runner. Confirm the new account on the Meetings page, or start it from the digest's page.`, at: now.toISOString() }
+        ? { update_id: open.id, status: 'account_changed', ...said(part('server.digest.accountChanged', { update: open.id })), at: now.toISOString() }
         : busy
-        ? { update_id: open.id, status: 'waiting', message: `The analysis of ${open.id} waits for another run to end.`, at: now.toISOString() }
-        : { update_id: open.id, status: 'not_started', message: `The analysis of ${open.id} could not start: ${reason} Start it from the digest's page.`, at: now.toISOString() };
+        ? { update_id: open.id, status: 'waiting', ...said(part('server.digest.analysisWaits', { update: open.id })), at: now.toISOString() }
+        : { update_id: open.id, status: 'not_started', ...said(part('server.digest.analysisNotStarted', { update: open.id, reason })), at: now.toISOString() };
     }
     await this.writeJson('meeting-digest-state.json', { ...await this.readState(), analysis });
     // A scheduled check that is still waiting stays out of the history.
     if (analysis.status === 'waiting' && before?.status === 'waiting' && !manual) return null;
-    return { status: analysis.status === 'not_started' || analysis.status === 'account_changed' ? 'error' : 'ok', message: analysis.message, context_update: open.id, did_something: true, analysis: analysis.status };
+    return { status: analysis.status === 'not_started' || analysis.status === 'account_changed' ? 'error' : 'ok', message: analysis.message, ...(analysis.said ? { said: analysis.said } : {}), context_update: open.id, did_something: true, analysis: analysis.status };
   }
 
   /**
@@ -1576,6 +1581,8 @@ export class MeetingDigestService {
       last_run_at: now.toISOString(),
       last_status: result.status,
       last_message: result.message,
+      // Always written, so the parts of an earlier run never stand for this run's message.
+      last_said: result.said ?? [],
       ...(result.context_update ? { last_context_update: result.context_update } : {}),
     };
   }
@@ -1598,7 +1605,7 @@ export class MeetingDigestService {
           const { kept, changed } = await this.release(batch);
           return {
             status: kept.length || changed.length ? 'error' : 'ok',
-            message: `Finished digest ${batch.update_id}, which was interrupted.${keptNote(kept)}${changedNote(changed, batch.update_id)}`,
+            ...said(part('server.digest.finishedInterrupted', { update: batch.update_id }), keptNote(kept), changedNote(changed, batch.update_id)),
             context_update: batch.update_id,
             did_something: true,
           };
@@ -1612,15 +1619,15 @@ export class MeetingDigestService {
           await this.clearBatch();
           return {
             status: 'error',
-            message: `Digest ${batch.update_id} was removed before its meetings left the queue. ${batch.meetings.join(', ')} ${batch.meetings.length === 1 ? 'stays in the queue on hold: queue it again or remove it' : 'stay in the queue on hold: queue them again or remove them'}.`,
+            ...said(part('server.digest.removedEarly', { update: batch.update_id ?? '' }), part('server.digest.staysOnHold', { count: batch.meetings.length, meetings: batch.meetings.join(', ') })),
             did_something: true,
           };
         }
         if (batch.update_id) await contextUpdateService.discardUnpublished(batch.update_id);
         await this.clearBatch();
-        return { status: 'ok', message: 'Discarded a digest that was interrupted before it was finished; its meetings are still queued.', did_something: true };
+        return { status: 'ok', ...said(part('server.digest.discarded')), did_something: true };
       } catch (err) {
-        return { status: 'error', message: `An interrupted digest could not be finished: ${(err as Error).message}`, did_something: true };
+        return { status: 'error', ...said(part('server.digest.couldNotFinish', { reason: (err as Error).message })), did_something: true };
       }
     });
   }
@@ -1783,17 +1790,17 @@ export class MeetingDigestService {
         if (only) refuseUnlessReady(only, meetings, problems, open);
         const queued = meetings.filter((m) => readyForDigest(m) && (!only || m.id === only));
         const transcribing = meetings.filter((m) => m.status === 'queued' && !m.held && waitsForTranscript(m)).length;
-        const waitNote = transcribing ? ` ${transcribing} meeting${transcribing === 1 ? ' waits' : 's wait'} for transcription.` : '';
-        const unreadable = problems.length ? ` ${problems.length} queued meeting${problems.length === 1 ? '' : 's'} cannot be read: ${problems.map((p) => p.id).join(', ')}.` : '';
+        const waitNote = transcribing ? part('server.digest.waitTranscription', { count: transcribing }) : null;
+        const unreadable = problems.length ? part('server.digest.unreadableMeetings', { count: problems.length, meetings: problems.map((p) => p.id).join(', ') }) : null;
         if (open) {
           return {
             status: problems.length ? 'error' : 'ok',
-            message: `Digest ${open} is not done yet, so no new one was made; ${queued.length} meeting${queued.length === 1 ? '' : 's'} wait in the queue.${waitNote}${unreadable}`,
+            ...said(part('server.digest.openNotDone', { update: open, count: queued.length }), waitNote, unreadable),
             did_something: removed > 0 || problems.length > 0,
           };
         }
         if (queued.length === 0) {
-          return { status: problems.length ? 'error' : 'ok', message: `${transcribing ? 'No meetings ready for a digest.' : 'No meetings in the queue.'}${waitNote}${unreadable}`, did_something: removed > 0 || problems.length > 0 };
+          return { status: problems.length ? 'error' : 'ok', ...said(part(transcribing ? 'server.digest.noneReady' : 'server.digest.noneQueued'), waitNote, unreadable), did_something: removed > 0 || problems.length > 0 };
         }
 
         // Check every file against its recorded hash before anything is written; a meeting that does not match stays queued.
@@ -1833,8 +1840,8 @@ export class MeetingDigestService {
         if (only && broken.length) {
           throw new DigestRefusal(409, `${only} was not put into a digest: a file is missing or changed since it was queued. It stays in the queue.`, { code: 'meeting_changed', meeting: only });
         }
-        const brokenNote = broken.length ? ` ${broken.join(', ')} ${broken.length === 1 ? 'was' : 'were'} left in the queue: a file is missing or changed since it was queued.` : '';
-        if (chosen.length === 0) return { status: 'error', message: `No digest was made.${brokenNote}${unreadable}`, did_something: true };
+        const brokenNote = broken.length ? part('server.digest.brokenLeft', { count: broken.length, meetings: broken.join(', ') }) : null;
+        if (chosen.length === 0) return { status: 'error', ...said(part('server.digest.noneMade'), brokenNote, unreadable), did_something: true };
 
         // Each meeting's files are saved as "<meeting id>-<name>": unique in the digest, and the record shows where each came from.
         const files: { name: string; from: string; sha256: string }[] = [];
@@ -1936,22 +1943,25 @@ export class MeetingDigestService {
         if (only) {
           return {
             status: kept.length || changed.length ? 'error' : 'ok',
-            message: `Made digest ${updateId} from ${only} alone. Run the analyze command to get proposals.${keptNote(kept)}${changedNote(changed, updateId)}`,
+            ...said(part('server.digest.madeOne', { update: updateId, meeting: only }), keptNote(kept), changedNote(changed, updateId)),
             context_update: updateId,
             did_something: true,
           };
         }
         return {
           status: broken.length || problems.length || kept.length || changed.length ? 'error' : 'ok',
-          message: `Made digest ${updateId} from ${chosen.length} meeting${chosen.length === 1 ? '' : 's'}. Run the analyze command to get proposals.`
-            + (left > 0 ? ` ${left} more wait for the next digest (at most ${settings.max_meetings} meetings and ${settings.max_characters.toLocaleString('en-US')} characters of text per digest).` : '')
-            + (chosen.length === 1 && characters > settings.max_characters ? ` ${chosen[0]!.meeting.id} is longer than the text per digest, so it has a digest of its own.` : '') + brokenNote + keptNote(kept) + changedNote(changed, updateId) + unreadable,
+          ...said(
+            part('server.digest.made', { update: updateId, count: chosen.length }),
+            left > 0 && part('server.digest.moreWait', { left, max: settings.max_meetings, characters: settings.max_characters.toLocaleString('en-US') }),
+            chosen.length === 1 && characters > settings.max_characters && part('server.digest.ownDigest', { meeting: chosen[0]!.meeting.id }),
+            brokenNote, keptNote(kept), changedNote(changed, updateId), unreadable,
+          ),
           context_update: updateId,
           did_something: true,
         };
     } catch (err) {
       if (err instanceof DigestRefusal) throw err;
-      return { status: 'error', message: `The meeting digest failed: ${(err as Error).message}`, did_something: true };
+      return { status: 'error', ...said(part('server.digest.failed', { reason: (err as Error).message })), did_something: true };
     }
   }
 
@@ -2050,15 +2060,15 @@ function transcriptMissing(meeting: QueuedMeeting): boolean {
 }
 
 /** Meetings a digest holds whose queue folder changed afterwards: kept, on hold. */
-function changedNote(changed: string[], updateId: string | null): string {
-  if (changed.length === 0) return '';
-  return ` ${changed.join(', ')} ${changed.length === 1 ? 'is' : 'are'} in ${updateId} as ${changed.length === 1 ? 'it was' : 'they were'}, but a file changed afterwards, so ${changed.length === 1 ? 'its folder stays' : 'their folders stay'} in the queue on hold.`;
+function changedNote(changed: string[], updateId: string | null): SaidPart | null {
+  if (changed.length === 0) return null;
+  return part('server.digest.changedOnHold', { count: changed.length, meetings: changed.join(', '), update: updateId ?? '' });
 }
 
 /** The meetings a published digest did not fully hold: they stay queued, so nothing is lost. */
-function keptNote(kept: string[]): string {
-  if (kept.length === 0) return '';
-  return ` ${kept.join(', ')} stayed in the queue: the digest does not hold all of ${kept.length === 1 ? 'its' : 'their'} files as queued.`;
+function keptNote(kept: string[]): SaidPart | null {
+  if (kept.length === 0) return null;
+  return part('server.digest.keptQueued', { count: kept.length, meetings: kept.join(', ') });
 }
 
 /** One result from an interrupted digest finished first and the run after it. */
@@ -2068,6 +2078,8 @@ function combine(first: DigestRunResult | null, second: DigestRunResult | null):
   return {
     status: first.status === 'error' || second.status === 'error' ? 'error' : 'ok',
     message: `${first.message} ${second.message}`,
+    // Worded in the interface language only when both are.
+    ...(first.said && second.said ? { said: [...first.said, ...second.said] } : {}),
     ...(second.context_update ?? first.context_update ? { context_update: second.context_update ?? first.context_update } : {}),
     did_something: first.did_something || second.did_something,
     ...(second.analysis ?? first.analysis ? { analysis: second.analysis ?? first.analysis } : {}),

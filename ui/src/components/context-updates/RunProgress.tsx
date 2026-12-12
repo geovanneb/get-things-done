@@ -3,6 +3,7 @@ import { rich } from '@/i18n/rich';
 import { useEffect, useState } from 'react';
 import Button from '@/components/common/Button';
 import type { AgentRun } from '@/types';
+import { runText } from '@/i18n/serverText';
 import { elapsed, stepText, stepWords } from '@/utils/runSteps';
 
 const codeStyle = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' } as const;
@@ -60,7 +61,7 @@ export default function RunProgress({ run, runnerLabel, stopping, onStop }: {
             </span>
           ) : (
             // A run this dashboard did not start (from before a restart): its message says what to do, in full.
-            <span role="status" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{run.message}</span>
+            <span role="status" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>{runText(run).text}</span>
           )}
         </div>
         {/* Only a run this dashboard started can be stopped from here; it is the one that sends its steps. */}

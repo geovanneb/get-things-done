@@ -74,6 +74,8 @@ export interface TranscriptionView {
   line: string;
   /** What a screen reader says: "Transcribing, 34 percent, about 12 minutes left". */
   spoken: string;
+  /** Beside a live transcript, how the more accurate one goes: "being made: 34% of 52 min · about 12 min left". */
+  draft: string;
 }
 
 /** How a running transcription reads now. `progress` is null when this dashboard knows only that it runs. */
@@ -81,7 +83,7 @@ export function transcriptionView(progress: TranscriptionProgress | null, now: n
   const transcribing = tr('meetingHistory.transcribing');
   if (!progress) {
     const elsewhere = tr('queuedMeetingActions.transcribingInAnotherDashboard');
-    return { phase: null, percent: null, badge: transcribing, detail: tr('transcriptionProgress.inAnotherDashboard'), line: elsewhere, spoken: elsewhere };
+    return { phase: null, percent: null, badge: transcribing, detail: tr('transcriptionProgress.inAnotherDashboard'), line: elsewhere, spoken: elsewhere, draft: tr('meetingToasts.beingMadeElsewhere') };
   }
   const phase = phaseOf(progress);
   const elsewhere = progress.elsewhere ? [tr('transcriptionProgress.elsewhere')] : [];
@@ -95,10 +97,11 @@ export function transcriptionView(progress: TranscriptionProgress | null, now: n
       detail: [tr('transcriptionProgress.recordingLength', { length: duration(progress.total) }), ...leftText, ...elsewhere].join(' · '),
       line: [tr('queuedMeetingActions.transcribingOf', { min: percent, minutes: duration(progress.total) }), ...leftText, ...elsewhere].join(' · '),
       spoken: [transcribing, tr('transcriptionProgress.percent', { p: percent }), ...(left === null ? [] : [tr('transcriptionProgress.timeLeft', { left: spokenDuration(left) })]), ...elsewhere].join(', '),
+      draft: [tr('meetingToasts.beingMadeProgress', { min: percent, minutes: duration(progress.total) }), ...leftText, ...elsewhere].join(' · '),
     };
   }
   if (phase === 'transcribing') {
-    return { phase, percent: null, badge: transcribing, ...(elsewhere.length ? { detail: elsewhere.join(' · ') } : {}), line: [transcribing, ...elsewhere].join(' · '), spoken: [transcribing, ...elsewhere].join(', ') };
+    return { phase, percent: null, badge: transcribing, ...(elsewhere.length ? { detail: elsewhere.join(' · ') } : {}), line: [transcribing, ...elsewhere].join(' · '), spoken: [transcribing, ...elsewhere].join(', '), draft: [tr('meetingToasts.beingMadePlain'), ...elsewhere].join(' · ') };
   }
   // A step before transcribing: what it is, and from a minute on, how long it has run.
   const part = phase === 'speakers' && typeof progress.phase_part === 'number' ? Math.min(99, Math.floor(progress.phase_part * 100)) : null;
@@ -109,7 +112,7 @@ export function transcriptionView(progress: TranscriptionProgress | null, now: n
   const long = spent !== null && spent >= 60 ? Math.floor(spent / 60) * 60 : null;
   const text = [step, ...(long === null ? [] : [duration(long)]), ...elsewhere].join(' · ');
   return {
-    phase, percent: part, badge: transcribing, detail: text, line: text,
+    phase, percent: part, badge: transcribing, detail: text, line: text, draft: tr('meetingToasts.beingMade', { line: text }),
     spoken: [transcribing, step, ...(long === null ? [] : [spokenDuration(long)]), ...elsewhere].join(', '),
   };
 }

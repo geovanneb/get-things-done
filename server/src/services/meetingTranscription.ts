@@ -123,6 +123,11 @@ interface Job { meeting: string; file: string; generation: string; token: string
   folder?: { dir: string; audio: string; transcript: string } }
 /** The job this dashboard runs; null when none. */
 let active: Job | null = null;
+/**
+ * The Transcribe again claimed by the check under way, until it becomes the active job or is given back; `stopped`
+ * when a Stop came in meanwhile, so it ends at once. Only one claim runs at a time (the transcription lock).
+ */
+let pendingClaim: { generation: string; stopped: boolean } | null = null;
 /** Checks still choosing a job; tests wait for them too. */
 let ticking = 0;
 /** Recordings whose live transcript is about to start: no transcription starts meanwhile. */
@@ -306,6 +311,7 @@ export class MeetingTranscriptionService {
             console.error(`[transcription] ${job!.meeting}/${job!.file}: ${err.message}`);
           });
           if (job.folder) endTranscriptionJob(job.generation);
+          if (pendingClaim?.generation === job.generation) pendingClaim = null;
           job = null;
         }
       } finally {
@@ -313,6 +319,10 @@ export class MeetingTranscriptionService {
       }
       if (!job) return;
       active = job;
+      if (pendingClaim?.generation === job.generation) {
+        if (pendingClaim.stopped) job.abort.abort();
+        pendingClaim = null;
+      }
       // Other dashboards see the job from its first step on, however long that step lasts.
       this.saveProgress(job, true);
     } finally {
@@ -799,6 +809,7 @@ export class MeetingTranscriptionService {
       const use = { model, ...languagesFor(model, w.request.language) };
       const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: use.model, language: use.language });
       if (!claimed) continue;
+      pendingClaim = { generation, stopped: false };
       // What runs is what was claimed: its recording, the transcript it replaces, whether speakers were asked for.
       const speakerModel = Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
       return {
@@ -814,12 +825,14 @@ export class MeetingTranscriptionService {
 
   /** Stops a Transcribe again of a reviewed meeting, or clears one that failed. Nothing it made is kept. */
   async stopFolder(meetingId: string): Promise<void> {
-    // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
-    // that started after.
+    // The job is named by the request taken away, read under the meeting's lock: a job claimed just before is still
+    // stopped, even when it is not this dashboard's active job yet, and never one of the same id elsewhere.
     const ws = new WorkspaceService().getWorkspacePath();
-    const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId);
-    if (job && active === job) job.abort.abort();
+    await cancelTranscription(ws, meetingId, (request) => {
+      if (request.status !== 'running' || !request.generation || request.owner?.pid !== process.pid) return;
+      if (active?.folder && active.generation === request.generation) active.abort.abort();
+      else if (pendingClaim?.generation === request.generation) pendingClaim.stopped = true;
+    });
   }
 
   /** How far the Transcribe again of this workspace's `meetingId` got, when this dashboard runs it. */
@@ -1052,6 +1065,11 @@ export class MeetingTranscriptionService {
   }
 
   /** For tests: waits until no transcription runs in this process. */
+  /** The claim waiting to become the active job, if any (for tests: a Stop never leaves one behind). */
+  static pendingClaim(): { generation: string; stopped: boolean } | null {
+    return pendingClaim ? { ...pendingClaim } : null;
+  }
+
   static async settled(): Promise<void> {
     while (active || ticking) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 20));

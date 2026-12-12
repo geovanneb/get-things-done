@@ -1,6 +1,7 @@
 import { en } from '../../../server/src/i18n/en';
-import type { MessageKey } from '../../../server/src/i18n/messages';
+import { translator, type MessageKey } from '../../../server/src/i18n/messages';
 import { currentLocale, listText, tr } from './current';
+import type { SaidPart } from '@/types';
 
 const serverMessages = new Map(Object.entries(en).filter(([key]) => key.startsWith('server.')).map(([key, text]) => [text as string, key as MessageKey]));
 
@@ -17,6 +18,8 @@ export function serverText(text: string | null | undefined) {
   if (billed) return tr('server.workspaceAuth', { settings: billed[1] });
   const inherited = /^The dashboard signs in to (.+) through a setting in its own environment, so a terminal window would use a different sign-in\. Choose an account in Settings → Assistant accounts, then try again\.$/.exec(text);
   if (inherited) return tr('server.inheritedSignIn', { tool: inherited[1] });
+  const words = /^No words were found in more than a minute of speech\. (.+) may not know the meeting's language: choose another model or the language in Settings > Transcription, then try again\.$/.exec(text);
+  if (words) return tr('server.noWordsFound', { name: words[1] });
   const duplicate = /^This file is already in the update, as (.+)$/.exec(text);
   if (duplicate) return tr('server.duplicateMaterial', { name: duplicate[1] });
   return text;
@@ -71,4 +74,87 @@ function scheduleRule(rule: string): string | null {
   }
   if ((match = /^Every (.+)$/.exec(rule))) return tr('server.everyDaysOf', { days: weekdayList(match[1]) });
   return null;
+}
+
+export type { SaidPart };
+
+/** One part as stored: an own key of the catalog, and values that are only strings or numbers (a count for a plural). */
+function validPart(p: unknown): p is SaidPart {
+  if (!p || typeof p !== 'object') return false;
+  const { key, values } = p as { key?: unknown; values?: unknown };
+  if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(en, key)) return false;
+  if (values !== undefined && (!values || typeof values !== 'object' || Array.isArray(values))) return false;
+  const v = (values ?? {}) as Record<string, unknown>;
+  if (!Object.values(v).every((x) => typeof x === 'string' || (typeof x === 'number' && Number.isFinite(x)))) return false;
+  return typeof (en as Record<string, unknown>)[key] === 'string' || (typeof v['count'] === 'number' && Number.isFinite(v['count']));
+}
+
+const inEnglish = translator(en) as unknown as (key: string, values?: Record<string, string | number>) => string;
+
+/**
+ * Parts this page can word, and only while they still make the English message that was sent: parts left by an
+ * earlier run, a damaged state file or another catalog never stand for a message they did not make.
+ */
+function usableParts(parts: unknown, message: string): parts is SaidPart[] {
+  if (!Array.isArray(parts) || parts.length === 0 || !parts.every(validPart)) return false;
+  return parts.map((p) => inEnglish(p.key, p.values)).join(' ') === message;
+}
+
+/** An update's status in words (as its badge, where that is a name and not an instruction), for "The update is now …"; an unknown one as sent. */
+const STATUS_LABEL: Record<string, MessageKey> = {
+  ready: 'updateStatus.ready', analyzing: 'shared.analyzing', in_review: 'shared.readyForYourReview',
+  approved: 'updateStatus.approved', applying: 'shared.applying', done: 'done',
+};
+
+function wordPart(p: SaidPart): string {
+  const say = tr as unknown as (key: string, values?: Record<string, string | number>) => string;
+  if (p.key === 'server.run.updateNow' && typeof p.values?.['status'] === 'string' && STATUS_LABEL[p.values['status']]) {
+    return say(p.key, { ...p.values, status: say(STATUS_LABEL[p.values['status']]!) });
+  }
+  return say(p.key, p.values);
+}
+
+/**
+ * A server message in the interface language from its parts; the English `fallback` when it has none (an older
+ * server or record), or parts that are damaged or no longer make it. `skip` leaves out parts shown another way.
+ */
+export function saidText(parts: unknown, fallback: string, skip: string[] = []): string {
+  if (!usableParts(parts, fallback)) return fallback;
+  return parts.filter((p) => !skip.includes(p.key)).map(wordPart).join(currentLocale() === 'ja' ? '' : ' ');
+}
+
+/** What an AI tool said, quoted in a run's message: never translated, shown apart from the app's own words. */
+const QUOTED = ['server.run.claudeSaid', 'server.run.claudeStopped'];
+
+/** A run's message in the interface language, and what Claude Code said, to show quoted apart (null when nothing). */
+export function runText(run: { message: string; said?: unknown }): { text: string; quote: string | null } {
+  if (!usableParts(run.said, run.message)) return { text: run.message, quote: null };
+  const quoted = run.said.find((p) => QUOTED.includes(p.key))?.values?.['said'];
+  return { text: saidText(run.said, run.message, QUOTED), quote: quoted === undefined ? null : String(quoted) };
+}
+
+/** A System cleanup plan item's title: a meeting in the trash says so in the interface language. */
+export function cleanupItemTitle(item: { id: string; title: string; in_trash?: boolean; name?: string }): string {
+  if (item.in_trash && item.name !== undefined) return tr('systemCleanup.inTheTrashTitle', { title: item.name || item.id });
+  return item.title || item.id;
+}
+
+type MissingReason = { code: 'in_trash' | 'deleted' | 'not_in_update' | 'not_kept_recording' } | { code: 'removed_when_done'; update_id: string; at: string | null; before_kept: boolean };
+
+/** Why a meeting's file is not here, in the interface language; the server's English text when it sent no code. */
+export function sourceMissingText(source: { missing: string | null; missing_reason?: MissingReason | null }): string | null {
+  const r = source.missing_reason;
+  if (!r) return source.missing;
+  switch (r.code) {
+    case 'in_trash': return tr('meetingSources.inTrash');
+    case 'deleted': return tr('meetingSources.deleted');
+    case 'not_in_update': return tr('meetingSources.notInUpdate');
+    case 'not_kept_recording': return tr('meetingSources.notKeptRecording');
+    case 'removed_when_done': {
+      if (!r.at) return tr('meetingSources.removedWhenDone', { update_id: r.update_id });
+      const day = new Date(r.at).toLocaleDateString(currentLocale(), { month: 'short', day: 'numeric', year: 'numeric' });
+      return r.before_kept ? tr('meetingSources.removedOnBeforeKept', { update_id: r.update_id, day }) : tr('meetingSources.removedOn', { update_id: r.update_id, day });
+    }
+    default: return source.missing;
+  }
 }

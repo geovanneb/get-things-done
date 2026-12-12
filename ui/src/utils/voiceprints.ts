@@ -20,13 +20,15 @@ export interface SpeakerRow {
 
 export function speakerRows(input: {
   labels: string[]; names: SpeakerName[]; suggestions: SpeakerSuggestion[]; rememberable: string[];
-  people: Pick<Stakeholder, 'id' | 'name'>[]; prints: Pick<RememberedVoice, 'ref' | 'damaged'>[]; enabled: boolean;
+  /** The voices remembered now; undefined while they are not read yet. A suggestion needs its voice still remembered. */
+  people: Pick<Stakeholder, 'id' | 'name'>[]; prints: Pick<RememberedVoice, 'ref' | 'damaged'>[] | undefined; enabled: boolean;
 }): SpeakerRow[] {
   const people = new Map(input.people.map((p) => [p.id, p.name] as const));
-  const remembered = new Set(input.prints.filter((p) => !p.damaged).map((p) => p.ref));
+  const remembered = new Set((input.prints ?? []).filter((p) => !p.damaged).map((p) => p.ref));
+  const suggestions = currentSuggestions(input.suggestions, input.prints);
   return input.labels.map((label) => {
     const named = input.names.find((n) => n.label === label);
-    const s = named ? undefined : input.suggestions.find((x) => x.label === label);
+    const s = named ? undefined : suggestions.find((x) => x.label === label);
     const name = s ? (s.ref === 'me' ? 'you' : people.get(s.ref)) : undefined;
     const ref = named?.ref;
     return {
@@ -36,6 +38,17 @@ export function speakerRows(input: {
       remembered: Boolean(ref && remembered.has(ref)),
     };
   });
+}
+
+/**
+ * The suggestions still backed by a remembered voice: one whose voice was forgotten since it was made is not shown any
+ * more, without waiting for the page to be read again. While the remembered voices are not read yet (`prints`
+ * undefined), all of them.
+ */
+export function currentSuggestions<S extends Pick<SpeakerSuggestion, 'ref'>>(suggestions: S[], prints: Pick<RememberedVoice, 'ref'>[] | undefined): S[] {
+  if (!prints) return suggestions;
+  const kept = new Set(prints.map((p) => p.ref));
+  return suggestions.filter((s) => kept.has(s.ref));
 }
 
 /** The tag a remembered voice gets, and whether it is a warning. */

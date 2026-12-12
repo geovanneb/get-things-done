@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, voiceTag } from './voiceprints';
+import { consentFor, currentSuggestions, speakerRows, speechLength, voiceTag } from './voiceprints';
 
 const people = [{ id: 'STK-0001', name: 'Jane Doe' }, { id: 'STK-0002', name: 'Kim Park' }];
-const base = { labels: ['Speaker 1', 'Speaker 2', 'Speaker 3'], names: [], suggestions: [], rememberable: ['Speaker 1', 'Speaker 2'], people, prints: [], enabled: true };
+const base = { labels: ['Speaker 1', 'Speaker 2', 'Speaker 3'], names: [], suggestions: [], rememberable: ['Speaker 1', 'Speaker 2'], people, prints: undefined as { ref: string; damaged: boolean }[] | undefined, enabled: true };
 
 // A suggestion shows for an unnamed speaker, with the stakeholder's current name.
 const suggested = speakerRows({ ...base, suggestions: [{ label: 'Speaker 2', ref: 'STK-0002', score: 0.91 }] });
@@ -14,6 +14,17 @@ const named = speakerRows({ ...base, names: [{ label: 'Speaker 2', name: 'Jane D
 assert.equal(named[1]!.suggestion, null, 'a named speaker gets no suggestion');
 assert.equal(speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'STK-0009', score: 0.9 }] })[0]!.suggestion, null, 'a person who is gone is never suggested');
 assert.equal(speakerRows({ ...base, suggestions: [{ label: 'Speaker 1', ref: 'me', score: 0.9 }] })[0]!.suggestion?.name, 'you');
+
+// A voice forgotten since the suggestion was made suggests no one any more; while the voices are not read, all stay.
+const made = [{ label: 'Speaker 1', ref: 'STK-0001', score: 0.9 }, { label: 'Speaker 2', ref: 'me', score: 0.8 }];
+assert.deepEqual(currentSuggestions(made, [{ ref: 'me' }]), [made[1]], 'Jane Doe was forgotten');
+assert.deepEqual(currentSuggestions(made, []), [], 'every voice forgotten');
+assert.deepEqual(currentSuggestions(made, undefined), made, 'not read yet');
+
+// The rows themselves drop a suggestion whose voice was forgotten since: the panel's rows follow the voices it reads.
+const forgotten = speakerRows({ ...base, suggestions: [{ label: 'Speaker 2', ref: 'STK-0002', score: 0.91 }], prints: [{ ref: 'STK-0001', damaged: false }] });
+assert.equal(forgotten[1]!.suggestion, null, 'Kim Park\'s voice was forgotten');
+assert.equal(speakerRows({ ...base, suggestions: [{ label: 'Speaker 2', ref: 'STK-0002', score: 0.91 }], prints: [{ ref: 'STK-0002', damaged: false }] })[1]!.suggestion?.name, 'Kim Park', 'still remembered');
 
 // Remembering: only a speaker named with a stakeholder, with speech of their own, whose voice is not remembered yet.
 assert.equal(named[1]!.canRemember, true);

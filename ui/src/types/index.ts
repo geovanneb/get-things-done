@@ -1,3 +1,5 @@
+/** One part of a message the server words from the catalog (see server/src/i18n/said.ts). */
+export interface SaidPart { key: string; values?: Record<string, string | number> }
 export type TaskStatus =
   | 'backlog'
   | 'ready'
@@ -684,6 +686,8 @@ export interface AgentRun {
   started_at: string;
   ended_at: string | null;
   message: string;
+  /** The same message by catalog parts (older records have none): see `runText`. */
+  said?: SaidPart[];
   refused: number;
   turns: number | null;
   usage_usd: number | null;
@@ -827,6 +831,8 @@ export interface RoutineRun {
   caught_up?: string[];
   created: string[];
   message: string;
+  /** `message` by catalog parts (see `saidText`). */
+  said?: SaidPart[];
   /** System cleanup: the memory review it opened. */
   context_update?: string;
   /** System cleanup: what it archived, trashed or deleted. */
@@ -861,7 +867,7 @@ export interface SystemCleanup {
   defaults: CleanupSettings;
   summary: string;
   next_run_at: string | null;
-  state: { checked_at?: string; last_run_at?: string; last_status?: 'ok' | 'error'; last_message?: string; last_context_update?: string };
+  state: { checked_at?: string; last_run_at?: string; last_status?: 'ok' | 'error'; last_message?: string; last_said?: SaidPart[]; last_context_update?: string };
   open_review: string | null;
 }
 
@@ -1058,8 +1064,8 @@ export interface MeetingDigest {
   summary: string;
   next_run_at: string | null;
   state: {
-    checked_at?: string; last_run_at?: string; last_status?: 'ok' | 'error'; last_message?: string; last_context_update?: string;
-    analysis?: { update_id: string; status: 'started' | 'waiting' | 'not_started' | 'account_changed'; message: string; at: string };
+    checked_at?: string; last_run_at?: string; last_status?: 'ok' | 'error'; last_message?: string; last_said?: SaidPart[]; last_context_update?: string;
+    analysis?: { update_id: string; status: 'started' | 'waiting' | 'not_started' | 'account_changed'; message: string; said?: SaidPart[]; at: string };
   };
   open_digest: string | null;
   /**
@@ -1085,7 +1091,8 @@ export interface MeetingDigest {
   max_meetings_limit: number;
 }
 
-export interface CleanupItem { type: CleanupRuleType; id: string; title: string; path: string; age_days: number; action: CleanupAction }
+/** `in_trash`: a meeting in the trash, deleted for good now; `name` is its own title (`title` says so in English). */
+export interface CleanupItem { type: CleanupRuleType; id: string; title: string; path: string; age_days: number; action: CleanupAction; in_trash?: boolean; name?: string }
 
 export interface CleanupPreview {
   plan: { items: CleanupItem[]; counts: Record<CleanupRuleType, number>; deferred: number };
@@ -1207,6 +1214,8 @@ export interface MeetingSource {
   /** A recording its meeting's folder holds: only those can be transcribed again. */
   retranscribable?: boolean;
   missing: string | null;
+  /** The same reason by code (older servers send none): see `sourceMissingText`. */
+  missing_reason?: { code: 'in_trash' | 'deleted' | 'not_in_update' | 'not_kept_recording' } | { code: 'removed_when_done'; update_id: string; at: string | null; before_kept: boolean } | null;
 }
 
 /** A meeting found by what was said in it (GET /api/meetings/search). `file` is the meeting file it is in. */

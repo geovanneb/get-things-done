@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { RoutineService } from '../src/services/routineService';
 import { ContextUpdateService } from '../src/services/contextUpdateService';
+import { inEnglish } from '../src/i18n/said';
 import { DIGEST_KIND, DIGEST_ORIGIN, MeetingDigestService, parseSettings, queueLimits, type DigestRunner } from '../src/services/meetingDigestService';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
@@ -122,8 +123,14 @@ test('one digest at a time: later meetings wait in the queue, and a digest holds
   assert.equal((await service.readQueue()).meetings.length, 1);
 
   const held = await service.runNow(new Date('2026-10-24T18:00:00'));
-  assert.match(held.message, new RegExp(`Digest ${first.context_update} is not done yet.*1 meeting wait`));
+  assert.match(held.message, new RegExp(`Digest ${first.context_update} is not done yet.*1 meeting waits in the queue`));
   assert.equal(held.context_update, undefined);
+  // Said by catalog parts too, so the dashboard words it in the interface language; the English is made from them.
+  assert.deepEqual(held.said!.map((p) => p.key), ['server.digest.openNotDone']);
+  assert.deepEqual(held.said![0]!.values, { update: first.context_update, count: 1 });
+  assert.equal(inEnglish(first.said!), first.message);
+  assert.deepEqual(first.said!.map((p) => p.key), ['server.digest.made', 'server.digest.moreWait']);
+  assert.deepEqual((await service.view(new Date('2026-10-24T18:00:00'))).state.last_said, held.said, 'the state keeps the parts of the last run');
 
   // Once the open digest is done, the next run takes what waited.
   const file = path.join(process.env.ESB_WORKSPACE_PATH!, 'context-updates', first.context_update!, 'update.md');
