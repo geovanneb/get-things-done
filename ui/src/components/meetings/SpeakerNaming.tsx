@@ -14,10 +14,11 @@ import { speakerChoices } from '@/utils/speakerChoices';
 import { consentStillAllowed, labelTarget, namingLabels, type LabelNaming } from '@/utils/speakerLabels';
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
+import { applyLineMoves, labelsOfLines, lineRef, moveTargets, type LineRef, type MovedPart } from '@/utils/lineMoves';
 import {
   consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
   type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
-import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
+import type { LineMove, MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
 type Person = Omit<SpeakerName, 'label'>;
 
@@ -54,8 +55,15 @@ export interface SpeakerNamingOptions {
   /** A line under the header: what naming does here. */
   hint?: React.ReactNode;
   onName: (label: string, person: Person | null) => Promise<void>;
+  /** Lines of this transcript moved to another speaker. */
+  moves?: LineMove[];
+  /** Moves one line to another speaker (`to`: a label, or `new`), or back to its own one. Without, lines cannot be moved. */
+  onMoveLine?: (line: LineRef, to: string) => Promise<void>;
   onChanged: () => void;
 }
+
+/** A line of the transcript a label was opened from: what "Only this line" moves. */
+export type TranscriptLine = MovedPart<{ time: string; speaker?: string; text: string }>;
 
 /** One owner per source of everything naming holds: the rows, the actions, the error, the clip and a pending consent. */
 interface NamingState {
@@ -73,10 +81,15 @@ interface NamingState {
   /** All a row needs, for `label`. */
   rowProps: (row: SpeakerRow, onRemember?: () => void) => SpeakerRowProps;
   acceptAll: () => void;
-  /** The label whose popover is open, and the occurrence it was opened from. */
-  opened: { label: string; anchor: HTMLElement } | null;
-  openLabel: (label: string, anchor: HTMLElement) => void;
+  /** The label whose popover is open, the occurrence it was opened from, and its line. */
+  opened: { label: string; anchor: HTMLElement; line?: TranscriptLine | undefined } | null;
+  openLabel: (label: string, anchor: HTMLElement, line?: TranscriptLine) => void;
   closeLabel: () => void;
+  /** Lines can be moved here now: the text shown is the source's, and its names can be written. */
+  canMove: boolean;
+  /** The moves that count for the text shown: none for a text that is not the source's. */
+  moves: LineMove[];
+  moveLine: (line: TranscriptLine, to: string) => void;
 }
 
 const NamingContext = React.createContext<NamingState | null>(null);
@@ -92,7 +105,8 @@ const NamingContext = React.createContext<NamingState | null>(null);
  */
 export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOptions & { children: React.ReactNode }) {
   const { t } = useLanguage();
-  const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onChanged } = options;
+  const { source, names, suggestions = [], rememberable = [], modelSha = null, participants = [], editable, transcriptUrl, audioUrl, onName, onMoveLine, onChanged } = options;
+  const storedMoves = options.moves;
   const peopleVersion = useDataVersion('stakeholders');
   const voicesVersion = useDataVersion('voiceprints');
   const settingsVersion = useDataVersion('transcription');
@@ -100,15 +114,16 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
   const { data: voices, refetch: refetchVoices } = useApi<Voiceprints>('/api/voiceprints', [voicesVersion, settingsVersion]);
   const read = useTranscriptText(transcriptUrl, source.transcript_sha256, (status) => t('meetingText.theTextCouldNotBe', { status }));
   const text = React.useMemo(() => {
-    const parts = read.loaded ? transcriptParts(read.loaded.text) ?? [] : [];
     const verified = Boolean(read.loaded?.verified);
+    // Moved lines count only on the verified transcript: they are bound to its hash.
+    const parts = applyLineMoves(read.loaded ? transcriptParts(read.loaded.text) ?? [] : [], verified ? storedMoves ?? [] : []);
     // First words and where to listen only from the verified transcript: never quotes of another text.
-    return { verified, labels: parts.flatMap((p) => (p.speaker ? [p.speaker] : [])), evidence: verified ? speakerEvidence(parts) : new Map<string, SpeakerEvidence>() };
-  }, [read.loaded]);
+    return { verified, labels: labelsOfLines(parts), evidence: verified ? speakerEvidence(parts) : new Map<string, SpeakerEvidence>() };
+  }, [read.loaded, storedMoves]);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [asking, setAsking] = React.useState<SpeakerRow | null>(null);
-  const [opened, setOpened] = React.useState<{ label: string; anchor: HTMLElement } | null>(null);
+  const [opened, setOpened] = React.useState<{ label: string; anchor: HTMLElement; line?: TranscriptLine | undefined } | null>(null);
   // Where focus goes once the consent dialog closes: the label it was asked from, when it was.
   const consentReturn = React.useRef<HTMLElement | null>(null);
   const clip = useClip(audioUrl);
@@ -168,8 +183,11 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
       onRemember: () => { setError(null); onRemember?.(); setAsking(row); },
     }),
     acceptAll: () => void run(async () => { for (const row of pending) await use(row); }),
-    openLabel: (label, anchor) => setOpened((o) => (o?.label === label && o.anchor === anchor ? null : { label, anchor })),
+    openLabel: (label, anchor, line) => setOpened((o) => (o?.label === label && o.anchor === anchor ? null : { label, anchor, line })),
     closeLabel: () => setOpened(null),
+    canMove: Boolean(onMoveLine) && editable && text.verified,
+    moves: text.verified ? storedMoves ?? [] : [],
+    moveLine: (line, to) => { if (onMoveLine) void run(async () => { await onMoveLine(lineRef(line), to); setOpened(null); }); },
   };
 
   const openRow = opened ? rows.find((r) => r.label === opened.label) : undefined;
@@ -190,6 +208,9 @@ export function SpeakerNamingProvider({ children, ...options }: SpeakerNamingOpt
               consentReturn.current = opened.anchor;
               setOpened(null);
             })} layout="stacked" />
+            {state.canMove && opened.line?.speaker && (
+              <MoveLineControl line={opened.line} labels={labels} names={names} busy={busy} onMove={(to) => state.moveLine(opened.line!, to)} />
+            )}
           </div>
         </Popover>
       )}
@@ -254,14 +275,66 @@ export function SpeakerNamingPanel({ foldWhenReadable = false }: { foldWhenReada
  * A speaker label on a transcript line ("Speaker 3", or the name given): a button that opens that speaker's row in a
  * popover when the label can be named here, else the label as text. `name` is the name shown for it, if any.
  */
-export function SpeakerLabel({ label, name }: { label: string; name?: string | undefined }) {
+export function SpeakerLabel({ label, name, line }: { label: string; name?: string | undefined; line?: TranscriptLine }) {
   const state = React.useContext(NamingContext);
   const target = labelTarget(label, state?.naming ?? null);
   // The same speaker is on many lines: only the line it was opened from is the expanded one.
   const [mine, setMine] = React.useState<HTMLElement | null>(null);
   return (
     <SpeakerLabelView label={label} name={name} nameable={target === 'name'} expanded={Boolean(mine && state?.opened?.anchor === mine)}
-      onOpen={(anchor) => { setMine(anchor); state?.openLabel(label, anchor); }} />
+      onOpen={(anchor) => { setMine(anchor); state?.openLabel(label, anchor, line); }} />
+  );
+}
+
+/**
+ * The lines of a transcript as the naming of this very transcript counts them: a moved line under its new speaker. A
+ * reader outside a naming provider, or of a text that is not the source's, shows the lines as written.
+ */
+export function useLineMoves(): { apply: <P extends { time: string; speaker?: string; text: string }>(parts: readonly P[]) => MovedPart<P>[] } {
+  const state = React.useContext(NamingContext);
+  const moves = state?.moves;
+  return React.useMemo(() => ({ apply: (parts) => applyLineMoves(parts, moves ?? []) }), [moves]);
+}
+
+/**
+ * The small mark on a moved line: "moved", what it was moved from, and Undo, which moves it back, where lines can be
+ * moved. Nothing for a line that was not moved.
+ */
+export function MovedLineMark({ line }: { line: TranscriptLine }) {
+  const state = React.useContext(NamingContext);
+  if (!line.moved) return null;
+  return <MovedLineMarkView from={line.moved} canUndo={Boolean(state?.canMove)} busy={Boolean(state?.busy)} onUndo={() => state?.moveLine(line, line.moved!)} />;
+}
+
+/** How the mark looks: plain props, so it renders anywhere. */
+export function MovedLineMarkView({ from, canUndo, busy = false, onUndo }: { from: string; canUndo: boolean; busy?: boolean; onUndo?: () => void }) {
+  const { t } = useLanguage();
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-1)', marginRight: 'var(--space-2)', verticalAlign: 'middle' }}>
+      <span aria-hidden="true" title={t('speakerNaming.movedFrom', { label: from })}><Badge variant="muted" size="sm">{t('speakerNaming.moved')}</Badge></span>
+      <span className="sr-only">{t('speakerNaming.movedFrom', { label: from })}</span>
+      {canUndo && (
+        <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.moveThisLineBackTo', { label: from })} onClick={onUndo}>{t('speakerNaming.undoMove')}</Button>
+      )}
+    </span>
+  );
+}
+
+/** "Only this line: move to…": the other speakers of the transcript, then a new one. Sends nothing until one is chosen. */
+export function MoveLineControl({ line, labels, names, busy, onMove }: { line: TranscriptLine; labels: readonly string[]; names: readonly SpeakerName[]; busy: boolean; onMove: (to: string) => void }) {
+  const { t } = useLanguage();
+  const hintId = React.useId();
+  const options = [
+    { value: '', label: t('speakerNaming.chooseASpeaker') },
+    ...moveTargets(labels, line.speaker ?? '', names),
+    // Back to its own speaker is Undo on the line; here only somewhere else.
+    { value: 'new', label: t('speakerNaming.newSpeaker') },
+  ].filter((o) => o.value !== line.moved);
+  return (
+    <div className="gtd-stack" style={{ gap: 'var(--space-1)', borderTop: '1px solid var(--color-border)', paddingTop: 'var(--space-3)' }}>
+      <span id={hintId} style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('speakerNaming.onlyThisLineHint')}</span>
+      <Select size="sm" label={t('speakerNaming.onlyThisLineMoveTo')} value="" options={options} disabled={busy} onChange={(to) => { if (to) onMove(to); }} />
+    </div>
   );
 }
 

@@ -119,6 +119,17 @@ Synthetic voices are clean studio speech. **Calibrate on real meetings before ch
   record keeps its own names. A click is refused when the version's transcript, the suggestion or the speaker
   model changed since the page showed it.
 
+### Lines moved to another speaker
+
+A user can move one line of a transcript to another speaker (`…/lines`, see docs/api.md). The move is kept next to
+that source's names, bound to its transcript hash (`speaker_moves` in the queue, `moves` in a version's speakers or a
+reviewed original, and in the handoff), and never edits the transcript. Every reader of clean stretches applies it
+(`voicesWithMoves` in `speakerData.ts`): the moved line's time, one second wider on each side because the transcript
+clock is in whole seconds, is cut out of the old label's stretches, and pieces shorter than a sample are dropped;
+nothing is added to the new label, since nobody knows that time is one voice alone. When a line first leaves a label
+whose stretches it touches, the sample that label gave from this source is taken again without it (replacing the old
+one) when its person's voice is remembered; otherwise it is dropped. "Sounds like" suggestions are not made again.
+
 ### A reviewed meeting's original transcripts
 
 Once a meeting's review is done, its text lives in its own folder (`meetings/<id>/meeting.json`). The reviewed

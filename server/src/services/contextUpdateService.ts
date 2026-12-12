@@ -22,7 +22,7 @@ import { folderFiles, folderOf, meetingFiles, meetingsRoot, moveMeetingText, tra
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
-import { parseSpeakerNames } from './speakerData';
+import { parseLineMoves, parseSpeakerNames, type LineMove } from './speakerData';
 import { retireHandoff } from './speakerHandoff';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
@@ -442,6 +442,8 @@ export interface DigestRecording {
   file: string | null;
   /** Who its speakers are, as the user named them after the meeting. */
   speaker_names?: { label: string; name: string; ref?: string }[];
+  /** Lines of its transcript the user moved to another speaker (see LineMove in speakerData.ts). */
+  speaker_moves?: LineMove[];
 }
 
 /**
@@ -1151,6 +1153,7 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
           source: o['source'], source_sha256: str(o['source_sha256']), transcript: o['transcript'], transcript_sha256: str(o['transcript_sha256']), complete: o['complete'] === true, file: typeof o['file'] === 'string' ? o['file'] : null,
           // The names the user gave in the queue: what naming on the reviewed meeting starts from (meetingFolder.ts).
           ...(parseSpeakerNames(o['speaker_names']).length ? { speaker_names: parseSpeakerNames(o['speaker_names']) } : {}),
+          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: parseLineMoves(o['speaker_moves']) } : {}),
         }]
         : [];
     }) : [];

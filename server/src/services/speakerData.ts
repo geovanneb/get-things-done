@@ -73,3 +73,173 @@ export function parseSpeakerSuggestions(value: unknown): SpeakerSuggestions | un
   return { transcript_sha256: o['transcript_sha256'], model_sha256: o['model_sha256'], items };
 }
 
+/**
+ * One line (part) of a transcript moved to another speaker by the user, when speaker detection got that one part
+ * wrong. The transcript file is never changed: readers apply the move when they show the transcript, list its labels
+ * or take a voice's clean stretches. A move is bound to the transcript hash it is stored with, like the names, and to
+ * the part by its place, its start time and a hash of its words: it applies only while all of them still match.
+ */
+export interface LineMove {
+  /** The part's place among the transcript's `[start → end]` lines, from 0. */
+  index: number;
+  /** Its start time as written (`00:03:10`). */
+  start: string;
+  /** `lineTextHash` of its words. */
+  text_hash: string;
+  /** The label the transcript gives it, and the one it counts for now. */
+  from: string;
+  to: string;
+}
+
+/** As many moved lines as one transcript keeps. */
+export const MAX_LINE_MOVES = 500;
+const CLOCK = /^\d\d:\d\d:\d\d$/;
+const TEXT_HASH = /^[0-9a-f]{8}$/;
+
+/**
+ * A short hash of a part's words (FNV-1a, 32 bits, over the text with its spaces collapsed): only to tell that the part
+ * at a place is still the one moved; the transcript's own hash is what binds the move to its text. The page computes
+ * the very same (ui/src/utils/lineMoves.ts).
+ */
+export function lineTextHash(text: string): string {
+  const s = text.trim().replace(/\s+/g, ' ');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** The moved lines as stored: each part once, a real label on both sides, and never to the label it already has. */
+export function parseLineMoves(value: unknown): LineMove[] {
+  const seen = new Set<number>();
+  return (Array.isArray(value) ? value : []).slice(0, MAX_LINE_MOVES).flatMap((entry) => {
+    const o = obj(entry);
+    const index = o['index'];
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 100000 || seen.has(index)) return [];
+    if (typeof o['start'] !== 'string' || !CLOCK.test(o['start']) || typeof o['text_hash'] !== 'string' || !TEXT_HASH.test(o['text_hash'])) return [];
+    if (typeof o['from'] !== 'string' || !SPEAKER_LABEL.test(o['from']) || typeof o['to'] !== 'string' || !SPEAKER_LABEL.test(o['to']) || o['from'] === o['to']) return [];
+    seen.add(index);
+    return [{ index, start: o['start'], text_hash: o['text_hash'], from: o['from'], to: o['to'] }];
+  });
+}
+
+/** One part of a transcript as written: its place, times (whole seconds, as the clock shows them), label and words. */
+export interface WrittenPart { index: number; start: string; startSeconds: number; endSeconds: number; speaker: string | null; text: string }
+
+const seconds = (clock: string) => clock.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+
+/** The parts of a transcript: each `#3 [start → end] Speaker 2` line with the indented words under it. */
+export function writtenParts(markdown: string): WrittenPart[] {
+  const parts: WrittenPart[] = [];
+  for (const line of markdown.split(/\r?\n/)) {
+    const head = /^(?:#\d+ )?\[(\d\d:\d\d:\d\d) → (\d\d:\d\d:\d\d)\](?: (Speaker \d{1,3}))?$/.exec(line);
+    const last = parts[parts.length - 1];
+    if (head) parts.push({ index: parts.length, start: head[1]!, startSeconds: seconds(head[1]!), endSeconds: seconds(head[2]!), speaker: head[3] ?? null, text: '' });
+    else if (line.startsWith('  ') && last) last.text += (last.text ? ' ' : '') + line.trim();
+  }
+  return parts;
+}
+
+/** The moves that still fit the text: the part at that place, with that start, those words and that label. */
+export function liveMoves(parts: readonly WrittenPart[], moves: readonly LineMove[]): LineMove[] {
+  return moves.filter((m) => {
+    const p = parts[m.index];
+    return Boolean(p && p.start === m.start && p.speaker === m.from && lineTextHash(p.text) === m.text_hash);
+  });
+}
+
+/** The labels a transcript has once its moved lines count: its own, and any a line was moved to (a new speaker). */
+export function labelsWithMoves(markdown: string, moves: readonly LineMove[]): Set<string> {
+  const labels = transcriptSpeakers(markdown);
+  for (const m of liveMoves(writtenParts(markdown), moves)) labels.add(m.to);
+  return labels;
+}
+
+/** The clock is in whole seconds: a moved part's time is taken this much wider on both sides, never narrower. */
+const MOVED_MARGIN_SECONDS = 1;
+/** As in transcription/voices.ts: a shorter piece says too little about a voice. */
+const MIN_PIECE_SECONDS = 1.5;
+
+/** The time spans of the moved lines, per label they were moved away from. */
+export function movedSpans(markdown: string, moves: readonly LineMove[]): Map<string, [number, number][]> {
+  const parts = writtenParts(markdown);
+  const spans = new Map<string, [number, number][]>();
+  for (const m of liveMoves(parts, moves)) {
+    const p = parts[m.index]!;
+    spans.set(m.from, [...spans.get(m.from) ?? [], [Math.max(0, p.startSeconds - MOVED_MARGIN_SECONDS), p.endSeconds + MOVED_MARGIN_SECONDS]]);
+  }
+  return spans;
+}
+
+/**
+ * The clean stretches of each label once the moved lines count: a moved line's time is cut out of the label it was
+ * moved away from (what is left must still be long enough to be a sample), and never added to the label it went to:
+ * nobody knows that stretch is one voice alone. A label that changed has its seconds counted again.
+ */
+export function voicesWithMoves(voices: SpeakerVoices['voices'], markdown: string, moves: readonly LineMove[]): SpeakerVoices['voices'] {
+  if (!moves.length) return voices;
+  const spans = movedSpans(markdown, moves);
+  return voices.map((v) => {
+    const cut = spans.get(v.label);
+    if (!cut?.length) return v;
+    let pieces = v.intervals.map(([a, b]): [number, number] => [a, b]);
+    for (const [s, e] of cut) {
+      pieces = pieces.flatMap(([a, b]): [number, number][] => (e <= a || s >= b ? [[a, b]] : [...(s > a ? [[a, s] as [number, number]] : []), ...(e < b ? [[e, b] as [number, number]] : [])]));
+    }
+    const intervals = pieces.filter(([a, b]) => b - a >= MIN_PIECE_SECONDS);
+    if (intervals.length === v.intervals.length && intervals.every(([a, b], i) => a === v.intervals[i]![0] && b === v.intervals[i]![1])) return v;
+    const total = Math.round(intervals.reduce((s, [a, b]) => s + (b - a), 0) * 100) / 100;
+    return { label: v.label, intervals, seconds: total };
+  });
+}
+
+/** Whether a moved line's time overlaps a label's clean stretches as they were stored (before the move counted). */
+export function moveTouchesVoice(voices: SpeakerVoices['voices'], markdown: string, move: Pick<LineMove, 'index' | 'from'>): boolean {
+  const p = writtenParts(markdown)[move.index];
+  if (!p) return false;
+  const s = Math.max(0, p.startSeconds - MOVED_MARGIN_SECONDS);
+  const e = p.endSeconds + MOVED_MARGIN_SECONDS;
+  return (voices.find((v) => v.label === move.from)?.intervals ?? []).some(([a, b]) => s < b && e > a);
+}
+
+/** What a move request names: the part as the page saw it, and where it goes (a label, or `new` for a new speaker). */
+export interface LineMoveRequest { part: { index: number; start: string; text_hash: string }; to: string }
+
+/** A move request, checked before anything is read: refused when it is not one. */
+export function parseLineMoveRequest(body: unknown): LineMoveRequest | string {
+  const o = obj(body);
+  const part = obj(o['part']);
+  const index = part['index'];
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 100000) return 'Invalid line: its place in the transcript';
+  if (typeof part['start'] !== 'string' || !CLOCK.test(part['start']) || typeof part['text_hash'] !== 'string' || !TEXT_HASH.test(part['text_hash'])) return 'Invalid line: its start time and words';
+  const to = o['to'];
+  if (typeof to !== 'string' || (to !== 'new' && !SPEAKER_LABEL.test(to))) return 'Invalid speaker: a label like Speaker 2, or new';
+  return { part: { index, start: part['start'], text_hash: part['text_hash'] }, to };
+}
+
+/**
+ * The moves after one more: the line goes to `to` (a label the transcript has with its moves, or `new`, one more than
+ * the highest), or back to its own label, which takes its move back. Throws a message for a request that does not fit
+ * the text: the caller answers it as stale (409) or wrong (400).
+ */
+export function withLineMove(markdown: string, moves: readonly LineMove[], request: LineMoveRequest): { moves: LineMove[]; from: string; to: string } | { stale: string } | { invalid: string } {
+  const parts = writtenParts(markdown);
+  const part = parts[request.part.index];
+  if (!part || part.start !== request.part.start || lineTextHash(part.text) !== request.part.text_hash) return { stale: 'This line changed meanwhile; look again' };
+  if (!part.speaker) return { invalid: 'This line has no speaker to move from' };
+  const live = liveMoves(parts, moves);
+  const labels = transcriptSpeakers(markdown);
+  for (const m of live) labels.add(m.to);
+  let to = request.to;
+  if (to === 'new') {
+    const highest = Math.max(0, ...[...labels].map((l) => Number(l.slice(8))));
+    if (highest >= 999) return { invalid: 'This transcript has no room for another speaker' };
+    to = `Speaker ${highest + 1}`;
+  } else if (!labels.has(to)) return { invalid: `This transcript has no ${to}` };
+  const others = live.filter((m) => m.index !== part.index);
+  const next = to === part.speaker ? others : [...others, { index: part.index, start: part.start, text_hash: lineTextHash(part.text), from: part.speaker, to }];
+  if (next.length > MAX_LINE_MOVES) return { invalid: `At most ${MAX_LINE_MOVES} lines can be moved in one transcript` };
+  return { moves: next.sort((a, b) => a.index - b.index), from: part.speaker, to };
+}
