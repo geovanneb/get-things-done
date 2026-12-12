@@ -18,6 +18,15 @@ minor versions may include breaking changes.
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
 
+- **Older meetings get the meeting tools by themselves.** Meetings kept before meetings had their own folders could not
+  have their speakers named or be transcribed again. The dashboard now upgrades them quietly in the background, one at
+  a time: it copies each meeting's own transcripts, notes and recordings into its folder, checked against what the
+  review saw, and leaves the update's files and any links to them as they were. While it works, the meeting says
+  “Getting this meeting ready for naming speakers and new transcripts…” and reads as before. A file it had to leave
+  (changed since review, shared with another meeting, or a recording when the disk is nearly full) says why in
+  **Files**. A recording left out for lack of disk space is copied later by itself, once there is room. Where an older
+  meeting kept no voice timings, its transcript says how to remember voices and offers **Transcribe again** right there.
+
 ### Fixed
 
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
