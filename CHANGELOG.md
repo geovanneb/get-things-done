@@ -17,6 +17,15 @@ minor versions may include breaking changes.
   that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
+- **Move one line to another speaker.** When speaker detection got just one line wrong, the speaker box opened from
+  that line now has **Only this line: move to…**, with the other speakers of the transcript and **New speaker**. The
+  line then counts for that speaker everywhere: on the page (with a small "moved" mark and **Undo**), in the names, in
+  what the digest is told about who spoke, and in the voices: the moved line's time is never used as the old speaker's
+  voice, and a voice sample that held it is taken again without it. The transcript file itself never changes; the move
+  is kept next to the names of that exact transcript and is refused when the transcript changed meanwhile. Works in
+  the queue (carried into the reviewed meeting), on a reviewed meeting's original transcripts and on Transcribe again
+  versions, and nowhere names cannot be changed. An older version of the app opening the same workspace forgets moved
+  lines the next time it saves that meeting: the lines go back to the speaker detection gave them.
 
 ### Fixed
 

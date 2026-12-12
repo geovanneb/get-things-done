@@ -1,8 +1,8 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
-import { MeetingDigestService, QueuedMeeting, RecordingState, nextRecording, withoutDraft, namesFor, parseSpeakerNames, SPEAKER_LABEL, suggestionsFor, transcriptSpeakers, MAX_SPEAKER_NAMES } from './meetingDigestService';
+import { MeetingDigestService, QueuedMeeting, RecordingState, nextRecording, withoutDraft, namesFor, movesFor, voicesFor, parseSpeakerNames, SPEAKER_LABEL, suggestionsFor, MAX_SPEAKER_NAMES } from './meetingDigestService';
 import { TranscriptionModelService, CATALOG, languagesFor, runnableModel, SPEAKER_MODEL } from './transcriptionModels';
 import type { LanguageChange } from './transcription/languages';
 import { hasWords } from './transcription/repeats';
@@ -20,7 +20,7 @@ import { readFolder } from './meetingFolder';
 import { convertToWav } from './transcription/convert';
 import { VoiceprintService } from './voiceprints/service';
 import type { RecordingVoice } from './transcription/engine';
-import type { SpeakerSuggestions } from './speakerData';
+import { labelsWithMoves, moveEffects, namesWithLines, parseLineMoveRequest, withLineMove, type SpeakerSuggestions } from './speakerData';
 import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions } from './meetingVersions';
 
 /**
@@ -634,7 +634,8 @@ export class MeetingTranscriptionService {
       if (suggestion && !(r.speaker_suggestions?.model_sha256 === suggestion.model_sha256 && suggestionsFor(r).some((i) => i.label === suggestion.label && i.ref === suggestion.ref))) {
         throw httpError(409, 'This suggestion is no longer there; look again');
       }
-      const labels = transcriptSpeakers(await fsp.readFile(await fileInside(await this.queue.meetingFolder(meetingId), r.transcript), 'utf-8'));
+      // Its own labels and any a line was moved to: a new speaker made by moving a line can be named too.
+      const labels = labelsWithMoves(await fsp.readFile(await fileInside(await this.queue.meetingFolder(meetingId), r.transcript), 'utf-8'), movesFor(r));
       const names = new Map(namesFor(r).map((n) => [n.label, n] as const));
       for (const [label, value] of Object.entries(asked)) {
         if (!SPEAKER_LABEL.test(label) || !labels.has(label)) throw httpError(400, `This transcript has no ${label}`);
@@ -647,6 +648,42 @@ export class MeetingTranscriptionService {
       const { speaker_names: _old, ...rest } = r;
       return names.size ? { ...rest, speaker_names: { transcript_sha256: r.transcript_sha256, names: [...names.values()] } } : rest;
     });
+  }
+
+  /**
+   * Moves one line of a recording's transcript to another speaker (`to`: a label, or `new`), or back to its own label,
+   * which takes the move back. Only for the transcript the page showed, and only for the line as the page saw it (its
+   * place, start and words). The transcript file is never changed. Returns the labels involved, for the voices.
+   */
+  async moveLine(meetingId: string, file: string, input: unknown): Promise<{ meeting: QueuedMeeting; from: string; to: string; index: number; left: boolean; transcript_sha256: string }> {
+    const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    const request = parseLineMoveRequest(body);
+    if (typeof request === 'string') throw httpError(400, request);
+    let moved: { from: string; to: string; index: number; left: boolean; transcript_sha256: string } | null = null;
+    const meeting = await this.change(meetingId, file, async (r) => {
+      if (!r.transcript || !r.transcript_sha256 || (r.status !== 'done' && r.status !== 'partial')) throw httpError(409, 'This recording has no transcript to move lines in');
+      if (body['transcript_sha256'] !== r.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
+      const text = await fsp.readFile(await fileInside(await this.queue.meetingFolder(meetingId), r.transcript));
+      // The bytes on disk must still be the transcript the moves are bound to.
+      if (createHash('sha256').update(text).digest('hex') !== r.transcript_sha256) throw httpError(409, 'The transcript changed on disk; look again');
+      const result = withLineMove(text.toString('utf-8'), movesFor(r), request);
+      if ('stale' in result) throw httpError(409, result.stale);
+      if ('invalid' in result) throw httpError(400, result.invalid);
+      // The line just left its own label (not a move back, nor on to a third speaker): its old voice samples are checked.
+      const left = !movesFor(r).some((m) => m.index === request.part.index) && result.moves.some((m) => m.index === request.part.index);
+      moved = { from: result.from, to: result.to, index: request.part.index, left, transcript_sha256: r.transcript_sha256 };
+      const markdown = text.toString('utf-8');
+      // A label that only a move made goes with its last line, and its name with it: never left for a later new speaker.
+      const names = namesWithLines(namesFor(r), markdown, result.moves);
+      const { speaker_moves: _old, speaker_names: _names, ...rest } = r;
+      const effects = moveEffects(voicesFor(r), markdown, result.moves);
+      return {
+        ...rest,
+        ...(names.length ? { speaker_names: { transcript_sha256: r.transcript_sha256, names } } : {}),
+        ...(result.moves.length ? { speaker_moves: { transcript_sha256: r.transcript_sha256, moves: result.moves, ...(effects.silent.length ? { silent: effects.silent } : {}), ...(effects.touched.length ? { touched: effects.touched } : {}) } } : {}),
+      };
+    });
+    return { meeting, ...moved! };
   }
 
   /** "Not them": hides one suggestion for this recording. Nothing about the voice is kept or learned from it. */

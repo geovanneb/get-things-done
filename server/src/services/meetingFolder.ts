@@ -7,7 +7,7 @@ import { atomicWrite } from '../utils/atomicWrite';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
 import { moveToTrash } from './trash';
-import { parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, transcriptSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
+import { labelsWithMoves, liveMoves, parseLineMoves, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
 import { readHandoff, type Handoff, type HandoffMeeting } from './speakerHandoff';
 import { decodeText } from '../utils/transcript';
 import { readWavFormat, WavError } from './transcription/wav';
@@ -82,6 +82,8 @@ export interface OriginalSpeakers {
   /** Empty when no stretches were kept (the audio left with the queue, or the meeting was reviewed before they were). */
   voices: SpeakerVoices['voices'];
   names?: SpeakerName[];
+  /** Lines the user moved to another speaker in this transcript (see LineMove in speakerData.ts). */
+  moves?: LineMove[];
 }
 
 const MAX_ORIGINALS = 20;
@@ -102,7 +104,8 @@ function parseOriginals(raw: unknown, files: { name: string; sha256: string }[],
     if (!voices) return [];
     seen.add(source.name);
     const names = parseSpeakerNames(o['names']);
-    return [{ source, from, transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: kept ? voices.voices : [], ...(names.length ? { names } : {}) }];
+    const moves = parseLineMoves(o['moves']);
+    return [{ source, from, transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: kept ? voices.voices : [], ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) }];
   });
 }
 
@@ -118,6 +121,8 @@ export interface VersionSpeakers {
   voices: SpeakerVoices['voices'];
   suggestions?: { model_sha256: string; items: SpeakerSuggestion[] };
   names?: SpeakerName[];
+  /** Lines the user moved to another speaker in this transcript (see LineMove in speakerData.ts). */
+  moves?: LineMove[];
 }
 
 /** A version's speakers as stored, only for a transcript the version lists with that hash; anything else is left out. */
@@ -130,10 +135,12 @@ function parseVersionSpeakers(raw: unknown, files: { name: string; sha256: strin
   const suggestions = o['suggestions'] && typeof o['suggestions'] === 'object'
     ? parseSpeakerSuggestions({ ...(o['suggestions'] as Record<string, unknown>), transcript_sha256: o['transcript_sha256'] }) : undefined;
   const names = parseSpeakerNames(o['names']);
+  const moves = parseLineMoves(o['moves']);
   return {
     transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: voices.voices,
     ...(suggestions ? { suggestions: { model_sha256: suggestions.model_sha256, items: suggestions.items } } : {}),
     ...(names.length ? { names } : {}),
+    ...(moves.length ? { moves } : {}),
   };
 }
 
@@ -460,7 +467,9 @@ async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMe
     const from = r.file ? audio.find((a) => a.name === r.file && a.sha256 === r.source_sha256) ?? null : null;
     // A copy that cannot be read now fails the folder (written again on the next cleanup), never a v1 without speakers.
     const text = decodeText(await fsp.readFile(path.join(textDir, r.transcript))) ?? '';
-    const labels = transcriptSpeakers(text);
+    // Lines moved in the queue, only those that still fit the copied text; a line moved to a new speaker makes a label.
+    const moves = liveMoves(writtenParts(text), parseLineMoves(handed?.moves ?? r.speaker_moves ?? []));
+    const labels = labelsWithMoves(text, moves);
     const names = parseSpeakerNames(handed?.names ?? r.speaker_names ?? []).filter((n) => labels.has(n.label));
     // Stretches only when the handed audio, the queued recording and the copied audio are the very same bytes, the
     // recording's length is known, every stretch lies within it, and each label is one the copied transcript has.
@@ -470,7 +479,7 @@ async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMe
     const length = wav === null ? undefined : wav ? Math.min(wav.duration, handed?.seconds ?? wav.duration) : handed?.seconds;
     const fits = (v: SpeakerVoices['voices'][number]) => labels.has(v.label) && v.intervals.every(([, end]) => length !== undefined && end <= length + 0.5);
     const voices = sameAudio && handed && handed.voices.every(fits) ? handed.voices : [];
-    out.push({ source: { name: r.source, sha256: r.source_sha256 }, from, transcript: r.transcript, transcript_sha256: r.transcript_sha256, voices, ...(names.length ? { names } : {}) });
+    out.push({ source: { name: r.source, sha256: r.source_sha256 }, from, transcript: r.transcript, transcript_sha256: r.transcript_sha256, voices, ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) });
   }
   return out;
 }

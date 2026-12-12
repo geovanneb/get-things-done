@@ -898,8 +898,16 @@ export interface RecordingState {
   speaker_voices?: { transcript_sha256: string; voices: { label: string; intervals: [number, number][]; seconds: number }[] };
   /** Remembered voices the speakers sound like: hints, never names. */
   speaker_suggestions?: { transcript_sha256: string; model_sha256: string; items: SpeakerSuggestion[] };
+  /** Lines the user moved to another speaker: only for the transcript with this hash. */
+  speaker_moves?: { transcript_sha256: string; moves: LineMove[]; silent?: string[]; touched?: string[] };
   error?: string;
 }
+
+/**
+ * One line of a transcript moved to another speaker: the line by its place, start time and a hash of its words; the
+ * label the transcript gives it and the one it counts for now. The transcript file itself never changes.
+ */
+export interface LineMove { index: number; start: string; text_hash: string; from: string; to: string }
 
 /** "Sounds like": a remembered voice a speaker of a transcript resembles, and how closely (0 to 1). */
 export interface SpeakerSuggestion { label: string; ref: string; score: number }
@@ -916,6 +924,8 @@ export interface VersionSpeakers {
   transcript_sha256: string;
   labels: { label: string; seconds: number; can_remember: boolean }[];
   names: SpeakerName[];
+  /** Lines moved to another speaker. */
+  moves?: LineMove[];
   suggestions: SpeakerSuggestion[];
   model_sha256: string | null;
   audio_kept: boolean;
@@ -935,6 +945,8 @@ export interface OriginalSpeakers {
   transcript_sha256: string;
   labels: { label: string; seconds: number; can_remember: boolean }[];
   names: SpeakerName[];
+  /** Lines moved to another speaker. */
+  moves?: LineMove[];
   audio_kept: boolean;
   /** Where each speaker speaks alone was kept: Remember voice needs it. */
   timings: boolean;

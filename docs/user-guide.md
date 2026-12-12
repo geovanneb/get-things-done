@@ -1002,6 +1002,12 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   line of that speaker. The list of speakers above the transcript stays, folded to a line
   such as "3 of 5 speakers named". Where names cannot be changed (a live draft, a meeting
   in a digest, notes or an imported transcript), the labels are plain text.
+  When speaker detection got just one line wrong, open that line's speaker box and use
+  **Only this line: move to…**: choose another speaker, or **New speaker** for someone it
+  did not tell apart. Only that line moves; it shows a small "moved" mark with **Undo** to
+  put it back. The transcript file stays as it was: the move is kept with the names, carried
+  into the reviewed meeting, and counted for who spoke and for remembered voices (the moved
+  line is never used as the old speaker's voice).
 - **Recognize known voices** (optional, off by default; needs Tell speakers apart): once you
   name a speaker with a stakeholder, **Remember voice** next to the name asks for that
   person's consent, then remembers their voice on this computer, outside the workspace.

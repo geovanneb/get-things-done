@@ -6,9 +6,11 @@ import Notice from '@/components/common/Notice';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import { SearchInput } from '@/components/common/Input';
 import { copyText } from '@/components/context-updates/shared';
-import { SpeakerLabel, useNamingTranscript } from './SpeakerNaming';
+import { MovedLineMark, SpeakerLabel, useLineMoves, useNamingTranscript } from './SpeakerNaming';
 import { useTranscriptText } from '@/hooks/useTranscriptText';
-import { clockLine, transcriptTurns, type TranscriptPart } from '@/utils/transcriptReading';
+import { clockLine, transcriptTurns } from '@/utils/transcriptReading';
+import { applyLineMoves, type MovedPart } from '@/utils/lineMoves';
+import type { TranscriptPart } from '@/utils/transcriptReading';
 
 /** `00:12:30` in seconds. */
 const secondsOf = (time: string) => time.split(':').reduce((total, part) => total * 60 + Number(part), 0);
@@ -32,12 +34,19 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
   const shared = useNamingTranscript(url);
   const own = useTranscriptText(shared ? undefined : url, null, (status) => t('meetingText.theTextCouldNotBe', { status }));
   const { loaded: read, error, retry } = shared ?? own;
-  const loaded = React.useMemo(() => (read ? { text: read.text, turns: transcriptTurns(read.text) } : null), [read]);
+  // Lines moved to another speaker count under their new speaker, each with its place in the transcript.
+  const lines = useLineMoves();
+  const loaded = React.useMemo(() => {
+    if (!read) return null;
+    const turns = transcriptTurns(read.text);
+    // Only on the text the naming read and checked: moves are bound to that very transcript.
+    return { text: read.text, turns: turns ? (shared ? lines.apply(turns) : applyLineMoves(turns)) : null };
+  }, [read, lines, shared]);
   const [find, setFind] = React.useState(initialFind);
   const [copied, setCopied] = React.useState(false);
 
   const player = React.useRef<HTMLAudioElement>(null);
-  const [heard, setHeard] = React.useState<TranscriptPart | null>(null);
+  const [heard, setHeard] = React.useState<MovedPart<TranscriptPart> | null>(null);
   const [audioError, setAudioError] = React.useState(false);
   const starts = React.useMemo(() => (loaded?.turns ?? []).map((t) => secondsOf(t.time)), [loaded]);
   const follow = () => {
@@ -84,12 +93,13 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
           {!loaded.turns && <pre style={{ margin: 0, whiteSpace: 'pre-wrap', font: 'inherit' }}>{loaded.text}</pre>}
           {loaded.turns?.length === 0 && <span style={{ color: 'var(--color-text-muted)' }}>{t('meetingText.noSpeechWasFound')}</span>}
           {shown && shown.length === 0 && loaded.turns!.length > 0 && <span style={{ color: 'var(--color-text-muted)' }}>{rich(t, 'meetingText.nothingMatches', { find: find })}</span>}
-          {shown?.map((p, i) => (
-            <p key={i} className={playing && p === heard ? 'gtd-reading-box__heard' : undefined} aria-current={playing && p === heard ? 'time' : undefined}>
+          {shown?.map((p) => (
+            <p key={p.index} className={playing && p === heard ? 'gtd-reading-box__heard' : undefined} aria-current={playing && p === heard ? 'time' : undefined}>
               {playing
                 ? <Button size="sm" variant="ghost" className="gtd-reading-box__time" aria-label={t('meetingText.playFrom', { clockLine: clockLine(p.time) })} onClick={() => playFrom(p.time)}>{clockLine(p.time)}</Button>
                 : <span className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', marginRight: 'var(--space-2)' }}>{clockLine(p.time)}</span>}
-              {p.speaker && <SpeakerLabel label={p.speaker} name={names[p.speaker]} />}
+              {p.speaker && <SpeakerLabel label={p.speaker} name={names[p.speaker]} line={p} />}
+              <MovedLineMark line={p} />
               {p.text}
             </p>
           ))}

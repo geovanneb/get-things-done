@@ -6,7 +6,7 @@ const meeting = (files: QueuedMeeting['files']) => ({ id: 'MQ-2026-0001', files 
 const draft = { transcript: 'live.transcript.md', transcript_sha256: 'a', model: 'fast', language: 'auto', seconds: 1 };
 
 assert.deepEqual(readableTranscript(meeting([{ name: 'a.wav', recording: { status: 'running', draft } }] as unknown as QueuedMeeting['files'])), { name: 'live.transcript.md', final: false, file: 'a.wav', sha256: 'a', names: [] }, 'the live text while the accurate one is made');
-assert.deepEqual(readableTranscript(meeting([{ name: 'a.wav', recording: { status: 'done', transcript: 'a.transcript.md', transcript_sha256: 'b', draft } }] as unknown as QueuedMeeting['files'])), { name: 'a.transcript.md', final: true, file: 'a.wav', sha256: 'b', names: [], suggestions: [], modelSha: null, rememberable: [] }, 'the final one first');
+assert.deepEqual(readableTranscript(meeting([{ name: 'a.wav', recording: { status: 'done', transcript: 'a.transcript.md', transcript_sha256: 'b', draft } }] as unknown as QueuedMeeting['files'])), { name: 'a.transcript.md', final: true, file: 'a.wav', sha256: 'b', names: [], suggestions: [], modelSha: null, rememberable: [], moves: [] }, 'the final one first');
 // Suggestions and stretches count only for the transcript with their hash, like names.
 const voices = { transcript_sha256: 'b', voices: [{ label: 'Speaker 1', intervals: [[1, 3]], seconds: 2 }, { label: 'Speaker 2', intervals: [], seconds: 0 }] };
 const hints = { transcript_sha256: 'b', model_sha256: 'm', items: [{ label: 'Speaker 2', ref: 'STK-0002', score: 0.9 }] };
@@ -47,4 +47,15 @@ assert.deepEqual(transcriptParts('````text\n[08:00:00 → 08:00:02]\n  has ``` i
 assert.deepEqual(transcriptTurns('# Transcript\n\n```text\n[00:00:01 → 00:00:04] Daniel Okafor\n  Volumes are up.\n  Eight percent.\n\n[00:00:05 → 00:00:06] (no speaker label)\n  Hello.\n```\n'),
   [{ time: '00:00:01', speaker: 'Daniel Okafor', text: 'Volumes are up. Eight percent.' }, { time: '00:00:05', text: 'Hello.' }]);
 assert.equal(transcriptTurns('Plain notes, no fence.'), null);
+
+// Moved lines, as the server worked them out: a label left without speech is not offered Remember voice, and a
+// suggestion that may rest on a moved line is not offered; for another transcript's hash, neither applies.
+const effects = (hash: string) => meeting([{ name: 'a.wav', recording: { status: 'done', transcript: 'a.transcript.md', transcript_sha256: 'b',
+  speaker_voices: { transcript_sha256: 'b', voices: [{ label: 'Speaker 1', intervals: [[0, 3]], seconds: 3 }, { label: 'Speaker 2', intervals: [[4, 7]], seconds: 3 }] },
+  speaker_suggestions: { transcript_sha256: 'b', model_sha256: 'm', items: [{ label: 'Speaker 1', ref: 'STK-0001', score: 0.9 }, { label: 'Speaker 2', ref: 'STK-0002', score: 0.9 }] },
+  speaker_moves: { transcript_sha256: hash, moves: [], silent: ['Speaker 2'], touched: ['Speaker 2'] } } }] as unknown as QueuedMeeting['files']);
+const withMoves = readableTranscript(effects('b'))!;
+assert.deepEqual([withMoves.rememberable, withMoves.suggestions?.map((x) => x.label)], [['Speaker 1'], ['Speaker 1']], 'moves count');
+const other = readableTranscript(effects('c'))!;
+assert.deepEqual([other.rememberable, other.suggestions?.map((x) => x.label), other.moves], [['Speaker 1', 'Speaker 2'], ['Speaker 1', 'Speaker 2'], []], 'not for another transcript');
 console.log('transcript reading: ok');

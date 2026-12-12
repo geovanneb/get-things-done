@@ -244,6 +244,8 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
           names={naming.readable.names} suggestions={naming.readable.suggestions ?? []} rememberable={naming.readable.rememberable ?? []}
           modelSha={naming.readable.modelSha ?? null} participants={m.participants ?? []} editable={naming.editable}
           onName={async (label, person) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/speakers`, { transcript_sha256: naming.readable.sha256, names: { [label]: person } }); }}
+          moves={naming.readable.moves ?? []}
+          onMoveLine={async (part, to) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/lines`, { transcript_sha256: naming.readable.sha256, part, to }); }}
           onChanged={onChanged}>
           <div><SpeakerNamingPanel foldWhenReadable /></div>
           {text}
@@ -658,7 +660,10 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
       hint={t('meetingDetail.speakersOfNumberedAnewBy', { version })}
       labels={speakers.labels.map((l) => l.label)} names={speakers.names} suggestions={speakers.suggestions}
       rememberable={speakers.audio_kept ? speakers.labels.filter((l) => l.can_remember).map((l) => l.label) : []}
-      modelSha={speakers.model_sha256} participants={participants} editable={editable} onName={name} onChanged={onChanged}>
+      modelSha={speakers.model_sha256} participants={participants} editable={editable} onName={name}
+      moves={speakers.moves ?? []}
+      onMoveLine={async (part, to) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/${version}/lines`, { transcript_sha256: speakers.transcript_sha256, part, to }); }}
+      onChanged={onChanged}>
       <div><SpeakerNamingPanel foldWhenReadable /></div>
       {children}
     </SpeakerNamingProvider>
@@ -695,7 +700,10 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
       {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
       labels={original.labels.map((l) => l.label)} names={original.names}
       rememberable={originalRememberable(original)} participants={participants}
-      editable={editable} onName={name} onChanged={onChanged}>
+      editable={editable} onName={name}
+      moves={original.moves ?? []}
+      onMoveLine={async (part, to) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/lines`, { recording: original.recording, transcript_sha256: original.transcript_sha256, part, to }); }}
+      onChanged={onChanged}>
       <div><SpeakerNamingPanel foldWhenReadable /></div>
       {children}
     </SpeakerNamingProvider>

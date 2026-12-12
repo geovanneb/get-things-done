@@ -1,10 +1,10 @@
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { MeetingDigestService, namesFor, voicesFor, type QueuedMeeting, type RecordingState } from '../meetingDigestService';
+import { MeetingDigestService, movesFor, namesFor, voicesFor, type QueuedMeeting, type RecordingState } from '../meetingDigestService';
 import { readFolder, type FolderVersion, type OriginalSpeakers } from '../meetingFolder';
 import { readVersionFile, withFolderLock } from '../meetingVersions';
-import { transcriptSpeakers } from '../speakerData';
+import { labelsWithMoves, moveTouchesVoice, voicesWithMoves, type SpeakerVoices } from '../speakerData';
 import { canonicalMeetingId, heldMeetings, QUEUED_MEETING_ID } from '../meetingLibrary';
 import { ContextUpdateService } from '../contextUpdateService';
 import { ProfileService } from '../profileService';
@@ -279,9 +279,14 @@ export class VoiceprintService {
       };
       const found = await read();
       if (!found) throw httpError(409, 'The transcript changed meanwhile; look again');
-      const audio = await fileInside(await this.queue.meetingFolder(source.meeting), found.entry.name);
+      const folder = await this.queue.meetingFolder(source.meeting);
+      const audio = await fileInside(folder, found.entry.name);
+      // Lines moved to another speaker: their time is no clean speech of the label they left.
+      const moves = movesFor(found.r);
+      const text = moves.length && found.r.transcript ? await fsp.readFile(await fileInside(folder, found.r.transcript), 'utf-8').catch(() => null) : null;
+      if (moves.length && text === null) throw httpError(409, 'The transcript cannot be read now; look again');
       return {
-        names: namesFor(found.r), voices: voicesFor(found.r), audio: { path: audio, sha256: found.entry.sha256, name: found.entry.name },
+        names: namesFor(found.r), voices: text === null ? voicesFor(found.r) : voicesWithMoves(voicesFor(found.r), text, moves), audio: { path: audio, sha256: found.entry.sha256, name: found.entry.name },
         confirms: async (label, ref) => {
           const now = await read().catch(() => null);
           return Boolean(now && now.entry.sha256 === found.entry.sha256 && namesFor(now.r).some((n) => n.label === label && n.ref === ref));
@@ -301,15 +306,19 @@ export class VoiceprintService {
         // The transcript itself, as the version lists it: a text edited or removed on disk is not the one named.
         const text = await readVersionFile(ws, source.meeting, version.id, original.transcript).catch(() => null);
         if (text === null) return null;
-        const labels = transcriptSpeakers(text);
+        const moves = original.moves ?? [];
+        const labels = labelsWithMoves(text, moves);
         return {
-          folder, names: (original.names ?? []).filter((n) => labels.has(n.label)), voices: original.voices.filter((v) => labels.has(v.label)), audio,
+          folder, names: (original.names ?? []).filter((n) => labels.has(n.label)), voices: voicesWithMoves(original.voices.filter((v) => labels.has(v.label)), text, moves), audio,
           alias: { kind: 'queue' as const, meeting: source.meeting, file: original.source.name, audio_sha256: original.source.sha256, transcript_sha256: original.transcript_sha256 },
         };
       }
       const audio = kept(version?.from);
       if (!version?.speakers || version.speakers.transcript_sha256 !== source.transcript_sha256 || !audio) return null;
-      return { folder, names: version.speakers.names ?? [], voices: version.speakers.voices, audio, alias: undefined };
+      const moves = version.speakers.moves ?? [];
+      const text = moves.length ? await readVersionFile(ws, source.meeting, version.id, version.speakers.transcript).catch(() => null) : null;
+      if (moves.length && text === null) return null;
+      return { folder, names: version.speakers.names ?? [], voices: text === null ? version.speakers.voices : voicesWithMoves(version.speakers.voices, text, moves), audio, alias: undefined };
     };
     const found = await read();
     if (!found) throw httpError(409, 'The transcript or its recording changed meanwhile, or the recording is not kept; look again');
@@ -484,6 +493,65 @@ export class VoiceprintService {
       // One at a time, after the response: a recording can take a moment to read.
       await this.remember({ source, label }).catch((err: Error) => console.error(`[voiceprints] Remembering ${label}: ${err.message}`));
     }
+  }
+
+  /**
+   * After one line moved away from its label (`from`) for the first time: a sample that label gave while the line was
+   * still counted for it may hold that line's time (only when the line's time touches its clean stretches). When the
+   * label's person has such a sample of this very recording, it is taken again from what is left, without the line,
+   * and replaces the old one; otherwise, or when that fails, any sample of this source and label goes. Nothing is added
+   * where there was no sample. Never throws: the move stands either way.
+   */
+  async afterLineMove(source: VoiceSourceRef, move: { from: string; index: number }): Promise<void> {
+    const before = await this.detected(source).catch(() => null);
+    if (!before || !moveTouchesVoice(before.voices, before.text, move)) return;
+    const ws = this.workspace();
+    try {
+      const scope = await this.cleanupScope(source);
+      if (!scope) return;
+      const ref = scope.names.find((n) => n.label === move.from)?.ref;
+      // Only a sample this very recording and label gave is taken again: never one the user removed, or never took.
+      const print = ref ? await this.store.read(ws, ref) : null;
+      if (print?.samples.some((x) => x.source.label === move.from && scope.same(x.source)) && await this.enabled()) {
+        // Replaces the sample of this source: the store keeps one per source and speaker.
+        await this.remember({ source, label: move.from });
+        return;
+      }
+    } catch (err) {
+      console.error(`[voiceprints] Taking ${move.from} again after a moved line: ${(err as Error).message}`);
+    }
+    try {
+      const dropped = await this.underSourceLock(source, async () => {
+        const scope = await this.cleanupScope(source).catch(() => null);
+        return scope ? this.store.dropSamples(ws, (s) => s.label === move.from && scope.same(s)) : 0;
+      });
+      if (dropped) voiceprintEvents.emit('change');
+    } catch (err) {
+      console.error(`[voiceprints] Dropping samples after a moved line: ${(err as Error).message}`);
+    }
+  }
+
+  /** A source's transcript text and its clean stretches as speaker detection stored them, before any moved line counts. */
+  private async detected(source: VoiceSourceRef): Promise<{ text: string; voices: SpeakerVoices['voices'] } | null> {
+    const ws = this.workspace();
+    if (source.kind === 'queue') {
+      const r = (await this.queue.loadMeeting(source.meeting)).files.find((f) => f.name === source.file)?.recording;
+      if (!r?.transcript || r.transcript_sha256 !== source.transcript_sha256) return null;
+      const text = await fsp.readFile(await fileInside(await this.queue.meetingFolder(source.meeting), r.transcript), 'utf-8');
+      return { text, voices: voicesFor(r) };
+    }
+    const folder = await readFolder(ws, source.meeting);
+    if (folder.state !== 'ok') return null;
+    const version = folder.manifest.versions.find((v) => v.id === source.version);
+    if (source.recording !== undefined) {
+      const original = originalOf(version, source.recording);
+      if (!version || !original || original.transcript_sha256 !== source.transcript_sha256) return null;
+      const text = await readVersionFile(ws, source.meeting, version.id, original.transcript);
+      return text === null ? null : { text, voices: original.voices };
+    }
+    if (!version?.speakers || version.speakers.transcript_sha256 !== source.transcript_sha256) return null;
+    const text = await readVersionFile(ws, source.meeting, version.id, version.speakers.transcript);
+    return text === null ? null : { text, voices: version.speakers.voices };
   }
 
   async forget(ref: string): Promise<void> {
