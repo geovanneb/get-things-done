@@ -139,6 +139,11 @@ scrolls; the footer stays visible. On a phone every dialog takes the full width 
 Large record dialogs (task detail, new task) use the same `gtd-modal` classes with the `detail` panel:
 the field sidebar moves under the content on a phone. Do not hand-build overlays.
 
+`Popover` is a small dialog anchored to the control that opened it, for a few controls about one thing on the page
+(naming a speaker from a transcript line). It handles focus like `Modal`, closes on Escape or a click outside, returns
+focus to its anchor, and becomes a sheet at the bottom of the screen on a phone. Open one at a time, and close it
+before opening a `Modal` from it.
+
 ## States
 
 Every view and card that loads data handles all four states:

@@ -76,8 +76,10 @@ assert.equal(personOf(NOT_NAMED, choices, []), null);
 assert.equal(personOf(SOMEONE_ELSE, choices, []), null);
 assert.equal(personValue({ name: 'Kim Park', ref: 'STK-0002' }), 'ref:STK-0002');
 
-assert.equal(speakersSummary([{ named: undefined, suggestion: { label: 'Speaker 1', ref: 'me', score: 0.9, name: 'you' } }, { named: { label: 'Speaker 2', name: 'Kim' }, suggestion: null }, { named: undefined, suggestion: null }]), '3 speakers · 1 named · 1 suggestion to review');
-assert.equal(speakersSummary([{ named: { label: 'Speaker 1', name: 'Kim' }, suggestion: null }]), '1 speaker · all named');
+assert.equal(speakersSummary([{ named: undefined, suggestion: { label: 'Speaker 1', ref: 'me', score: 0.9, name: 'you' } }, { named: { label: 'Speaker 2', name: 'Kim' }, suggestion: null }, { named: undefined, suggestion: null }]), '1 of 3 speakers named · 1 suggestion to review');
+assert.equal(speakersSummary([{ named: { label: 'Speaker 1', name: 'Kim' }, suggestion: null }]), '1 of 1 speaker named');
+assert.equal(speakersSummary([{ named: { label: 'Speaker 1', name: 'Kim' }, suggestion: null }, { named: { label: 'Speaker 2', name: 'Lee' }, suggestion: null }]), '2 of 2 speakers named');
+assert.equal(speakersSummary([{ named: undefined, suggestion: null }]), '0 of 1 speaker named');
 console.log('speakers panel: ok');
 
 // ---- names on a reviewed meeting's original transcript (#517) ----

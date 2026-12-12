@@ -98,6 +98,7 @@ test('once its review is done, each meeting\'s kept text moves to its own folder
   const detail = await history.detail('MQ-2026-0002');
   assert.deepEqual(detail.sources.map((s) => [s.name, s.state, s.sha256]), [['b.vtt', 'present', sha(B)], ['board.png', 'missing', sha('png')]]);
   assert.equal(await history.text('MQ-2026-0001', 'MQ-2026-0001-a.vtt'), 'copy a budget', 'through its readable copy');
+  assert.equal((await history.textWithDigest('MQ-2026-0001', 'MQ-2026-0001-a.vtt')).sha256, sha('copy a budget'), 'with the hash of the file it was read from');
   assert.match(await history.file('MQ-2026-0001', 'MQ-2026-0001-a.vtt'), /meetings[/\\]MQ-2026-0001[/\\]v1[/\\]MQ-2026-0001-a\.vtt$/);
   await assert.rejects(history.file('MQ-2026-0001', 'MQ-2026-0002-b.vtt'), (err: { statusCode?: number }) => err.statusCode === 404, 'never another meeting\'s file');
   await assert.rejects(history.file('MQ-2026-0001', '../meeting.json'), /Invalid file name/);

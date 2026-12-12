@@ -996,6 +996,12 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   Name the speakers right there on the Meetings page, with **Name** beside each one: a
   stakeholder or any name. The digest passes them on as named by you, and the analysis
   proposes names only for the speakers you left unnamed.
+  You can also name a speaker in the transcript itself: select a speaker label on any line
+  ("Speaker 3", or the name already given) and a small box opens with the same choices as its
+  row (who it is, **Listen**, a suggestion, **Remember voice**). The name then shows on every
+  line of that speaker. The list of speakers above the transcript stays, folded to a line
+  such as "3 of 5 speakers named". Where names cannot be changed (a live draft, a meeting
+  in a digest, notes or an imported transcript), the labels are plain text.
 - **Recognize known voices** (optional, off by default; needs Tell speakers apart): once you
   name a speaker with a stakeholder, **Remember voice** next to the name asks for that
   person's consent, then remembers their voice on this computer, outside the workspace.

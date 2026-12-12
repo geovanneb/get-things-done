@@ -54,7 +54,7 @@ export const clockLine = (time: string) => time.replace(/^00:/, '');
  * each followed by its text. Null when the file is not in that form: an empty list means no speech, and that must be true.
  */
 export function transcriptParts(markdown: string): TranscriptPart[] | null {
-  const lines = markdown.split('\n');
+  const lines = markdown.split(/\r?\n/);
   const open = lines.findIndex((line) => /^`{3,}text$/.test(line));
   if (open < 0) return null;
   const fence = lines[open]!.slice(0, -'text'.length);
@@ -77,7 +77,7 @@ export function transcriptParts(markdown: string): TranscriptPart[] | null {
  * it is shown as it is.
  */
 export function transcriptTurns(markdown: string): TranscriptPart[] | null {
-  const lines = markdown.split('\n');
+  const lines = markdown.split(/\r?\n/);
   const open = lines.findIndex((line) => /^`{3,}text$/.test(line));
   if (open < 0) return null;
   const fence = lines[open]!.slice(0, -'text'.length);
