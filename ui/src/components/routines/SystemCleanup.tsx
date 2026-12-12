@@ -1,4 +1,4 @@
-import { scheduleText } from '@/i18n/serverText';
+import { cleanupItemTitle, saidText, scheduleText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -110,8 +110,8 @@ export function SystemCleanupCard({ job, onEdit, onChanged }: { job: SystemClean
             {cleanupSummary(settings)}
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', marginTop: 6, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-            <span>{rich(t, 'meetingDigest.next', { value: settings.enabled ? (job.next_run_at ? formatWhen(job.next_run_at) : t('meetingDigest.noMoreRuns')) : 'paused' })}</span>
-            {state.last_run_at && <span title={state.last_message}>{rich(t, 'meetingDigest.last', { last_run_at: formatRelativeTime(state.last_run_at) })}</span>}
+            <span>{rich(t, 'meetingDigest.next', { value: settings.enabled ? (job.next_run_at ? formatWhen(job.next_run_at) : t('meetingDigest.noMoreRuns')) : t('meetingDigest.paused').toLowerCase() })}</span>
+            {state.last_run_at && <span title={state.last_message && saidText(state.last_said, state.last_message)}>{rich(t, 'meetingDigest.last', { last_run_at: formatRelativeTime(state.last_run_at) })}</span>}
           </div>
           {job.open_review && (
             <div style={{ fontSize: 'var(--text-sm)', marginTop: 8 }}>
@@ -119,7 +119,7 @@ export function SystemCleanupCard({ job, onEdit, onChanged }: { job: SystemClean
             </div>
           )}
           {failed && state.last_message && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-critical)', marginTop: 6 }}>{state.last_message}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-critical)', marginTop: 6 }}>{saidText(state.last_said, state.last_message)}</div>
           )}
         </div>
         <Toggle
@@ -132,7 +132,7 @@ export function SystemCleanupCard({ job, onEdit, onChanged }: { job: SystemClean
       <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button size="sm" variant="secondary" loading={busy === 'run'} disabled={busy !== null}
           title={t('systemCleanup.runItNowWithThe')}
-          onClick={() => act('run', async () => (await apiPost<RoutineRun>('/api/routines/system-cleanup/run')).message)}>
+          onClick={() => act('run', async () => { const run = await apiPost<RoutineRun>('/api/routines/system-cleanup/run'); return saidText(run.said, run.message); })}>
           {t('systemCleanup.runNow')}
         </Button>
         <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy !== null}>{t('settings')}</Button>
@@ -415,7 +415,7 @@ function PreviewResult({ preview, settings }: { preview: CleanupPreview; setting
           {items.slice(0, 50).map((i) => (
             <li key={`${i.type}-${i.id}`}>
               <span style={{ fontWeight: 600, color: i.action === 'delete' ? 'var(--color-critical)' : 'var(--color-text)' }}>{ACTION_LABEL()[i.action]}</span>{' '}
-              {i.title || i.id} <span style={{ color: 'var(--color-text-muted)' }}>{rich(t, 'systemCleanup.days3', { id: i.id, age_days: i.age_days })}</span>
+              {cleanupItemTitle(i)} <span style={{ color: 'var(--color-text-muted)' }}>{rich(t, 'systemCleanup.days3', { id: i.id, age_days: i.age_days })}</span>
             </li>
           ))}
           {items.length > 50 && <li>{rich(t, 'dayTooltip.andMore', { value: items.length - 50 })}</li>}

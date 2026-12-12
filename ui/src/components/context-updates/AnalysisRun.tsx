@@ -1,4 +1,4 @@
-import { serverText } from '@/i18n/serverText';
+import { runText, serverText } from '@/i18n/serverText';
 import { useAssistant } from '@/hooks/useAssistant';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
@@ -199,6 +199,7 @@ export default forwardRef<AnalysisRunHandle, {
   const details = [who === organization ? null : organization, account?.plan].filter(Boolean).join(', ');
   const accountText = who ? (details ? `${who} (${details})` : who) : '';
   const ended = run && !going ? run : null;
+  const endedText = ended ? runText(ended) : { text: '', quote: null };
   const command = startable ? COMMAND_FOR[status] : undefined;
   // The dashboard runs it: one primary button, the command one click away. Otherwise copying it is the main action.
   const action: NextAction = going ? 'running'
@@ -282,7 +283,7 @@ export default forwardRef<AnalysisRunHandle, {
       )}
       {ended && ended.status === 'succeeded' && (status === 'in_review' || status === 'done') && (
         <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-          {rich(t, 'analysisRun.fromTheDashboard', { value: ended.command === 'apply' ? t('analysisRun.applied', { message: ended.message }) : t('analysisRun.analyzed'), ended_at: formatRelativeDate(ended.ended_at ?? ended.started_at), value2: ended.turns ? t('analysisRun.inTurns', { turns: ended.turns }) : '' })}
+          {rich(t, 'analysisRun.fromTheDashboard', { value: ended.command === 'apply' ? t('analysisRun.applied', { message: endedText.text }) : t('analysisRun.analyzed'), ended_at: formatRelativeDate(ended.ended_at ?? ended.started_at), value2: ended.turns ? t('analysisRun.inTurns', { turns: ended.turns }) : '' })}
         </p>
       )}
       {error && <HelpBox tone="critical">{error}</HelpBox>}
@@ -309,10 +310,19 @@ export function EndedRunNote({ run, status, proposals = [], onReview }: { run: A
   if (!view) return null;
   const noun = run.command === 'apply' ? t('analysisRun.apply') : t('analysisRun.analysis');
   const said = run.said ? <p style={{ margin: '4px 0 0' }}>{t('analysisRun.claudeSaid')} <q>{run.said}</q></p> : null;
+  // The message in the interface language; what Claude Code said is quoted apart, as it said it.
+  const words = runText(run);
+  const quote = words.quote ?? null;
   if (view.kind === 'action') {
     return (
       <HelpBox tone={run.status === 'cancelled' ? 'warning' : 'critical'} title={run.not_started ? t('analysisRun.didNotStart', { noun }) : run.status === 'cancelled' ? t('analysisRun.stopped', { noun }) : t('analysisRun.theDidNotFinishCleanly', { toLowerCase: noun.toLowerCase() })}>
-        {run.message}
+        {words.text}
+        {quote && (
+          <blockquote style={{ margin: 'var(--space-2) 0 0', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--color-border)' }}>
+            <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('analysisRun.claudeCodeSaid')}</span>
+            <q lang="en">{quote}</q>
+          </blockquote>
+        )}
       </HelpBox>
     );
   }
@@ -341,7 +351,7 @@ export function EndedRunNote({ run, status, proposals = [], onReview }: { run: A
       {run.command === 'apply' ? t('analysisRun.historyApply', { ended_at: when }) : t('analysisRun.historyAnalyze', { ended_at: when })} {after}
       <details style={{ marginTop: 4 }}>
         <summary style={{ cursor: 'pointer' }}>{t('analysisRun.whatHappened')}</summary>
-        {reason !== null ? <p style={{ margin: '4px 0 0' }}>{reason}</p> : <p style={{ margin: '4px 0 0' }}>{t('analysisRun.recordedMessage', { message: run.message })}</p>}
+        {reason !== null ? <p style={{ margin: '4px 0 0' }}>{reason}</p> : <p style={{ margin: '4px 0 0' }}>{t('analysisRun.recordedMessage', { message: words.text })}</p>}
         {said}
       </details>
     </div>

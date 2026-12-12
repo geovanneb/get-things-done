@@ -1,3 +1,4 @@
+import { serverText } from '@/i18n/serverText';
 import { tr } from '@/i18n/current';
 import type { HistoryMeeting, MeetingRecord, QueuedMeeting, Task } from '@/types';
 import { canMakeDeliverable, mentionsMeeting } from './meetingDeliverable';
@@ -99,7 +100,7 @@ function queuedStep(m: QueuedMeeting, facts: NextStepFacts): Step {
       return { code: 'download_model', text: tr('meetingNextStep.downloadModel'), tone: 'warning', actions: [{ kind: 'link', to: '/settings#transcription', label: tr('meetingNextStep.downloadInSettings') }] };
     }
     if (r.status === 'failed') {
-      return { code: 'transcription_failed', text: tr('meetingNextStep.transcriptionFailed'), ...(r.error ? { detail: r.error } : {}), tone: 'warning', actions: [{ kind: 'retry', file: f.name, label: tr('retry') }] };
+      return { code: 'transcription_failed', text: tr('meetingNextStep.transcriptionFailed'), ...(r.error ? { detail: serverText(r.error) } : {}), tone: 'warning', actions: [{ kind: 'retry', file: f.name, label: tr('retry') }] };
     }
     if (r.status === 'stopped') return { code: 'transcription_stopped', text: tr('meetingNextStep.transcriptionStopped'), tone: 'warning', actions: [{ kind: 'retry', file: f.name, label: tr('retry') }] };
     if (r.status === 'partial' && !r.accepted) {

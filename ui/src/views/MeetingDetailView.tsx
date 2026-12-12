@@ -1,3 +1,4 @@
+import { sourceMissingText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rowSentences, voiceNextStep } from '@/utils/meetingUpgrade';
 import { tr } from '@/i18n/current';
@@ -449,10 +450,10 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     <Notice tone="warning" title={h.deleted.in_trash ? t('meetingDetail.thisMeetingIsInThe') : t('meetingDetail.thisMeetingSTextWas')}
       action={h.deleted.in_trash ? (
         <span style={{ display: 'inline-flex', gap: 'var(--space-2)' }}>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => apiPost(`/api/meetings/${h.id}/restore`), `${h.title} is back.`, 'Could not restore the meeting. Try again.')}>{t('meetingsList.restore')}</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => apiPost(`/api/meetings/${h.id}/restore`), t('meetingToasts.isBack', { title: h.title }), t('meetingToasts.couldNotRestore'))}>{t('meetingsList.restore')}</Button>
           <Button size="sm" variant="danger" disabled={busy} onClick={async () => {
-            if (!(await confirm({ title: `Delete "${h.title}" for good?`, message: [t('meetingDetail.purgeWhatGoes'), h.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: h.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: 'Delete for good', tone: 'danger' }))) return;
-            void run(() => apiDelete(`/api/meetings/${h.id}/trash`), `${h.title} is deleted for good.`, 'Could not delete the meeting. Try again.');
+            if (!(await confirm({ title: t('meetingToasts.deleteForGoodTitle', { title: h.title }), message: [t('meetingDetail.purgeWhatGoes'), h.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: h.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: t('meetingsList.deleteForGood'), tone: 'danger' }))) return;
+            void run(() => apiDelete(`/api/meetings/${h.id}/trash`), t('meetingToasts.deletedForGood', { title: h.title }), t('meetingDetail.couldNotDeleteTheMeeting'));
           }}>{t('meetingsList.deleteForGood')}</Button>
         </span>
       ) : undefined}>
@@ -639,7 +640,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
                 ? <a href={fileUrl(h.id, s.file)} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingDetail.open3')}</a>
                 : s.present
                   ? <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.itsAudioIsNotKept')}</em>
-                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{s.missing_code === 'no_room' ? t('meetingDetail.recordingNotKeptNoRoom') : s.missing}</em>}
+                  : <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{sourceMissingText(s)}</em>}
             </li>
           ))}
           {sources.length === 0 && <li className="gtd-list__row" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.noFilesAreRecordedFor')}</li>}
@@ -665,12 +666,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
         { label: done ? (h.update.context_changed ? t('meetingHistory.contextUpdated') : t('meetingHistory.noContextChanges')) : t('meetingHistory.contextUpdated'), detail: day(h.update.applied_at) || undefined, state: done ? 'done' : 'later' },
       ]} />
       <VersionsSection detail={data} names={modelNames} busy={busy}
-        onChoose={(version) => void run(() => apiPut(`/api/meetings/${encodeURIComponent(h.id)}/version`, { version }).then(() => undefined), version === 'v1' ? 'The reviewed transcript is in use again.' : `Version ${version.slice(1)} is in use.`, 'Could not change the version. Try again.')} />
+        onChoose={(version) => void run(() => apiPut(`/api/meetings/${encodeURIComponent(h.id)}/version`, { version }).then(() => undefined), version === 'v1' ? t('meetingToasts.reviewedInUse') : t('meetingToasts.versionInUse', { n: version.slice(1) }), t('meetingToasts.couldNotChangeVersion'))} />
       {done && h.has_files && !h.deleted && (
         <section aria-label={t('meetingDetail.keep')} style={{ marginBottom: 'var(--space-5)' }}>
           <Checkbox checked={h.kept} disabled={busy || cleanupFacts.protectedBy === 'update_files'} label={t('meetingDetail.keepThisMeeting')}
             description={cleanupFacts.protectedBy === 'update_files' ? t('meetingDetail.itsUpdateKeepsAllIts', { update_id: h.update_id }) : t('meetingDetail.systemCleanupNeverMovesIt')}
-            onChange={(keep) => void run(() => apiPut(`/api/meetings/${h.id}/keep`, { keep }).then(() => undefined), keep ? 'System cleanup will keep this meeting.' : 'System cleanup may remove this meeting again.', 'Could not change this. Try again.')} />
+            onChange={(keep) => void run(() => apiPut(`/api/meetings/${h.id}/keep`, { keep }).then(() => undefined), keep ? t('meetingToasts.cleanupKeeps') : t('meetingToasts.cleanupMayRemove'), t('meetingToasts.couldNotChange'))} />
         </section>
       )}
       <Details rows={[
@@ -699,9 +700,9 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
         onStart={async (file, model) => {
           try {
             await apiPost(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`, { file, model });
-            notify.success('It will be transcribed again. The reviewed transcript stays in use until you choose the new one.');
+            notify.success(t('meetingToasts.transcribedAgain'));
             changed();
-          } catch (err) { notify.error(err, 'Could not start the transcription. Try again.'); throw err; }
+          } catch (err) { notify.error(err, t('meetingToasts.couldNotStartTranscription')); throw err; }
         }} />
     </>,
     h.title,

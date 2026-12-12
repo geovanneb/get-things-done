@@ -1,4 +1,4 @@
-import { scheduleText, serverText } from '@/i18n/serverText';
+import { saidText, scheduleText, serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { currentLocale, tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -74,8 +74,8 @@ export function MeetingDigestCard({ job, onEdit, onChanged }: { job: MeetingDige
             {rich(t, 'meetingDigest.collectsTheMeetingsYouQueued', { summary: scheduleText(job.summary), max_meetings: settings.max_meetings, hours: t('meetingDigest.hoursCount', { count: hours }), value2: settings.after_each_meeting ? t('meetingDigest.alsoRightAfterEachMeeting') : '', value3: settings.auto_analyze ? t('meetingDigest.eachNewDigestIsAnalyzed') : '' })}
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', marginTop: 6, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-            <span>{rich(t, 'meetingDigest.next', { value: settings.enabled ? (job.next_run_at ? formatWhen(job.next_run_at) : t('meetingDigest.noMoreRuns')) : 'paused' })}</span>
-            {state.last_run_at && <span title={state.last_message}>{rich(t, 'meetingDigest.last', { last_run_at: formatRelativeTime(state.last_run_at) })}</span>}
+            <span>{rich(t, 'meetingDigest.next', { value: settings.enabled ? (job.next_run_at ? formatWhen(job.next_run_at) : t('meetingDigest.noMoreRuns')) : t('meetingDigest.paused').toLowerCase() })}</span>
+            {state.last_run_at && <span title={state.last_message && saidText(state.last_said, state.last_message)}>{rich(t, 'meetingDigest.last', { last_run_at: formatRelativeTime(state.last_run_at) })}</span>}
             <span>{queued.length === 0 ? t('meetingDigest.queueEmpty') : t('meetingDigest.meetingsQueued', { count: queued.length })}{held > 0 ? t('meetingDigest.onHold', { held }) : ''}{drafts > 0 ? t('meetingDigest.notQueued', { drafts }) : ''}</span>
           </div>
           {job.open_digest && (
@@ -85,11 +85,11 @@ export function MeetingDigestCard({ job, onEdit, onChanged }: { job: MeetingDige
           )}
           {settings.auto_analyze && state.analysis && state.analysis.update_id === job.open_digest && (
             <div style={{ fontSize: 'var(--text-xs)', marginTop: 4, color: state.analysis.status === 'not_started' || state.analysis.status === 'account_changed' ? 'var(--color-critical)' : 'var(--color-text-muted)' }}>
-              {state.analysis.message}
+              {saidText(state.analysis.said, state.analysis.message)}
             </div>
           )}
           {failed && state.last_message && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-critical)', marginTop: 6 }}>{state.last_message}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-critical)', marginTop: 6 }}>{saidText(state.last_said, state.last_message)}</div>
           )}
           <div style={{ fontSize: 'var(--text-sm)', marginTop: 8 }}>
             {rich(t, 'meetingDigest.toRecordAndToSee', { link: <Link to="/meetings" style={{ color: 'var(--color-accent)' }}>{t('meetingDigest.openMeetings')}</Link> })}
@@ -110,7 +110,7 @@ export function MeetingDigestCard({ job, onEdit, onChanged }: { job: MeetingDige
       <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button size="sm" variant="secondary" loading={busy === 'run'} disabled={busy !== null || queued.length === 0}
           title={queued.length === 0 ? t('meetingDigest.theQueueIsEmpty') : t('meetingDigest.makeADigestFromThe')}
-          onClick={() => act('run', async () => (await apiPost<RoutineRun>('/api/routines/meeting-digest/run')).message)}>
+          onClick={() => act('run', async () => { const run = await apiPost<RoutineRun>('/api/routines/meeting-digest/run'); return saidText(run.said, run.message); })}>
           {t('meetingDigest.makeDigestNow')}
         </Button>
         <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy !== null}>{t('settings')}</Button>
