@@ -143,6 +143,7 @@ assert.equal(folderNaming?.source.kind, 'folder', 'once the review is done, the 
 assert.notEqual(namingSourceKey(reviewNaming!.source), namingSourceKey(folderNaming!.source), 'nothing open during review carries over to the folder');
 assert.notEqual(namingSourceKey(reviewNaming!.source), namingSourceKey({ ...reviewNaming!.source, update: 'CU-2026-0008' } as VoiceSource), 'another update is another source');
 assert.equal(heldNaming({ meeting: 'MQ-2026-0001', deleted: true, version: null, original: inReview() })?.editable, false, 'a deleted meeting names nothing');
+assert.equal(heldNaming({ meeting: 'MQ-2026-0001', deleted: false, version: null, original: inReview({ editable: false, blocked: 'damaged' }) })?.editable, false, 'a save the server would refuse: read only');
 console.log('original transcript names: ok');
 
 // A suggestion of your own voice reads in the page's language, never the English "you" inside a translated sentence.

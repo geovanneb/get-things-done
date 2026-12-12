@@ -80,7 +80,8 @@ export function heldNaming(input: {
   if (input.original) {
     const o = input.original;
     // While its update waits for review: named into that update, bound to it as well as to the recording and transcript.
-    if (o.review) return { kind: 'original', source: { kind: 'review', update: o.review.update, meeting: input.meeting, recording: o.recording, transcript_sha256: o.transcript_sha256 }, editable, labels: o.labels.map((l) => l.label) };
+    // The server says when a save would be refused (a damaged speakers file, a digest still moving in): read only then.
+    if (o.review) return { kind: 'original', source: { kind: 'review', update: o.review.update, meeting: input.meeting, recording: o.recording, transcript_sha256: o.transcript_sha256 }, editable: editable && o.editable !== false, labels: o.labels.map((l) => l.label) };
     return { kind: 'original', source: { kind: 'folder', meeting: input.meeting, version: 'v1', recording: o.recording, transcript_sha256: o.transcript_sha256 }, editable, labels: o.labels.map((l) => l.label) };
   }
   return null;

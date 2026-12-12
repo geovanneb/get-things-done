@@ -155,6 +155,11 @@ export interface OriginalSpeakersView {
    * and reach the meeting's folder when the review is done. Absent on a reviewed meeting's folder.
    */
   review?: { update: string };
+  /** While in review: whether the names reach a folder of the meeting's own when the review is done (see reviewSpeakers.ts). */
+  folder_expected?: boolean;
+  /** While in review: whether names can be saved now, and why not. */
+  editable?: boolean;
+  blocked?: 'damaged' | 'digest' | null;
 }
 
 /**
@@ -484,7 +489,7 @@ export class MeetingHistoryService {
       // Only while its text is here: a meeting in the trash names nothing.
       // While its update waits for review, from the update's materials and speakers file (reviewSpeakers.ts).
       originals: deleted ? [] : folder ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting)
-        : update.status !== 'done' ? await reviewOriginals(workspace.getWorkspacePath(), update, meeting.id) : [],
+        : update.status !== 'done' ? await reviewOriginals(workspace.getWorkspacePath(), update, meeting.id, { digestMoving: await contextUpdates.digestMovingIn(update.id) }) : [],
     };
   }
 
@@ -514,7 +519,9 @@ export class MeetingHistoryService {
    */
   async nameReviewSpeakers(id: string, body: Record<string, unknown>, names: unknown): Promise<Awaited<ReturnType<ContextUpdateService['nameReviewSpeakers']>>> {
     const { update } = await this.held(id);
-    if (body['update'] !== undefined && body['update'] !== update.id) throw httpError(409, 'This meeting belongs to another update now; open it again');
+    // Required: a click is bound to the update the page found the meeting in, never to whichever holds it now.
+    if (typeof body['update'] !== 'string') throw httpError(400, 'Invalid update: the update the meeting\'s page showed');
+    if (body['update'] !== update.id) throw httpError(409, 'This meeting belongs to another update now; open it again');
     return contextUpdates.nameReviewSpeakers(update.id, id, { recording: body['recording'], transcript_sha256: body['transcript_sha256'] }, names);
   }
 

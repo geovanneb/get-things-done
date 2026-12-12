@@ -768,7 +768,13 @@ export interface ContextUpdate {
   held_meetings?: HeldMeetingView[];
 }
 
-export interface HeldMeetingView { id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean }
+export interface HeldMeetingView {
+  id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean;
+  /** It came from a recording, so it has speakers to name on its page. Absent from an older server. */
+  recorded?: boolean;
+  /** A done update only: the meeting has its own folder, where its speakers are named now. */
+  has_folder?: boolean;
+}
 
 /* ---- Routines ------------------------------------------------------------ */
 
@@ -954,6 +960,11 @@ export interface OriginalSpeakers {
   model_sha256?: string | null;
   /** While the meeting's update waits for review: the names go to that update and reach the meeting's folder when it is done. */
   review?: { update: string };
+  /** While in review: the names reach a folder of the meeting's own when the review is done. */
+  folder_expected?: boolean;
+  /** While in review: names can be saved now; when false, `blocked` says why. */
+  editable?: boolean;
+  blocked?: 'damaged' | 'digest' | null;
 }
 
 /** A voice remembered on this computer, as Settings and the stakeholder pages show it (never its samples). */

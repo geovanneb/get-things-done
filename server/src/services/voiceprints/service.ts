@@ -488,7 +488,12 @@ export class VoiceprintService {
       return {
         names: found.names, voices: found.voices, audio: { path: audio.path, sha256: audio.sha256, name: audio.name },
         confirms: async (label, ref) => {
-          const now = await read().catch(() => null);
+          // A refusal (the review is done, the transcript changed, the meeting deleted) says so as it is: the page must
+          // be reloaded, which "the name changed" would not tell. Only an unexpected error counts as not confirmed.
+          const now = await read().catch((err: Error & { statusCode?: number }) => {
+            if (err.statusCode === 409 || err.statusCode === 410) throw err;
+            return null;
+          });
           return Boolean(now?.audio && now.audio.name === audio.name && now.audio.sha256 === audio.sha256 && now.names.some((n) => n.label === label && n.ref === ref));
         },
       };

@@ -35,8 +35,9 @@ minor versions may include breaking changes.
   nowhere. Settings and the Remember voice dialog say that a digest's assistant sees these hints.
 - **Name speakers and remember voices while a digest waits for review.** A meeting held by a context update that is
   not done yet (also while it is analyzed) can have its speakers named on its page, and **Remember voice** works there
-  while the update keeps the recording. The names go with the meeting into its own folder when the review is done; the
-  meeting record is still confirmed on its own. A meeting record's speakers in the update link to **Name speakers**.
+  while the update keeps the recording. The names go with the meeting into its own folder when the review is done (the page
+  says when meeting text is not kept, so they will not); the meeting record is still confirmed on its own. A meeting
+  record's speakers in the update link to **Names on the transcript** when the meeting has recordings to name.
 
 ### Fixed
 

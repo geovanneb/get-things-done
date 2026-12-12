@@ -219,7 +219,12 @@ Between the queue and the meeting's own folder, a digest meeting is held by its 
 - **While an analysis or apply runs**: allowed. Agents never write that file and are not pointed at it (it holds no voice), nothing they read changes, and
   the lock keeps naming apart from the approval and cleanup that write the folder and retire the file. Refused while
   the digest is still moving its meetings in, since that writes the same file.
-- **Done**: the source is refused; the meeting names on its own folder (the folder source above).
+- **Done**: the source is refused; the meeting names on its own folder (the folder source above). A Remember that is
+  reading the voice when the update becomes done saves nothing and says so.
+- **What the page is told**: `folder_expected` (the update keeps meeting text or recordings, or Meetings keep
+  transcripts; otherwise the names go with the materials at done unless that changes first), and `editable: false`
+  with `blocked` (`damaged`: the speakers file cannot be read and is never written over; `digest`: the digest is still
+  moving its meetings in) when a save would be refused.
 - **Remember voice and Listen** only while the update still holds the recording (**Keep recordings**) with the hash
   the digest recorded, and with the stretches the digest handed over (checked as at installation); otherwise naming
   only. The recording's bytes are checked before reading, and consent, the setting and the speaker model as anywhere.

@@ -1020,9 +1020,10 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   such as "3 of 5 speakers named". Where names cannot be changed (a live draft, notes or an
   imported transcript), the labels are plain text.
   While a digest that holds the meeting waits for its review (also while it is analyzed),
-  open the meeting from Meetings, or **Name speakers** beside a meeting record's speakers in
-  the update, and name them there. Those names go with the meeting into its own folder when
-  the review is done; the meeting record is still confirmed on its own. **Remember voice**
+  open the meeting from Meetings, or **Names on the transcript** beside a meeting record's
+  speakers in the update, and name them there. Those names go with the meeting into its own
+  folder when the review is done, if meeting text or recordings are kept (the page says when
+  they are not); the meeting record is still confirmed on its own. **Remember voice**
   works there too while the update keeps the recording (**Keep recordings**); otherwise only
   names can be given.
 - **Recognize known voices** (optional, off by default; needs Tell speakers apart): once you

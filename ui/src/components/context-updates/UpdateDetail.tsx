@@ -150,7 +150,7 @@ function SpeakerList({ speakers, title, reviewing, onSet, nameSpeakersHref }: {
     <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ fontWeight: 600 }}>{title}</span>
-        {nameSpeakersHref && <Link to={nameSpeakersHref} style={{ color: 'var(--color-accent)', fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t('updateDetail.nameSpeakers')}</Link>}
+        {nameSpeakersHref && <Link to={nameSpeakersHref} style={{ color: 'var(--color-accent)', fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t('updateDetail.namesOnTheTranscript')}</Link>}
       </div>
       {reviewing && <p style={{ margin: '2px 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('updateDetail.speakersCarryOver')}</p>}
       <datalist id="speaker-people">{people.map((p) => <option key={p.id} value={personOption(p)} />)}</datalist>
@@ -863,7 +863,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
       <MeetingRecordCard record={r} reviewing={reviewing} confirmation={recordChoice(r)}
         onChoose={(value) => void chooseRecord(r, value)}
         onSpeaker={(speaker, person) => void setSpeaker(r, speaker, person)}
-        nameSpeakersHref={nameSpeakersHref(held, i)}
+        nameSpeakersHref={nameSpeakersHref(held, i, u.status)}
         onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined} />
     </div>
   );

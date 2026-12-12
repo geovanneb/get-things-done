@@ -1,13 +1,14 @@
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { promises as fsp } from 'fs';
 import type { ContextUpdate, DigestRecording, UpdateStatus } from './contextUpdateService';
 import { handedRecording } from './meetingFolder';
 import { heldMeetings, recordedHash, type HeldMeeting } from './meetingLibrary';
 import { checkedNames, recordingName } from './meetingVersions';
 import { parseSpeakerNames, transcriptSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
-import { putHandoffRecording, readHandoff, type HandoffRecording } from './speakerHandoff';
+import { handoffState, putHandoffRecording, readHandoff, type HandoffRecording } from './speakerHandoff';
+import { meetingTextKept } from './meetingTextSetting';
 import { readWavFormat, WavError } from './transcription/wav';
-import { hashFile } from '../utils/fileHash';
 import { fileInside } from '../utils/files';
 import { decodeText } from '../utils/transcript';
 
@@ -87,7 +88,8 @@ export async function readReviewRecording(ws: string, u: ContextUpdate, meetingI
   if (!file) throw httpError(409, 'This recording\'s transcript is not in the update any more; look again');
   const bytes = await fsp.readFile(file);
   // The bytes on disk, not only the hash the digest recorded: a transcript edited in materials/ is not the one named.
-  const { sha256 } = await hashFile(file);
+  // Hashed from the very bytes its labels are read from: one read, so both are of the same text.
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (sha256 !== r.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
   const labels = transcriptSpeakers(decodeText(bytes) ?? '');
   // A speakers file that cannot be read now is an error, never taken for one without names.
@@ -126,12 +128,27 @@ export interface ReviewOriginalView {
   model_sha256: null;
   /** Named during the review: the update the names go to. */
   review: { update: string };
+  /**
+   * The meeting will get a folder of its own when the review is done (its update keeps meeting text or recordings, or
+   * Meetings keep transcripts), so the names reach it. False: the names serve listening and remembering voices now and
+   * go with the update's materials, unless meeting text is kept by then.
+   */
+  folder_expected: boolean;
+  /** Names can be saved now. False with `blocked` saying why. */
+  editable: boolean;
+  /** Why names cannot be saved now: the update's speakers file is damaged, or the digest is still moving its meetings in. */
+  blocked: 'damaged' | 'digest' | null;
 }
 
 /** The recordings of a meeting in an open update that can be named now; empty when none (or not this kind of meeting). */
-export async function reviewOriginals(ws: string, u: ContextUpdate, meetingId: string): Promise<ReviewOriginalView[]> {
+export async function reviewOriginals(ws: string, u: ContextUpdate, meetingId: string, options: { digestMoving: boolean }): Promise<ReviewOriginalView[]> {
   const m = heldMeetings(u).find((h) => h.id === meetingId);
   if (refusal(u, m)) return [];
+  // As keepMeetingText decides at approval: the setting can still change until then.
+  const folderExpected = u.keep_meeting_text || u.keep_recordings || await meetingTextKept();
+  // A save would be refused: say so instead of offering a panel where every click fails.
+  const damaged = (await handoffState(ws, u.id).catch(() => ({ state: 'damaged' as const }))).state === 'damaged';
+  const blocked = damaged ? 'damaged' as const : options.digestMoving ? 'digest' as const : null;
   const out: ReviewOriginalView[] = [];
   for (const r of recordingsOf(u, m!)) {
     const found = await readReviewRecording(ws, u, meetingId, r.source).catch(() => null);
@@ -147,7 +164,7 @@ export async function reviewOriginals(ws: string, u: ContextUpdate, meetingId: s
       // The update's materials hold one text per recording: the page shows this very transcript.
       shown: true,
       suggestions: [], model_sha256: null,
-      review: { update: u.id },
+      review: { update: u.id }, folder_expected: folderExpected, editable: blocked === null, blocked,
     });
   }
   return out;

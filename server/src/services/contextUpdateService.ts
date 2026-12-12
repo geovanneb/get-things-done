@@ -505,7 +505,13 @@ export interface ContextUpdateDetail extends ContextUpdate {
   held_meetings: HeldMeetingView[];
 }
 
-export interface HeldMeetingView { id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean }
+export interface HeldMeetingView {
+  id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean;
+  /** It came from a recording, so it has speakers to name on its page. */
+  recorded: boolean;
+  /** A done update only: the meeting has its own folder, where its speakers are named now. */
+  has_folder?: boolean;
+}
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
@@ -1338,11 +1344,16 @@ export class ContextUpdateService {
     await this.requireDigestMoved(id, action);
   }
 
+  /** A meeting digest is still moving its meetings into this update (its batch file names it). */
+  async digestMovingIn(id: string): Promise<boolean> {
+    const batch = await fsp.readFile(path.join(workspaceService.getWorkspacePath(), '.situation-board', 'routines', 'meeting-digest-batch.json'), 'utf-8').catch(() => '');
+    return batch.includes(`"${updateId(id)}"`);
+  }
+
   private async requireDigestMoved(id: string, action: string): Promise<void> {
     // A meeting digest whose meetings are still leaving the queue: the queue deletes them only once this
     // update holds their files, so nothing may change it until then (it takes a moment, or the next run).
-    const batch = await fsp.readFile(path.join(workspaceService.getWorkspacePath(), '.situation-board', 'routines', 'meeting-digest-batch.json'), 'utf-8').catch(() => '');
-    if (batch.includes(`"${updateId(id)}"`)) {
+    if (await this.digestMovingIn(id)) {
       throw httpError(409, `Cannot ${action} while the meeting digest is still moving its meetings into this update; try again in a moment`);
     }
   }
@@ -1431,8 +1442,15 @@ export class ContextUpdateService {
       const follow_up_problem = current.kind === FOLLOW_UP_KIND && current.status !== 'done' ? followUpProblem(current, await this.list()) : undefined;
       const held_meetings = heldMeetings(current).map((m): HeldMeetingView => {
         const index = m.record ? current.meeting_records.indexOf(m.record) : -1;
-        return { id: m.id, title: m.title, meeting_date: m.meeting_date, record_index: index >= 0 ? index : null, files: m.files, linkable: m.linkable };
+        return { id: m.id, title: m.title, meeting_date: m.meeting_date, record_index: index >= 0 ? index : null, files: m.files, linkable: m.linkable, recorded: m.recorded };
       });
+      // A done update's meetings name their speakers on their own folder: only one that has it.
+      if (current.status === 'done') {
+        for (const h of held_meetings) {
+          const m = heldMeetings(current).find((x) => x.id === h.id)!;
+          h.has_folder = m.recorded && (await folderOf(workspaceService.getWorkspacePath(), current, m).catch(() => null))?.state === 'ok';
+        }
+      }
       return { ...current, proposals, material_files, materials_folder, transcripts, held_meetings, ...(correction_review ? { correction_review } : {}), ...(follow_up_problem !== undefined ? { follow_up_problem } : {}) };
     });
   }

@@ -82,11 +82,15 @@ assert.deepEqual(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'confi
 assert.equal(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'rejected')], choiceOf, proposals, new Set(['P-01', 'P-02', 'P-03'])), null, 'nothing folded away: approve as before');
 assert.deepEqual(approveNeedsWholeView(null, allRecords, choiceOf, [], new Set()), null, 'no certain record: every record is on the page');
 
-// "Name speakers" on a record opens its queued meeting's page, also while the update waits for review.
-assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0), meeting('MQ-2026-0002', 1)], 1), '/meetings/MQ-2026-0002');
-assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0), meeting('MQ-2026-0002', 0)], 0), null, 'two meetings claim the record: not certain');
-assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0)], 1), null, 'a record no meeting is linked to');
-assert.equal(nameSpeakersHref([meeting('M-01', 0, [], false)], 0), null, 'a record-only meeting has no recordings to name');
-assert.equal(nameSpeakersHref([meeting('CU-2026-0003-M-01', 0)], 0), null, 'an imported meeting: no queued recordings');
+// "Names on the transcript" on a record opens its queued meeting's page, also while the update waits for review.
+const rec2 = (id: string, index: number, over: Partial<HeldMeetingView> = {}): HeldMeetingView => ({ ...meeting(id, index), recorded: true, ...over });
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0), rec2('MQ-2026-0002', 1)], 1, 'in_review'), '/meetings/MQ-2026-0002');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0), rec2('MQ-2026-0002', 0)], 0, 'in_review'), null, 'two meetings claim the record: not certain');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0)], 1, 'in_review'), null, 'a record no meeting is linked to');
+assert.equal(nameSpeakersHref([rec2('M-01', 0, { linkable: false })], 0, 'in_review'), null, 'a record-only meeting has no recordings to name');
+assert.equal(nameSpeakersHref([rec2('CU-2026-0003-M-01', 0)], 0, 'in_review'), null, 'an imported meeting: no queued recordings');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0, { recorded: false })], 0, 'in_review'), null, 'notes only: nothing to name on its page');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0)], 0, 'done'), null, 'done without a folder of its own: nothing to name');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0, { has_folder: true })], 0, 'done'), '/meetings/MQ-2026-0001', 'done: named on its folder');
 
 console.log('meeting focus: ok');
