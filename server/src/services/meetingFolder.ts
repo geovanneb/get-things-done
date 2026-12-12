@@ -34,6 +34,8 @@ const MANIFEST = 'meeting.json';
 const FIRST_VERSION = 'v1';
 const VERSION_ID = /^v\d{1,4}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+/** The speaker model's id (SPEAKER_MODEL in transcriptionModels.ts, not imported here to keep this module light). */
+export const SPEAKER_MODEL_ID = 'speaker-detection';
 /** A folder being written that a crash left behind is removed after this long, never sooner: it may still be in use. */
 const STALE_DRAFT_MS = 10 * 60 * 1000;
 
@@ -213,10 +215,13 @@ function parseManifest(raw: string, id: string): FolderManifest | string {
       const from = fileList([v['from']]);
       if (!from || typeof v['model'] !== 'string' || typeof v['language'] !== 'string') return 'a version in meeting.json is damaged';
       const speakers = parseVersionSpeakers(v['speakers'], files);
-      const onlySpeakers = v['only_speakers'] === true && typeof v['base'] === 'string' && VERSION_ID.test(v['base']);
+      // Made by Find speakers again: marked so, or (rewritten by an older dashboard, which drops the mark) made with the
+      // speaker model, which no transcription uses.
+      const onlySpeakers = v['only_speakers'] === true || v['model'] === SPEAKER_MODEL_ID;
+      const base = typeof v['base'] === 'string' && VERSION_ID.test(v['base']) ? v['base'] : undefined;
       versions.push({
         id: v['id'], at: v['at'], made_from: 'transcription', files, model: v['model'], language: v['language'], from: from[0]!,
-        ...(onlySpeakers ? { only_speakers: true as const, base: v['base'] as string } : {}), ...(speakers ? { speakers } : {}),
+        ...(onlySpeakers ? { only_speakers: true as const, ...(base ? { base } : {}) } : {}), ...(speakers ? { speakers } : {}),
       });
     } else if (v['made_from'] === 'correction') {
       if (typeof v['correction'] !== 'string' || !/^CU-\d{4}-\d{4}$/.test(v['correction']) || typeof v['base'] !== 'string' || !VERSION_ID.test(v['base'])) return 'a version in meeting.json is damaged';
@@ -250,7 +255,9 @@ function parseRequest(raw: unknown, audio: { name: string }[]): TranscribeReques
   const owner = o['owner'] && typeof o['owner'] === 'object' ? o['owner'] as Record<string, unknown> : null;
   return {
     file, transcript, model, language, speakers: o['speakers'], status, requested_at: at,
-    ...(o['only'] === 'speakers' && str('base') && VERSION_ID.test(str('base')!) ? { only: 'speakers' as const, base: str('base')! } : {}),
+    // Find speakers again; also a request an older dashboard rewrote without `only` while it named the speaker model.
+    ...(o['only'] === 'speakers' || model === SPEAKER_MODEL_ID ? { only: 'speakers' as const } : {}),
+    ...((o['only'] === 'speakers' || model === SPEAKER_MODEL_ID) && str('base') && VERSION_ID.test(str('base')!) ? { base: str('base')! } : {}),
     ...(str('request_id') ? { request_id: str('request_id')! } : {}),
     ...(str('generation') ? { generation: str('generation')! } : {}),
     ...(owner && typeof owner['pid'] === 'number' && typeof owner['token'] === 'string' ? { owner: { pid: owner['pid'], token: owner['token'] } } : {}),

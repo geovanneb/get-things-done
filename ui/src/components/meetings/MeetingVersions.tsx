@@ -8,7 +8,7 @@ import Notice from '@/components/common/Notice';
 import { Select } from '@/components/common/Input';
 import { TranscriptionBar } from '@/components/meetings/TranscriptionBar';
 import { transcriptionView } from '@/utils/transcriptionProgress';
-import { transcriptionTitle, versionLine } from '@/utils/meetingVersions';
+import { transcriptionBody, transcriptionTitle, versionLine } from '@/utils/meetingVersions';
 import type { MeetingDetail, MeetingDigest } from '@/types';
 
 /**
@@ -71,7 +71,8 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
   }
   // The same wording and bar as the Meetings list (see transcriptionProgress.ts). Only this dashboard's job has progress.
   const view = t.status === 'running' && p ? transcriptionView(p, Date.now()) : null;
-  const progress = (view?.phase === 'transcribing' || (t.only_speakers && view?.phase === 'speakers')) && view.percent !== null ? ` ${view.percent}%` : '';
+  // The percent of transcribing goes in the title; finding speakers says its own under it, once.
+  const progress = view?.phase === 'transcribing' && view.percent !== null ? ` ${view.percent}%` : '';
   return (
     <Notice tone="info" title={transcriptionTitle(tr, t, model, progress)}
       action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('meetingVersions.stop')}</Button>}>
@@ -81,7 +82,7 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
           <TranscriptionBar percent={view.percent} spoken={view.spoken} width={200} />
         </span>
       )}
-      {t.status === 'running' ? tr('meetingVersions.whenItIsDoneIt') : tr('meetingVersions.itStartsWhenTheMeetings')}
+      {transcriptionBody(tr, t)}
     </Notice>
   );
 }

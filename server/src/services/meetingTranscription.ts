@@ -786,12 +786,14 @@ export class MeetingTranscriptionService {
       // The very request listed: one stopped and asked for again meanwhile is not claimed on this one's behalf.
       const identity = requestIdentity(w.request);
       const onlySpeakers = w.request.only === 'speakers';
-      // Find speakers again needs only the speaker model.
+      // Find speakers again needs only the speaker model. Its request keeps the transcription model it names (for an
+      // older dashboard, which knows no `only` and transcribes again in full): the claim leaves it as it is.
       const model = onlySpeakers ? SPEAKER_MODEL.id : await runnableModel(w.request.model);
+      const recorded = onlySpeakers ? w.request.model : model;
       const generation = randomUUID();
       const token = randomUUID();
       if (!await this.models.installedPath(model)) {
-        if (await claimTranscription(ws, w.id, identity, { generation, token, model, language: w.request.language })) {
+        if (await claimTranscription(ws, w.id, identity, { generation, token, model: recorded, language: w.request.language })) {
           try {
             await failTranscription(ws, w.id, { generation, token }, onlySpeakers
               ? 'The speaker model is not downloaded: download it in Settings > Transcription, then try again.'
@@ -805,12 +807,13 @@ export class MeetingTranscriptionService {
         continue;
       }
       const use = onlySpeakers ? { model, language: w.request.language, changes: [] as LanguageChange[] } : { model, ...languagesFor(model, w.request.language) };
-      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: use.model, language: use.language });
+      const claimed = await claimTranscription(ws, w.id, identity, { generation, token, model: onlySpeakers ? recorded : use.model, language: use.language });
       if (!claimed) continue;
-      if (claimed.only === 'speakers' && claimed.base) {
+      if (claimed.only === 'speakers') {
         return {
           meeting: w.id, file: claimed.file, generation, token, abort: new AbortController(), lock, model: use.model, language: use.language, changes: [],
-          speakers: true, frees, workspace: ws, only: { base: claimed.base },
+          // The claim names the base: the version asked on, or for a request that lost it, the one shown when claimed.
+          speakers: true, frees, workspace: ws, only: { base: claimed.base! },
           folder: { dir: w.dir, audio: path.join(path.dirname(w.audio), claimed.file), transcript: claimed.transcript },
           progress: startProgress(w.id, claimed.file),
         };

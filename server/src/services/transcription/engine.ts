@@ -8,6 +8,7 @@ import { readWavFormat } from './wav';
 import { whisperHelperPath } from './whisperHelper';
 import type { LanguageChange } from './languages';
 import type { SpeakerTurn } from './parts';
+import { MAX_SPEAKER_SECONDS } from './relabel';
 import { cleanIntervals, secondsOf, type Interval } from './voices';
 import type { EngineModel, HeardVoiceReply, WorkerControl, WorkerReply, WorkerRequest } from './protocol';
 
@@ -93,8 +94,6 @@ const CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const transcriptionTimeout = (seconds: number) => Math.max(10 * 60 * 1000, seconds * 1000 * 6);
 /** Finding speakers takes about a tenth of the recording; a job at its length is stuck. */
 const speakerTimeout = (seconds: number) => Math.max(10 * 60 * 1000, seconds * 1000);
-/** Longest recording whose speakers are looked for: its audio is held in memory whole. */
-const MAX_SPEAKER_SECONDS = 4 * 3600;
 
 let busy = false;
 /** `free`: the one-job slot was given back, so whatever waited for it can start. */

@@ -1208,6 +1208,8 @@ export interface MeetingSource {
   retranscribable?: boolean;
   /** Its speakers can be found again: the transcript shown now was made from it on this computer (#481). */
   speakers_again?: boolean;
+  /** Why it is offered but cannot run now: the speaker model is not downloaded, or the recording is too long. */
+  speakers_again_blocked?: 'speaker_model' | 'too_long' | null;
   missing: string | null;
 }
 

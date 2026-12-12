@@ -7,7 +7,7 @@ import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
 import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
-import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestIdentity, requestTranscription, speakersAgainProblem, type OriginalSeed } from './meetingVersions';
+import { chooseVersion, nameOriginalSpeakers, openSuggestions, readVersionFile, requestIdentity, requestTranscription, speakersAgainCheck, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
@@ -94,6 +94,11 @@ export interface MeetingSource {
    * computer, so new labels can go on its lines.
    */
   speakers_again: boolean;
+  /**
+   * Why Find speakers again is offered but cannot run now: `speaker_model`, the speaker model is not downloaded;
+   * `too_long`, the recording is longer than speaker detection takes. Null when it can.
+   */
+  speakers_again_blocked: 'speaker_model' | 'too_long' | null;
   /** Why it is not here, when it is not. */
   missing: string | null;
 }
@@ -404,18 +409,26 @@ export class MeetingHistoryService {
           playable: kind === 'recording' && !deleted && present.has(file),
           retranscribable: kind === 'recording' && !deleted && present.has(file) && Boolean(folder?.manifest.audio.some((a) => a.name === file)),
           speakers_again: false,
+          speakers_again_blocked: null,
           missing: isPresent ? null : why(names),
         };
       });
     // A recording whose audio left the queue without going into the digest (Keep recordings off).
     const digest = meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id) : undefined;
     for (const r of digest?.recordings ?? []) {
-      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, speakers_again: false, missing: 'Removed when it went into the digest (Keep recordings is off).' });
+      if (r.file === null) sources.push({ file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false, speakers_again: false, speakers_again_blocked: null, missing: 'Removed when it went into the digest (Keep recordings is off).' });
     }
-    // Find speakers again only where the transcript shown now was made from that very recording.
+    // Find speakers again only where the transcript shown now was made from that very recording; offered but not yet
+    // possible without the speaker model, and never for a recording longer than speaker detection takes.
+    let speakerModel: boolean | null = null;
     for (const s of sources) {
       const audio = s.retranscribable && folder ? folder.manifest.audio.find((a) => a.name === s.file) : undefined;
-      if (audio) s.speakers_again = !await speakersAgainProblem(folder!, audio, transcriptOf(update, s.file)).catch(() => 'unreadable');
+      if (!audio) continue;
+      const check = await speakersAgainCheck(folder!, audio, transcriptOf(update, s.file), true).catch(() => null);
+      if (!check || (check.problem && !check.too_long)) continue;
+      speakerModel ??= Boolean(await new TranscriptionModelService().installedPath(SPEAKER_MODEL.id).catch(() => null));
+      s.speakers_again = true;
+      s.speakers_again_blocked = check.too_long ? 'too_long' : speakerModel ? null : 'speaker_model';
     }
     const order = { transcript: 0, notes: 1, recording: 2, file: 3 };
     sources.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
@@ -536,14 +549,20 @@ export class MeetingHistoryService {
    */
   private async findSpeakersAgain(id: string, asked: string, only: unknown): Promise<void> {
     if (only !== 'speakers') throw httpError(400, 'Invalid only: use speakers');
-    if (!await new TranscriptionModelService().installedPath(SPEAKER_MODEL.id).catch(() => null)) {
-      throw httpError(409, 'The speaker model is not downloaded: download it in Settings > Transcription first');
-    }
+    // The meeting and its recording first, so a deleted or unknown one says so whatever is downloaded.
     const { update, meeting } = await this.held(id);
     if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
     if (!meeting.files.includes(asked) || !AUDIO_EXTENSIONS.has(path.extname(asked).toLowerCase())) throw httpError(404, 'No such recording in this meeting');
-    const transcript = transcriptOf(update, asked);
-    await requestTranscription(workspace.getWorkspacePath(), id, { file: asked, transcript, model: SPEAKER_MODEL.id, language: 'auto', speakers: true, only: 'speakers' });
+    const models = new TranscriptionModelService();
+    if (!await models.installedPath(SPEAKER_MODEL.id).catch(() => null)) {
+      throw httpError(409, 'The speaker model is not downloaded: download it in Settings > Transcription first');
+    }
+    // The request names a real transcription model and language: this dashboard runs only speaker detection, while an
+    // older one, which knows no `only`, transcribes again in full with them instead of failing.
+    const settings = await models.readSettings();
+    await requestTranscription(workspace.getWorkspacePath(), id, {
+      file: asked, transcript: transcriptOf(update, asked), model: await runnableModel(settings.model), language: settings.language, speakers: true, only: 'speakers',
+    });
   }
 
   async chooseVersion(id: string, version: unknown): Promise<void> {
