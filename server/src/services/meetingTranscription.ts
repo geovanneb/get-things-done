@@ -123,6 +123,8 @@ interface Job { meeting: string; file: string; generation: string; token: string
   folder?: { dir: string; audio: string; transcript: string } }
 /** The job this dashboard runs; null when none. */
 let active: Job | null = null;
+/** Transcribe again jobs stopped after they were claimed but before they became the active job: they end at once. */
+const stoppedBeforeStart = new Set<string>();
 /** Checks still choosing a job; tests wait for them too. */
 let ticking = 0;
 /** Recordings whose live transcript is about to start: no transcription starts meanwhile. */
@@ -305,7 +307,7 @@ export class MeetingTranscriptionService {
             if (job!.folder) setAside.set(path.join(job!.folder.dir, job!.file), Date.now() + SET_ASIDE_MS);
             console.error(`[transcription] ${job!.meeting}/${job!.file}: ${err.message}`);
           });
-          if (job.folder) endTranscriptionJob(job.generation);
+          if (job.folder) { endTranscriptionJob(job.generation); stoppedBeforeStart.delete(job.generation); }
           job = null;
         }
       } finally {
@@ -313,6 +315,7 @@ export class MeetingTranscriptionService {
       }
       if (!job) return;
       active = job;
+      if (job.folder && stoppedBeforeStart.delete(job.generation)) job.abort.abort();
       // Other dashboards see the job from its first step on, however long that step lasts.
       this.saveProgress(job, true);
     } finally {
@@ -814,12 +817,14 @@ export class MeetingTranscriptionService {
 
   /** Stops a Transcribe again of a reviewed meeting, or clears one that failed. Nothing it made is kept. */
   async stopFolder(meetingId: string): Promise<void> {
-    // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
-    // that started after.
+    // The job is named by the request taken away, read under the meeting's lock: a job claimed just before is still
+    // stopped, even when it is not this dashboard's active job yet, and never one of the same id elsewhere.
     const ws = new WorkspaceService().getWorkspacePath();
-    const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId);
-    if (job && active === job) job.abort.abort();
+    await cancelTranscription(ws, meetingId, (request) => {
+      if (request.status !== 'running' || !request.generation || request.owner?.pid !== process.pid) return;
+      if (active?.folder && active.generation === request.generation) active.abort.abort();
+      else stoppedBeforeStart.add(request.generation);
+    });
   }
 
   /** How far the Transcribe again of this workspace's `meetingId` got, when this dashboard runs it. */
