@@ -61,7 +61,8 @@
     "test:problem-fix": "tsx src/utils/problemFix.test.ts",
     "test:process-now": "tsx src/utils/processNow.test.ts",
     "test:assistant-accounts": "tsx src/utils/assistantAccounts.test.ts",
-    "test:format": "tsx src/utils/format.test.ts"
+    "test:format": "tsx src/utils/format.test.ts",
+    "test:voice-settings": "tsx src/components/settings/VoiceSettings.test.tsx"
   },
   "dependencies": {
     "date-fns": "^3.6.0",

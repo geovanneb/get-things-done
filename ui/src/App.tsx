@@ -115,6 +115,8 @@ function AppRoutes() {
           <Route path="agent-floor" element={<AgentFloorView />} />
           <Route path="profile" element={<ProfileView />} />
           <Route path="settings" element={<SettingsView />} />
+          {/* A part of Settings, such as /settings/voices from the Meetings page: the same page, scrolled there. */}
+          <Route path="settings/:section" element={<SettingsView />} />
           {/* The component showcase (docs/design-system.md). Not in the sidebar. */}
           <Route path="design-system" element={<DesignSystemView />} />
           <Route path="*" element={<Navigate to="/situation" replace />} />

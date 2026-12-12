@@ -10,8 +10,8 @@ minor versions may include breaking changes.
 
 ### Added
 
-- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and in Settings under Recognize
-  known voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
+- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and at the top of Settings >
+  Voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
   their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
   voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
   little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
@@ -24,6 +24,15 @@ minor versions may include breaking changes.
   that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
+
+### Changed
+
+- **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
+  someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in plain
+  words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
+  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section. Settings > Transcription
+  keeps the speaker model and points there. Any part of Settings can now be linked as `/settings/<part>`; `#part`
+  links keep working.
 
 ### Fixed
 

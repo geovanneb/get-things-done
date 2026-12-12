@@ -7,6 +7,7 @@ import { useApi } from '@/hooks/useApi';
 import { useAppState, useDataVersion } from '@/store';
 import { formatDate } from '@/utils/format';
 import { namingSourceKey } from '@/utils/speakerLabels';
+import { settingsPath } from '@/utils/settingsSections';
 import { readNotNow, saveNotNow, visibleVoices, voiceToLearnUrls } from '@/utils/voicesToLearn';
 import { personWords } from '@/utils/voiceprints';
 import type { VoiceToLearn, VoicesToLearn as VoicesToLearnView } from '@/types';
@@ -19,7 +20,7 @@ import { NamingDataProvider, NamingRow, SpeakerNamingProvider } from './SpeakerN
  * the meeting page's; the rows share one read of the people and the voices, and one clip plays at a time. A voice
  * learned leaves the list. Shows nothing while Recognize known voices is off or there is nothing to learn.
  */
-export function VoicesToLearn({ headingLevel = 2 }: { headingLevel?: 2 | 3 }) {
+export function VoicesToLearn({ headingLevel = 2, manageLink = false }: { headingLevel?: 2 | 3; manageLink?: boolean }) {
   const { t } = useLanguage();
   const { workspace } = useAppState();
   const workspaceKey = workspace?.path ?? 'default';
@@ -41,7 +42,8 @@ export function VoicesToLearn({ headingLevel = 2 }: { headingLevel?: 2 | 3 }) {
     window.setTimeout(() => list.current?.focus(), 0);
   };
   return (
-    <Card title={t('voicesToLearn.title')} description={t('voicesToLearn.description')} padding="none" headingLevel={headingLevel}>
+    <Card title={t('voicesToLearn.title')} description={t('voicesToLearn.description')} padding="none" headingLevel={headingLevel}
+      actions={manageLink ? <VoicesToLearnManageLink /> : undefined}>
       <NamingDataProvider>
         <ul ref={list} tabIndex={-1} className="gtd-list" aria-label={t('voicesToLearn.title')}>
           {shown.map((item) => <VoiceRow key={`${item.ref}|${namingSourceKey(item.source)}`} item={item} onChanged={refetch} onNotNow={() => putOff(item)} />)}
@@ -77,4 +79,10 @@ function VoiceRow({ item, onChanged, onNotNow }: { item: VoiceToLearn; onChanged
       </div>
     </li>
   );
+}
+
+/** On the Meetings page: the way to every voice setting, Settings > Voices. */
+export function VoicesToLearnManageLink() {
+  const { t } = useLanguage();
+  return <Link to={settingsPath('voices')} className="gtd-link">{t('voicesToLearn.manageVoices')}</Link>;
 }

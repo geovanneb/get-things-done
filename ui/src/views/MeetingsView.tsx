@@ -176,7 +176,7 @@ export default function MeetingsView() {
         </Card>
       )}
       {data && <AutoPrepareCard job={data} onChanged={changed} />}
-      <VoicesToLearn />
+      <VoicesToLearn manageLink />
       <MeetingsList job={data ?? null} history={history ?? null} error={error ?? historyError} retention={retention} onChanged={changed}
         actions={data && <DigestNow job={data} onDone={changed} />} />
       <Outlet context={{ job: data ?? null, retention, onChanged: changed } satisfies MeetingsOutlet} />
