@@ -624,3 +624,35 @@ test('a GPU model live: no text and no success before its load report says Metal
   assert.equal(metal.segments.length, 1);
   assert.ok(metal.result.ok, 'on Metal it follows as usual');
 });
+
+test('Find speakers again runs only the speakers job in the slot, and says when the speaker model is missing', async (t) => {
+  const dir = await tmp(t);
+  const script = path.join(dir, 'worker.cjs');
+  await fsp.writeFile(script, `process.on('message', (m) => { if (m.type !== 'speakers') { process.exit(3); } process.send({ type: 'progress', done: 1, total: 2 }); process.send({ type: 'turns', turns: [{ start: 0, end: 1, speaker: 1 }] }); process.send({ type: 'done', seconds: 1, segments: 0 }); });`);
+  const seen: string[] = [];
+  const launcher: WorkerLauncher = () => { seen.push(String(TranscriptionEngine.isBusy())); return fork(script, [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }); };
+  let installed: string | null = dir;
+  const models = { lease: async () => async () => {}, installedPath: async () => installed } as unknown as TranscriptionModelService;
+  const engine = new TranscriptionEngine(models, launcher);
+  const wav = path.join(dir, 'a.wav');
+  const data = Buffer.alloc(32_000);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'ascii');
+  head.write('fmt ', 12, 'ascii'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
+  await fsp.writeFile(wav, Buffer.concat([head, data]));
+
+  const phases: string[] = [];
+  const found = await engine.findSpeakers(wav, { onPhase: (p, done, total) => phases.push(`${p}${done !== undefined ? ` ${done}/${total}` : ''}`) });
+  assert.deepEqual(found.turns, [{ start: 0, end: 1, speaker: 1 }]);
+  assert.equal(found.seconds, 1);
+  assert.deepEqual(phases, ['speakers', 'speakers 1/2']);
+  assert.deepEqual(seen, ['true'], 'one worker, in the slot');
+  assert.equal(TranscriptionEngine.isBusy(), false);
+
+  installed = null;
+  await assert.rejects(engine.findSpeakers(wav), (err: { statusCode?: number; message: string }) => err.statusCode === 409 && /speaker model is not downloaded/.test(err.message));
+  assert.equal(TranscriptionEngine.isBusy(), false, 'the slot is given back');
+  assert.equal(seen.length, 1, 'nothing ran');
+});

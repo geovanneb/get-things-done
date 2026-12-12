@@ -287,6 +287,40 @@ export class TranscriptionEngine {
     }
   }
 
+  /**
+   * Find speakers again (#481): only who spoke when in a recording, with no transcription. A job of its own in the
+   * one-job slot, holding the speaker model's lease until its worker has exited. Unlike in `transcribeWithSpeakers`, a
+   * failure here is the job's failure: finding speakers is all it does.
+   */
+  async findSpeakers(wav: string, options: Pick<TranscribeOptions, 'signal' | 'onPhase' | 'identify'> = {}): Promise<{ turns: SpeakerTurn[]; heard: HeardVoiceReply[]; seconds: number }> {
+    if (closing) throw httpError(503, 'The dashboard is shutting down');
+    if (busy) throw Object.assign(httpError(409, 'A transcription is already running; wait for it to finish'), { engineBusy: true });
+    busy = true;
+    let release: (() => Promise<void>) | null = null;
+    try {
+      release = await this.models.lease(SPEAKER_MODEL.id);
+      const dir = await this.models.installedPath(SPEAKER_MODEL.id);
+      if (!dir) throw httpError(409, 'The speaker model is not downloaded: download it in Settings > Transcription, then try again');
+      const format = await readWavFormat(wav);
+      if (format.duration > MAX_SPEAKER_SECONDS) throw new Error('The recording is too long for speaker detection');
+      let turns: SpeakerTurn[] = [];
+      let heard: HeardVoiceReply[] = [];
+      options.onPhase?.('speakers');
+      await this.run({
+        type: 'speakers', wav, segmentation: path.join(dir, SPEAKER_MODEL.files[0]!.name), embedding: path.join(dir, SPEAKER_MODEL.files[1]!.name),
+        threads: Math.max(1, Math.min(8, os.availableParallelism() - 1)), ...(options.identify ? { identify: true } : {}),
+      }, speakerTimeout(format.duration), (reply) => {
+        if (reply.type === 'progress') options.onPhase?.('speakers', reply.done, reply.total);
+        if (reply.type === 'turns') turns = reply.turns;
+        if (reply.type === 'voices') heard = reply.voices;
+      }, options.signal, undefined, true);
+      return { turns, heard, seconds: format.duration };
+    } finally {
+      free();
+      await release?.().catch(() => {});
+    }
+  }
+
   private async prepare(wav: string, id: string): Promise<{ id: string; model: EngineModel; format: Awaited<ReturnType<typeof readWavFormat>> }> {
     return { id, model: await this.engineModel(id), format: await readWavFormat(wav) };
   }

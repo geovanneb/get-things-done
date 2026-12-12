@@ -58,6 +58,11 @@ export interface FolderVersion {
    * the changes), so finishing again after a crash finds this version instead of writing another. Absent on older ones.
    */
   receipt?: string;
+  /**
+   * A transcription only: made by Find speakers again (#481), which kept the words of `base`'s transcript and only put
+   * new speaker labels on its lines. `model` is then the speaker model.
+   */
+  only_speakers?: true;
   /** A transcription only, made with speakers told apart: who speaks in its transcript (see VersionSpeakers). */
   speakers?: VersionSpeakers;
   /** The reviewed version only: the speakers of each recording's original transcript (see OriginalSpeakers). */
@@ -146,6 +151,13 @@ export interface TranscribeRequest {
   model: string;
   language: string;
   speakers: boolean;
+  /**
+   * `speakers`: Find speakers again (#481): only speaker detection, its labels put on the lines of `base`'s transcript.
+   * An older dashboard leaves it out and transcribes again in full.
+   */
+  only?: 'speakers';
+  /** With `only`: the version whose transcript gets the new labels (the current one when it was asked for). */
+  base?: string;
   status: 'pending' | 'running' | 'failed';
   requested_at: string;
   /** Names this request among others of the meeting: a claim must find the very one it chose. Absent on older ones. */
@@ -201,7 +213,11 @@ function parseManifest(raw: string, id: string): FolderManifest | string {
       const from = fileList([v['from']]);
       if (!from || typeof v['model'] !== 'string' || typeof v['language'] !== 'string') return 'a version in meeting.json is damaged';
       const speakers = parseVersionSpeakers(v['speakers'], files);
-      versions.push({ id: v['id'], at: v['at'], made_from: 'transcription', files, model: v['model'], language: v['language'], from: from[0]!, ...(speakers ? { speakers } : {}) });
+      const onlySpeakers = v['only_speakers'] === true && typeof v['base'] === 'string' && VERSION_ID.test(v['base']);
+      versions.push({
+        id: v['id'], at: v['at'], made_from: 'transcription', files, model: v['model'], language: v['language'], from: from[0]!,
+        ...(onlySpeakers ? { only_speakers: true as const, base: v['base'] as string } : {}), ...(speakers ? { speakers } : {}),
+      });
     } else if (v['made_from'] === 'correction') {
       if (typeof v['correction'] !== 'string' || !/^CU-\d{4}-\d{4}$/.test(v['correction']) || typeof v['base'] !== 'string' || !VERSION_ID.test(v['base'])) return 'a version in meeting.json is damaged';
       if (v['receipt'] !== undefined && (typeof v['receipt'] !== 'string' || !/^[0-9a-f]{64}$/.test(v['receipt']))) return 'a version in meeting.json is damaged';
@@ -234,6 +250,7 @@ function parseRequest(raw: unknown, audio: { name: string }[]): TranscribeReques
   const owner = o['owner'] && typeof o['owner'] === 'object' ? o['owner'] as Record<string, unknown> : null;
   return {
     file, transcript, model, language, speakers: o['speakers'], status, requested_at: at,
+    ...(o['only'] === 'speakers' && str('base') && VERSION_ID.test(str('base')!) ? { only: 'speakers' as const, base: str('base')! } : {}),
     ...(str('request_id') ? { request_id: str('request_id')! } : {}),
     ...(str('generation') ? { generation: str('generation')! } : {}),
     ...(owner && typeof owner['pid'] === 'number' && typeof owner['token'] === 'string' ? { owner: { pid: owner['pid'], token: owner['token'] } } : {}),

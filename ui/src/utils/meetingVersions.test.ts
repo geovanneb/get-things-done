@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+// Catalogs imported statically: loading them by language at run time breaks under tsx on Node 20.
+import { translator } from '../../../server/src/i18n/messages';
+import { en } from '../../../server/src/i18n/en';
+import * as jaModule from '../../../server/src/i18n/ja';
+import { canFindSpeakersAgain, stopTranscriptionUrl, transcriptionTitle, versionLine } from './meetingVersions';
+import type { MeetingDetail } from '@/types';
+import type { Catalog } from '../../../server/src/i18n/messages';
+
+// tsx may hand the default export over wrapped once more, depending on the module format it loads it in.
+const jaRaw = (jaModule as unknown as { default: Catalog | { default: Catalog } }).default;
+const ja: Catalog = 'default' in jaRaw ? (jaRaw as { default: Catalog }).default : jaRaw;
+
+const t = translator(en);
+const detail = { versions: [{ id: 'v1', at: '', made_from: 'review', model: null, correction: null, current: true }] } as unknown as Pick<MeetingDetail, 'versions'>;
+
+// Offered only where the transcript shown was made from the recording, on a meeting with versions, never when deleted.
+assert.equal(canFindSpeakersAgain({ retranscribable: true, speakers_again: true }, detail, false), true);
+assert.equal(canFindSpeakersAgain({ retranscribable: true, speakers_again: false }, detail, false), false, 'a transcript from elsewhere');
+assert.equal(canFindSpeakersAgain({ retranscribable: false, speakers_again: true }, detail, false), false, 'no kept recording');
+assert.equal(canFindSpeakersAgain({ retranscribable: true, speakers_again: true }, { versions: [] }, false), false, 'no folder');
+assert.equal(canFindSpeakersAgain({ retranscribable: true, speakers_again: true }, detail, true), false, 'deleted');
+
+// Stop and Dismiss name the request the page showed.
+assert.equal(stopTranscriptionUrl('MQ-2026-0003', { request_id: 'a b' }), '/api/meetings/MQ-2026-0003/transcriptions?request=a%20b');
+assert.equal(stopTranscriptionUrl('MQ-2026-0003', { request_id: null }), '/api/meetings/MQ-2026-0003/transcriptions', 'an older request without an id');
+assert.equal(stopTranscriptionUrl('MQ-2026-0003', null), '/api/meetings/MQ-2026-0003/transcriptions');
+
+// A version made by Find speakers again says so instead of naming a transcription model.
+assert.equal(versionLine(t, { made_from: 'transcription', model: 'speaker-detection', correction: null, only_speakers: true }, {}, '12 Dec'), 'Speakers found again, 12 Dec');
+assert.equal(versionLine(t, { made_from: 'transcription', model: 'base', correction: null, only_speakers: false }, { base: 'Whisper Base' }, '12 Dec'), 'Whisper Base, 12 Dec');
+assert.equal(versionLine(t, { made_from: 'review', model: null, correction: null }, {}, '1 Dec'), 'As reviewed, 1 Dec');
+
+// The notice says what runs.
+assert.equal(transcriptionTitle(t, { status: 'running', only_speakers: true }, 'speaker-detection', ' 40%'), 'Finding speakers again 40%');
+assert.equal(transcriptionTitle(t, { status: 'pending', only_speakers: true }, 'speaker-detection', ''), 'Waiting to find speakers again');
+assert.equal(transcriptionTitle(t, { status: 'failed', only_speakers: true }, 'speaker-detection', ''), 'The speakers were not found again.');
+assert.equal(transcriptionTitle(t, { status: 'running', only_speakers: false }, 'Whisper Base', ''), 'Transcribing again with Whisper Base');
+assert.equal(transcriptionTitle(translator(ja, 'ja'), { status: 'pending', only_speakers: true }, '', ''), '話者の再検出を待っています', 'in the interface language');
+
+// Every catalog has the new words.
+for (const key of ['meetingVersions.findSpeakersAgain', 'meetingVersions.findSpeakersAgainHint', 'meetingVersions.speakersFoundAgain'] as const) assert.ok(en[key] && ja[key], key);
+
+console.log('meetingVersions: ok');
