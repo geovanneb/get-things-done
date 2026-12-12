@@ -15,6 +15,10 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+- **Stop and save no longer stays on "Saving…" forever when the server cannot be reached.** It still keeps trying
+  through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
+  trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
+  reached; the unsent part is never reported as saved. **Discard** works while saving too.
 
 ## [1.1.0] - 2026-12-11
 
