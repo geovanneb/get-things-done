@@ -1103,3 +1103,11 @@ test('voices to learn is read only: a workspace without a people folder gets non
   assert.deepEqual(await service.toLearn(), { enabled: true, items: [] });
   assert.deepEqual(await fsp.readdir(ws, { recursive: true }), before, 'nothing was made in the workspace');
 });
+
+test('the consent the dashboard shows in every language is the wording the server records', async () => {
+  const { en } = await import('../src/i18n/en');
+  const { CONSENT_VERSION, consentText } = await import('../src/services/voiceprints/store');
+  // The dashboard translates version 1 (LOCALIZED_CONSENT_VERSION in ui/src/utils/voiceprints.ts); a new wording needs new translations.
+  assert.equal(CONSENT_VERSION, 1);
+  assert.equal(en['speakerNaming.personAgreed'], consentText('{person}'));
+});

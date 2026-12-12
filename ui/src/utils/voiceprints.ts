@@ -50,6 +50,21 @@ export function voiceTag(v: Pick<RememberedVoice, 'damaged' | 'stakeholder' | 's
 /** The consent wording for one person (the server sends it with `{person}` for the name). */
 export const consentFor = (text: string, person: string): string => text.split('{person}').join(person);
 
+/** The consent wording this dashboard has in every language; the server's own text is shown for any other version. */
+export const LOCALIZED_CONSENT_VERSION = 1;
+
+/**
+ * What the consent box says: the person agreeing, in the viewer's language, for the wording the server asks
+ * (`consentVersion`), so its meaning is the one recorded; a newer wording than this dashboard knows is shown as sent.
+ */
+export function consentWording({ me, person, consentText, consentVersion, t }: {
+  me: boolean; person: string; consentText: string; consentVersion: number;
+  t: (key: 'speakerNaming.iAgreeThatMyVoice' | 'speakerNaming.personAgreed', vars?: { person: string }) => string;
+}): string {
+  if (me) return t('speakerNaming.iAgreeThatMyVoice');
+  return consentVersion === LOCALIZED_CONSENT_VERSION ? t('speakerNaming.personAgreed', { person }) : consentFor(consentText, person);
+}
+
 /** How much speech, for people: "45 s", "2 min 5 s". */
 export function speechLength(seconds: number): string {
   const s = Math.round(seconds);

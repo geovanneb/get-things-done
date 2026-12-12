@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { compactRowGate, consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourceKey, queueNaming, readTranscript } from './speakerLabels';
-import { speakerEvidence } from './voiceprints';
+import { consentWording, speakerEvidence } from './voiceprints';
 import { transcriptParts, transcriptTurns } from './transcriptReading';
 import { placeBy } from '../components/common/Popover';
 import { loadCatalog, translator } from '../../../server/src/i18n/messages';
@@ -127,6 +127,19 @@ for (const locale of locales) {
     const t = translator(catalog, locale);
     const got = [[0, 1], [1, 1], [1, 2], [2, 2], [0, 0]].map(([named, count]) => t('voiceprints.namedOfSpeakers', { count: count!, named: named! }));
     assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
+    // The consent box and the check before it, in the viewer's language, for another person and for yourself.
+    const say = (key: 'speakerNaming.iAgreeThatMyVoice' | 'speakerNaming.personAgreed', vars?: { person: string }) => (key === 'speakerNaming.personAgreed' ? t(key, { person: vars?.person ?? '' }) : t('speakerNaming.iAgreeThatMyVoice'));
+    const server = 'Kim Park agreed that their voice is remembered on this computer, to suggest their name in transcripts. It stays on this computer and can be forgotten at any time.';
+    const other = consentWording({ me: false, person: 'Kim Park', consentText: '{person} agreed …', consentVersion: 1, t: say });
+    assert.ok(other.includes('Kim Park'), `${locale}: names the person`);
+    if (locale === 'en') assert.equal(other, server, 'English is the wording the server records');
+    else assert.ok(!other.includes('agreed that their voice'), `${locale}: not the English wording`);
+    assert.equal(consentWording({ me: true, person: 'Me', consentText: '', consentVersion: 1, t: say }), t('speakerNaming.iAgreeThatMyVoice'));
+    assert.equal(consentWording({ me: false, person: 'Kim Park', consentText: 'New wording for {person}.', consentVersion: 2, t: say }), 'New wording for Kim Park.', 'a newer wording is shown as sent');
+    for (const key of ['speakerNaming.checkFromSaid', 'speakerNaming.checkFrom'] as const) {
+      const line = t(key, { strong: 'Speaker 2', words: 'Fictional words', person: 'Kim Park' });
+      assert.ok(line.includes('Speaker 2') && line.includes('Kim Park') && (key === 'speakerNaming.checkFrom' || line.includes('Fictional words')), `${locale}: ${key}`);
+    }
   }));
 }
 

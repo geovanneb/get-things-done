@@ -15,7 +15,7 @@ import { compactRowGate, consentStillAllowed, labelTarget, namingLabels, namingS
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
 import {
-  consentFor, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
+  consentWording, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary,
   type SpeakerEvidence, type SpeakerRow, remainingInvitee } from '@/utils/voiceprints';
 import type { MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
@@ -231,7 +231,7 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
         </Popover>
       )}
       {asking && voices && consentAllowed && (
-        <RememberVoiceDialog error={error} row={asking} evidence={text.evidence.get(asking.label)} consentText={voices.consent_text} busy={busy} minSeconds={voices.min_seconds}
+        <RememberVoiceDialog error={error} row={asking} evidence={text.evidence.get(asking.label)} consentText={voices.consent_text} consentVersion={voices.consent_version} busy={busy} minSeconds={voices.min_seconds}
           onCancel={closeConsent}
           onConfirm={() => { if (consentStillAllowed(asking, rows)) void run(async () => { await apiPost('/api/voiceprints', { source, label: asking.label, consent: true, consent_ref: asking.named!.ref }); closeConsent(); }); }} />
       )}
@@ -493,8 +493,8 @@ function useClip(): Clip {
 }
 
 /** Asks for the person's consent before their voice is first remembered. Nothing is saved until it is given. */
-function RememberVoiceDialog({ row, evidence, consentText, busy, minSeconds, onCancel, onConfirm, error }: {
-  row: SpeakerRow; evidence: SpeakerEvidence | undefined; consentText: string; busy: boolean; minSeconds: number; error: string | null; onCancel: () => void; onConfirm: () => void;
+function RememberVoiceDialog({ row, evidence, consentText, consentVersion, busy, minSeconds, onCancel, onConfirm, error }: {
+  row: SpeakerRow; evidence: SpeakerEvidence | undefined; consentText: string; consentVersion: number; busy: boolean; minSeconds: number; error: string | null; onCancel: () => void; onConfirm: () => void;
 }) {
   const { t } = useLanguage();
   const [agreed, setAgreed] = React.useState(false);
@@ -509,15 +509,16 @@ function RememberVoiceDialog({ row, evidence, consentText, busy, minSeconds, onC
       <div className="gtd-stack" style={{ gap: 'var(--space-3)', fontSize: 'var(--text-sm)' }}>
         {error && <Notice tone="critical" title={t('speakerNaming.theVoiceCouldNotBe')}>{error}</Notice>}
         <p style={{ margin: 0 }}>
-          From <strong>{row.label}</strong>{evidence ? <>, who first said &ldquo;{evidence.first.text.slice(0, 80)}{evidence.first.text.length > 80 ? '…' : ''}&rdquo;</> : ''}.
-          Check this is {me ? 'you' : row.named!.name} before you go on.
+          {evidence
+            ? rich(t, 'speakerNaming.checkFromSaid', { strong: <strong>{row.label}</strong>, words: `${evidence.first.text.slice(0, 80)}${evidence.first.text.length > 80 ? '…' : ''}`, person: me ? t('updateDetail.you2') : row.named!.name })
+            : rich(t, 'speakerNaming.checkFrom', { strong: <strong>{row.label}</strong>, person: me ? t('updateDetail.you2') : row.named!.name })}
         </p>
         <p style={{ margin: 0 }}>
           {rich(t, 'speakerNaming.aVoiceIsBiometricData', { label: row.label, minSeconds: minSeconds })}
         </p>
         <label style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--space-2)' }}>
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ marginTop: 3 }} />
-          <span>{me ? t('speakerNaming.iAgreeThatMyVoice') : consentFor(consentText, row.named!.name)}</span>
+          <span>{consentWording({ me, person: row.named!.name, consentText, consentVersion, t: (key, vars) => (key === 'speakerNaming.personAgreed' ? t(key, { person: vars?.person ?? '' }) : t('speakerNaming.iAgreeThatMyVoice')) })}</span>
         </label>
         <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>
           {rich(t, 'speakerNaming.itStaysOnThisComputer', { value: me ? t('speakerNaming.inSettingsTranscription') : t('speakerNaming.onSPage', { name: row.named!.name }) })}
