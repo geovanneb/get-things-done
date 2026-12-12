@@ -69,7 +69,8 @@ minor versions may include breaking changes.
   is kept next to the names of that exact transcript and is refused when the transcript changed meanwhile. Works in
   the queue (carried into the reviewed meeting), on a reviewed meeting's original transcripts and on Transcribe again
   versions, and nowhere names cannot be changed. While a digest waits for review, lines moved in the queue still count,
-  but a line cannot be moved there.
+  but a line cannot be moved there. An older version of the app opening the same workspace forgets moved lines the next
+  time it saves that meeting: the lines go back to the speaker detection gave them.
 
 ### Changed
 

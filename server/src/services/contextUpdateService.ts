@@ -478,7 +478,7 @@ export interface DigestRecording {
   /** It would have been kept for voices, but there was no room: its transcript went into the digest alone. */
   audio_not_kept?: 'no_room';
   /** Lines of its transcript the user moved to another speaker (see LineMove in speakerData.ts). */
-  speaker_moves?: LineMove[];
+  speaker_moves?: (LineMove & { line?: string })[];
 }
 
 /**
@@ -1342,6 +1342,15 @@ function normalizeMeetingUpgrades(value: unknown): MeetingUpgrade[] {
   });
 }
 
+/** A digest's moved lines, each with the line's header as written when it is one (`#3 [00:00:10 → 00:00:14]`). */
+function digestMoves(value: unknown): (LineMove & { line?: string })[] {
+  const raw = Array.isArray(value) ? value : [];
+  return parseLineMoves(value).map((m) => {
+    const line = (raw.find((r) => r && typeof r === 'object' && (r as Record<string, unknown>)['index'] === m.index) as Record<string, unknown> | undefined)?.['line'];
+    return typeof line === 'string' && /^(?:#\d{1,6} )?\[\d\d:\d\d:\d\d → \d\d:\d\d:\d\d\]$/.test(line) ? { ...m, line } : m;
+  });
+}
+
 function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 50).flatMap((entry) => {
@@ -1362,7 +1371,7 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
           ...(typeof o['file'] === 'string' && (o['audio_until'] !== undefined || o['audio_since'] !== undefined)
             ? { audio_until: str(o['audio_until']), audio_since: str(o['audio_since']) } : {}),
           ...(o['audio_not_kept'] === 'no_room' ? { audio_not_kept: 'no_room' as const } : {}),
-          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: parseLineMoves(o['speaker_moves']) } : {}),
+          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: digestMoves(o['speaker_moves']) } : {}),
         }]
         : [];
     }) : [];

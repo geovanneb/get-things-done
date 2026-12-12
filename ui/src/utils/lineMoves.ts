@@ -1,20 +1,13 @@
 import type { LineMove } from '@/types';
+import { lineTextHash } from '../../../server/src/utils/transcriptTurns';
 
 /**
  * Lines of a transcript moved to another speaker by the user (see LineMove in server/src/services/speakerData.ts).
  * The transcript file is never changed: the page applies the moves when it shows the lines and lists the speakers.
  */
 
-/** The same short hash of a line's words as the server's `lineTextHash` (FNV-1a, 32 bits, spaces collapsed). */
-export function lineTextHash(text: string): string {
-  const s = text.trim().replace(/\s+/g, ' ');
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, '0');
-}
+/** The same short hash of a line's words as the server's: one function for both (server/src/utils/transcriptTurns.ts). */
+export { lineTextHash };
 
 /** A line as the page sends it when moving it: its place, its start time and the hash of its words. */
 export interface LineRef { index: number; start: string; text_hash: string }
