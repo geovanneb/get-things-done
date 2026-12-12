@@ -75,7 +75,7 @@ export function MeetingText({ url, names = {}, audio, initialFind = '' }: {
         <span style={{ flex: 1 }} />
         <Button size="sm" variant="secondary" disabled={!loaded}
           onClick={async () => { if (loaded && await copyText(loaded.text)) { setCopied(true); setTimeout(() => setCopied(false), 2000); } }}>
-          {copied ? t('shared.copied') : t('meetingText.copyText')}
+          {copied ? t('shared.copied') : loaded?.turns?.some((p) => p.moved) ? t('meetingText.copyOriginalTranscript') : t('meetingText.copyText')}
         </Button>
         <a href={url} target="_blank" rel="noreferrer" className="gtd-btn gtd-btn--ghost gtd-btn--sm">{t('meetingText.openAsAFile')}</a>
       </div>

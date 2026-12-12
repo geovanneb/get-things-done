@@ -1,5 +1,6 @@
 import { serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
+import type { Translate } from '../../../../server/src/i18n/messages';
 import { rich } from '@/i18n/rich';
 import React from 'react';
 import Badge from '@/components/common/Badge';
@@ -15,7 +16,7 @@ import { speakerChoices } from '@/utils/speakerChoices';
 import { compactRowGate, consentStillAllowed, labelTarget, namingLabels, namingSourceKey, type LabelNaming } from '@/utils/speakerLabels';
 import { useTranscriptText, type TranscriptText } from '@/hooks/useTranscriptText';
 import { transcriptParts } from '@/utils/transcriptReading';
-import { applyLineMoves, labelsOfLines, lineRef, moveTargets, type LineRef, type MovedPart } from '@/utils/lineMoves';
+import { applyLineMoves, labelsOfLines, moveLineBody, moveTargets, type LineMoveBody, type MovedPart } from '@/utils/lineMoves';
 import {
   consentWording, currentSuggestions, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
   type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
@@ -59,7 +60,7 @@ export interface SpeakerNamingOptions {
   /** Lines of this transcript moved to another speaker. */
   moves?: LineMove[];
   /** Moves one line to another speaker (`to`: a label, or `new`), or back to its own one. Without, lines cannot be moved. */
-  onMoveLine?: (line: LineRef, to: string) => Promise<void>;
+  onMoveLine?: (move: LineMoveBody) => Promise<void>;
   onChanged: () => void;
 }
 
@@ -232,7 +233,7 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
     closeLabel: () => setOpened(null),
     canMove: Boolean(onMoveLine) && editable && text.verified,
     moves: text.verified ? storedMoves ?? [] : [],
-    moveLine: (line, to) => { if (onMoveLine) void run(async () => { await onMoveLine(lineRef(line), to); setOpened(null); }); },
+    moveLine: (line, to) => { if (onMoveLine) void run(async () => { await onMoveLine(moveLineBody(line, to, storedMoves ?? [])); setOpened(null); }); },
   };
 
   const openRow = opened ? rows.find((r) => r.label === opened.label) : undefined;
@@ -342,8 +343,9 @@ export function useLineMoves(): { apply: <P extends { time: string; speaker?: st
 }
 
 /**
- * The small mark on a moved line: "moved", what it was moved from, and Undo, which moves it back, where lines can be
- * moved. Nothing for a line that was not moved.
+ * The small mark on a moved line: "moved", what it was moved from, and Restore original speaker, which gives it back to
+ * the speaker the transcript labels it with (not the one it was at before the last move), where lines can be moved.
+ * Nothing for a line that was not moved.
  */
 export function MovedLineMark({ line }: { line: TranscriptLine }) {
   const state = React.useContext(NamingContext);
@@ -362,7 +364,7 @@ export function MovedLineMarkView({ from, fromName, canUndo, busy = false, onUnd
       <span aria-hidden="true" title={t('speakerNaming.movedFrom', { label: who })}><Badge variant="muted" size="sm">{t('speakerNaming.moved')}</Badge></span>
       <span className="sr-only">{t('speakerNaming.movedFrom', { label: who })}</span>
       {canUndo && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.moveThisLineBackTo', { label: who })} onClick={onUndo}>{t('speakerNaming.undoMove')}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.moveThisLineBackTo', { label: who })} onClick={onUndo}>{t('speakerNaming.restoreOriginalSpeaker')}</Button>
       )}
     </span>
   );
@@ -375,16 +377,26 @@ export function MovedLineMarkView({ from, fromName, canUndo, busy = false, onUnd
 export function MoveLineControl({ line, labels, names, busy, onMove }: { line: TranscriptLine; labels: readonly string[]; names: readonly SpeakerName[]; busy: boolean; onMove: (to: string) => void }) {
   const { t } = useLanguage();
   const [to, setTo] = React.useState('');
+  return <MoveLineControlView t={t} line={line} labels={labels} names={names} busy={busy} value={to} onChoose={setTo} onMove={onMove} />;
+}
+
+/**
+ * How "Only this line" looks, without state or hooks: choosing only changes `value` (`onChoose`); Move sends it. A
+ * plain function, so a test can call it and press its controls.
+ */
+export function MoveLineControlView({ t, line, labels, names, busy, value, onChoose, onMove }: {
+  t: Translate; line: TranscriptLine; labels: readonly string[]; names: readonly SpeakerName[]; busy: boolean; value: string; onChoose: (to: string) => void; onMove: (to: string) => void;
+}) {
   const options = [
     { value: '', label: t('speakerNaming.chooseASpeaker') },
     ...moveTargets(labels, line.speaker ?? '', names),
     { value: 'new', label: t('speakerNaming.newSpeaker') },
-    // Back to its own speaker is Undo on the line; here only somewhere else.
+    // Back to its own speaker is Restore original speaker on the line; here only somewhere else.
   ].filter((o) => o.value !== line.moved);
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 'var(--space-2)', borderTop: '1px solid var(--color-border)', paddingTop: 'var(--space-3)' }}>
-      <Select size="sm" label={t('speakerNaming.onlyThisLineMoveTo')} hint={t('speakerNaming.onlyThisLineHint')} value={to} options={options} disabled={busy} onChange={setTo} style={{ flex: '1 1 180px' }} />
-      <Button size="sm" variant="secondary" disabled={!to || busy} onClick={() => onMove(to)}>{t('speakerNaming.moveLine')}</Button>
+      <Select size="sm" label={t('speakerNaming.onlyThisLineMoveTo')} hint={t('speakerNaming.onlyThisLineHint')} value={value} options={options} disabled={busy} onChange={onChoose} style={{ flex: '1 1 180px' }} />
+      <Button size="sm" variant="secondary" disabled={!value || busy} onClick={() => { if (value) onMove(value); }}>{t('speakerNaming.moveLine')}</Button>
     </div>
   );
 }

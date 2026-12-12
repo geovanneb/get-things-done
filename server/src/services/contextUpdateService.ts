@@ -479,6 +479,8 @@ export interface DigestRecording {
   audio_not_kept?: 'no_room';
   /** Lines of its transcript the user moved to another speaker (see LineMove in speakerData.ts). */
   speaker_moves?: (LineMove & { line?: string })[];
+  /** Named speakers none of whose lines counts for them once the moves count: not reported as having spoken. */
+  speakers_without_lines?: string[];
 }
 
 /**
@@ -1372,6 +1374,7 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
             ? { audio_until: str(o['audio_until']), audio_since: str(o['audio_since']) } : {}),
           ...(o['audio_not_kept'] === 'no_room' ? { audio_not_kept: 'no_room' as const } : {}),
           ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: digestMoves(o['speaker_moves']) } : {}),
+          ...(Array.isArray(o['speakers_without_lines']) ? { speakers_without_lines: (o['speakers_without_lines'] as unknown[]).filter((l): l is string => typeof l === 'string' && /^Speaker \d{1,3}$/.test(l)).slice(0, 200) } : {}),
         }]
         : [];
     }) : [];

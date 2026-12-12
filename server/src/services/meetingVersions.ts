@@ -2,7 +2,7 @@ import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { createHash, randomUUID } from 'crypto';
 import { meetingsRoot, place, readFolder, withRecordFill, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type TranscribeRequest, type VersionSpeakers, type SpeakersFailure } from './meetingFolder';
-import { confirmedNames, fillNames, labelsWithMoves, MAX_SPEAKER_NAMES, namesWithLines, parseLineMoveRequest, parseSpeakerNames, SPEAKER_LABEL, withLineMove, type ConfirmedSpeakers, type LineMove, type LineMoveRequest, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { confirmedNames, fillNames, labelsWithMoves, MAX_SPEAKER_NAMES, moveEffects, namesAfterMove, parseLineMoveRequest, parseSpeakerNames, SPEAKER_LABEL, withLineMove, type ConfirmedSpeakers, type LineMove, type LineMoveRequest, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { isMeetingId } from './meetingLibrary';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
@@ -563,7 +563,10 @@ export async function nameVersionSpeakers(ws: string, id: string, target: Versio
   return withFolder(ws, id, async (folder) => {
     const { version, speakers } = speakersOf(folder, target);
     if (suggestion) {
-      const open = speakers.suggestions?.model_sha256 === suggestion.model_sha256 && speakers.suggestions.items.some((i) => i.label === suggestion.label && i.ref === suggestion.ref);
+      // Checked as the page shows them: with moved lines, against the verified transcript.
+      const text = speakers.moves?.length ? await versionReader(folder, version)(speakers.transcript) : null;
+      if (speakers.moves?.length && text === null) throw httpError(409, 'This transcript is not part of the version any more; look again');
+      const open = speakers.suggestions?.model_sha256 === suggestion.model_sha256 && openSuggestions(speakers, text).some((i) => i.label === suggestion.label && i.ref === suggestion.ref);
       if (!open) throw httpError(409, 'This suggestion is no longer there; look again');
     }
     // Its labels, and any a line was moved to: a new speaker made by moving a line can be named too.
@@ -728,7 +731,7 @@ export async function moveVersionLine(ws: string, id: string, target: VersionSpe
     if (text === null) throw httpError(409, 'This transcript is not part of the version any more; look again');
     const { moves, moved } = movedLines(text, speakers.moves ?? [], request);
     // A label only a move made goes with its last line, and its name with it.
-    const names = namesWithLines(speakers.names ?? [], text, moves);
+    const names = namesAfterMove(speakers.names ?? [], text, speakers.moves ?? [], moves);
     const { moves: _old, names: _names, ...rest } = speakers;
     const manifest = await saveSpeakers(folder, version, { ...rest, ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) });
     return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, moved };
@@ -745,7 +748,7 @@ export async function moveOriginalLine(ws: string, id: string, target: OriginalS
   return withFolder(ws, id, async (folder) => {
     const { version, original, text } = await originalTarget(folder, target, recording, seed);
     const { moves, moved } = movedLines(text, original.moves ?? [], request);
-    const names = namesWithLines(original.names ?? [], text, moves);
+    const names = namesAfterMove(original.names ?? [], text, original.moves ?? [], moves);
     const { moves: _old, names: _names, ...rest } = original;
     const next: OriginalSpeakers = { ...rest, ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) };
     return { manifest: await saveOriginal(folder, version, next), original: next, moved };
@@ -867,8 +870,13 @@ export async function dismissVersionSuggestion(ws: string, id: string, target: V
   });
 }
 
-/** The speakers of a version, read only, with the open suggestions (not for a label already named). */
-export function openSuggestions(speakers: VersionSpeakers | undefined): SpeakerSuggestion[] {
+/**
+ * The speakers of a version, read only, with the open suggestions: not for a label already named, nor, with the
+ * version's transcript `text`, for one a moved line's time overlaps (the suggestion may rest on that line). The page
+ * shows these, and Use is checked against the very same.
+ */
+export function openSuggestions(speakers: VersionSpeakers | undefined, text: string | null = null): SpeakerSuggestion[] {
   const named = new Set((speakers?.names ?? []).map((n) => n.label));
-  return (speakers?.suggestions?.items ?? []).filter((i) => !named.has(i.label));
+  const touched = new Set(speakers && text !== null && speakers.moves?.length ? moveEffects(speakers.voices, text, speakers.moves).touched : []);
+  return (speakers?.suggestions?.items ?? []).filter((i) => !named.has(i.label) && !touched.has(i.label));
 }

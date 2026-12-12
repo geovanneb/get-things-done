@@ -40,7 +40,7 @@ import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type Picked
 import { canFindSpeakersAgain, findSpeakersBlocked, findSpeakersBody, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants, voiceRecordingLine } from '@/utils/voiceprints';
-import type { LineRef } from '@/utils/lineMoves';
+import type { LineMoveBody } from '@/utils/lineMoves';
 import type { MeetingDetail, MeetingDigest, MeetingSource, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers, VoiceSource } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
@@ -249,7 +249,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
           modelSha={naming.readable.modelSha ?? null} participants={m.participants ?? []} editable={naming.editable}
           onName={async (label, person) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/speakers`, { transcript_sha256: naming.readable.sha256, names: { [label]: person } }); }}
           moves={naming.readable.moves ?? []}
-          onMoveLine={async (part, to) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/lines`, { transcript_sha256: naming.readable.sha256, part, to }); }}
+          onMoveLine={async (move) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/lines`, { transcript_sha256: naming.readable.sha256, ...move }); }}
           onChanged={onChanged}>
           <div><SpeakerNamingPanel foldWhenReadable /></div>
           {text}
@@ -736,7 +736,7 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
       rememberable={speakers.audio_kept ? speakers.labels.filter((l) => l.can_remember).map((l) => l.label) : []}
       modelSha={speakers.model_sha256} participants={participants} editable={editable} onName={name}
       moves={speakers.moves ?? []}
-      onMoveLine={async (part, to) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/${version}/lines`, { transcript_sha256: speakers.transcript_sha256, part, to }); }}
+      onMoveLine={async (move) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/${version}/lines`, { transcript_sha256: speakers.transcript_sha256, ...move }); }}
       onChanged={onChanged}>
       <div><SpeakerNamingPanel foldWhenReadable /></div>
       {children}
@@ -792,7 +792,7 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
       editable={editable} onName={name}
       moves={original.moves ?? []}
       // Lines moved in the queue count during review, but none is moved there: only on the meeting's own folder.
-      {...(review ? {} : { onMoveLine: async (part: LineRef, to: string) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/lines`, { recording: original.recording, transcript_sha256: original.transcript_sha256, part, to }); } })}
+      {...(review ? {} : { onMoveLine: async (move: LineMoveBody) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/lines`, { recording: original.recording, transcript_sha256: original.transcript_sha256, ...move }); } })}
       onChanged={onChanged}>
       <div><SpeakerNamingPanel foldWhenReadable /></div>
       {children}

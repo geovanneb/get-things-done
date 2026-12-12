@@ -95,12 +95,13 @@ assert.equal(transcriptTurns('Plain notes, no fence.'), null);
 
 // Moved lines, as the server worked them out: a label left without speech is not offered Remember voice, and a
 // suggestion that may rest on a moved line is not offered; for another transcript's hash, neither applies.
+const move = { index: 1, start: '00:00:05', text_hash: '0123abcd', from: 'Speaker 2', to: 'Speaker 1' };
 const effects = (hash: string) => meeting([{ name: 'a.wav', recording: { status: 'done', transcript: 'a.transcript.md', transcript_sha256: 'b',
   speaker_voices: { transcript_sha256: 'b', voices: [{ label: 'Speaker 1', intervals: [[0, 3]], seconds: 3 }, { label: 'Speaker 2', intervals: [[4, 7]], seconds: 3 }] },
   speaker_suggestions: { transcript_sha256: 'b', model_sha256: 'm', items: [{ label: 'Speaker 1', ref: 'STK-0001', score: 0.9 }, { label: 'Speaker 2', ref: 'STK-0002', score: 0.9 }] },
-  speaker_moves: { transcript_sha256: hash, moves: [], silent: ['Speaker 2'], touched: ['Speaker 2'] } } }] as unknown as QueuedMeeting['files']);
+  speaker_moves: { transcript_sha256: hash, moves: [move], silent: ['Speaker 2'], touched: ['Speaker 2'] } } }] as unknown as QueuedMeeting['files']);
 const withMoves = readableTranscript(effects('b'))!;
-assert.deepEqual([withMoves.rememberable, withMoves.suggestions?.map((x) => x.label)], [['Speaker 1'], ['Speaker 1']], 'moves count');
+assert.deepEqual([withMoves.rememberable, withMoves.suggestions?.map((x) => x.label), withMoves.moves], [['Speaker 1'], ['Speaker 1'], [move]], 'moves count, and are given to the page');
 const other = readableTranscript(effects('c'))!;
 assert.deepEqual([other.rememberable, other.suggestions?.map((x) => x.label), other.moves], [['Speaker 1', 'Speaker 2'], ['Speaker 1', 'Speaker 2'], []], 'not for another transcript');
 console.log('transcript reading: ok');

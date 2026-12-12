@@ -240,9 +240,21 @@ that source's names, bound to its transcript hash (`speaker_moves` in the queue,
 reviewed original, and in the handoff), and never edits the transcript. Every reader of clean stretches applies it
 (`voicesWithMoves` in `speakerData.ts`): the moved line's time, one second wider on each side because the transcript
 clock is in whole seconds, is cut out of the old label's stretches, and pieces shorter than a sample are dropped;
-nothing is added to the new label, since nobody knows that time is one voice alone. When a line first leaves a label
-whose stretches it touches, the sample that label gave from this source is taken again without it (replacing the old
-one) when its person's voice is remembered; otherwise it is dropped. "Sounds like" suggestions are not made again.
+nothing is added to the new label, since nobody knows that time is one voice alone. A queued transcript is read only
+when its bytes still have the hash the moves are bound to.
+
+When a line first leaves a label, `afterLineMove` looks for samples that label gave from this very source (for a
+reviewed original, also the sample taken while it was queued). None: nothing happens, and nothing is added. When the
+label's clean stretches are known and the line's time does not touch them, nothing happens either. Otherwise (they
+touch, or the coverage is unknown: no stretches kept, a transcript that is not its bytes) the sample is taken again
+from what is left for the person the label is named with now and replaces exactly the sample it was made from, or,
+when that cannot be done, exactly that sample goes. The samples are named by person, source and the time they were
+taken (`swapSamples` in `store.ts`), so a sample removed meanwhile is never put back and a newer one is never removed.
+
+Every save of a sample (Remember voice and these retakes) happens under the source's lock, then the store's, and
+checks that the label's stretches are still the ones the voice was read from: a line moved during the extraction makes
+it save nothing (or take it again). "Sounds like" suggestions are not made again; one for a label a moved line touches
+is not offered, and Use refuses it.
 
 ### A reviewed meeting's original transcripts
 

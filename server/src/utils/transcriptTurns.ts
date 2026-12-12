@@ -30,6 +30,9 @@ export function parseTurnHeader(line: string): TurnHeader | null {
 /** The speaker label of a header (`Speaker 2`), or null for an unlabelled part or a speaker a file named otherwise. */
 export const speakerLabelOf = (who: string | null): string | null => (who && LABEL.test(who) ? who : null);
 
+/** How often a transcript was parsed, for tests that check one request parses it once. */
+export const turnListStats = { parses: 0 };
+
 /** A part: its place among all the transcript's headers (from 0), its header, and its words joined by spaces. */
 export interface Turn extends TurnHeader { index: number; text: string }
 
@@ -38,6 +41,7 @@ export interface Turn extends TurnHeader { index: number; text: string }
  * other line inside the fence (the page then shows the text as it is) instead of skipping it.
  */
 export function transcriptTurnList(markdown: string, strict = false): Turn[] | null {
+  turnListStats.parses++;
   const all = markdown.split(/\r?\n/);
   const open = all.findIndex((line) => /^`{3,}text$/.test(line));
   let lines = all;
@@ -70,4 +74,12 @@ export function lineTextHash(text: string): string {
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, '0');
+}
+
+/**
+ * A short fingerprint of a transcript's moved lines as stored (each line, where it was and where it went): a move
+ * request carries the one the page saw, so a request made on older moves is refused, never applied over newer ones.
+ */
+export function movesRevision(moves: readonly { index: number; start: string; text_hash: string; from: string; to: string }[]): string {
+  return lineTextHash([...moves].sort((a, b) => a.index - b.index).map((m) => `${m.index}|${m.start}|${m.text_hash}|${m.from}|${m.to}`).join('\n'));
 }

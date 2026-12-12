@@ -1,5 +1,5 @@
 import type { LineMove } from '@/types';
-import { lineTextHash } from '../../../server/src/utils/transcriptTurns';
+import { lineTextHash, movesRevision } from '../../../server/src/utils/transcriptTurns';
 
 /**
  * Lines of a transcript moved to another speaker by the user (see LineMove in server/src/services/speakerData.ts).
@@ -14,6 +14,17 @@ export interface LineRef { index: number; start: string; text_hash: string }
 
 /** A line of the transcript once its move counts: `moved` is the label the transcript gives it, when it was moved. */
 export type MovedPart<P extends { time: string; speaker?: string; text: string }> = P & { index: number; moved?: string };
+
+/** What a move request sends besides the source: the line, where it goes, and the moves the page saw. */
+export interface LineMoveBody { part: LineRef; to: string; moves_revision: string }
+
+/**
+ * The body of a move request: the line, where it goes (a label, or `new`), and the fingerprint of the moves the page
+ * saw, so the server refuses a request made on older moves (an Undo from another window, a retry after a lost answer).
+ */
+export function moveLineBody(line: { index: number; time: string; text: string }, to: string, moves: readonly LineMove[]): LineMoveBody {
+  return { part: lineRef(line), to, moves_revision: movesRevision(moves) };
+}
 
 /** The line's reference for a move request. */
 export function lineRef(part: { index: number; time: string; text: string }): LineRef {

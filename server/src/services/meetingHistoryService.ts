@@ -10,7 +10,7 @@ import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
 import { meetingFiles, originalSeeds, plainFilesIn, type FolderState, type OriginalSpeakers, type SpeakersFailure, type UpgradeSkip } from './meetingFolder';
 import { chooseVersion, dismissOriginalSuggestion, moveOriginalLine, nameOriginalSpeakers, openOriginalSuggestions, openSuggestions, readVersionFile, requestIdentity, requestTranscription, speakersAgainCheck } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
-import { labelsWithMoves, liveMoves, moveEffects, voicesWithMoves, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { attributedLabels, liveMoves, voicesWithMoves, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
 import { suggestibleRefs } from './voiceprints/eligible';
 import { WorkspaceService } from './workspace';
@@ -274,14 +274,17 @@ async function versionSpeakers(ws: string, meeting: string, v: FolderVersion, au
   const text = stored.length ? await readVersionFile(ws, meeting, v.id, v.speakers.transcript).catch(() => null) : null;
   const moves = text !== null ? liveMoves(writtenParts(text), stored) : [];
   const voices = text !== null ? voicesWithMoves(v.speakers.voices, text, moves) : v.speakers.voices;
+  // With moves, only speakers some line counts for now, as the queue and the digest list them.
+  const speaking = text !== null ? new Set(attributedLabels(text, moves)) : null;
+  const listed = voices.filter((x) => !speaking || speaking.has(x.label));
   const added = [...new Set(moves.map((m) => m.to))].filter((l) => !voices.some((x) => x.label === l)).sort(labelOrder);
-  const touched = text !== null ? moveEffects(v.speakers.voices, text, moves).touched : [];
+  const labels = [...listed.map((x) => x.label), ...added];
   return {
     recording: v.from?.name ?? '', transcript: v.speakers.transcript, transcript_sha256: v.speakers.transcript_sha256,
-    labels: [...voices.map((x) => ({ label: x.label, seconds: x.seconds, can_remember: x.intervals.length > 0 })), ...added.map((label) => ({ label, seconds: 0, can_remember: false }))],
-    // Names only of labels a line counts for; no suggestion that may rest on a moved line.
-    names: (v.speakers.names ?? []).filter((n) => voices.some((x) => x.label === n.label) || added.includes(n.label)), moves,
-    suggestions: openSuggestions(v.speakers).filter((x) => !touched.includes(x.label)), model_sha256: v.speakers.suggestions?.model_sha256 ?? null,
+    labels: [...listed.map((x) => ({ label: x.label, seconds: x.seconds, can_remember: x.intervals.length > 0 })), ...added.map((label) => ({ label, seconds: 0, can_remember: false }))],
+    // Names only of speakers listed; no suggestion that may rest on a moved line.
+    names: (v.speakers.names ?? []).filter((n) => labels.includes(n.label)), moves,
+    suggestions: openSuggestions(v.speakers, text).filter((x) => labels.includes(x.label)), model_sha256: v.speakers.suggestions?.model_sha256 ?? null,
     audio_kept: Boolean(v.from && audio.some((a) => a.name === v.from!.name && a.sha256 === v.from!.sha256)),
   };
 }
@@ -319,7 +322,9 @@ export async function originalsView(ws: string, folder: Extract<FolderState, { s
     const text = await readVersionFile(ws, folder.manifest.id, v1.id, o.transcript).catch(() => null);
     if (text === null) continue;
     const moves = liveMoves(writtenParts(text), o.moves ?? []);
-    const labels = [...labelsWithMoves(text, moves)].sort(labelOrder);
+    // Only speakers some line counts for now, as the queue and the digest list them; a name of one whose lines all moved
+    // away stays stored for Undo.
+    const labels = attributedLabels(text, moves).sort(labelOrder);
     if (!labels.length) continue;
     const voices = voicesWithMoves(o.voices, text, moves);
     const audioKept = Boolean(o.from && folder.manifest.audio.some((a) => a.name === o.from!.name && a.sha256 === o.from!.sha256));

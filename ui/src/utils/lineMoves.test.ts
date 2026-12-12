@@ -2,7 +2,8 @@
  * Moving one line to another speaker, on the page: the same hash as the server, moves applied only to the very line,
  * and the choices offered. Run with `npm run test:line-moves --workspace=ui`.
  */
-import { applyLineMoves, labelsOfLines, lineRef, lineTextHash, moveTargets } from './lineMoves';
+import { applyLineMoves, labelsOfLines, lineRef, lineTextHash, moveLineBody, moveTargets } from './lineMoves';
+import { movesRevision } from '../../../server/src/services/speakerData';
 import { transcriptParts, transcriptTurns } from './transcriptReading';
 import { writtenParts } from '../../../server/src/services/speakerData';
 
@@ -43,6 +44,9 @@ check('page and server count the same parts with the same words', JSON.stringify
 check('the reviewed reader counts them the same', JSON.stringify(applyLineMoves(transcriptTurns(unlabelled) ?? []).map((p) => [p.index, p.time])) === JSON.stringify(server.map(([i, t]) => [i, t])));
 const after = applyLineMoves(queueParts ?? [], [{ ...lineRef({ index: 2, time: '00:00:06', text: 'Two.' }), from: 'Speaker 2', to: 'Speaker 1' }]);
 check('the line after the unlabelled part can be moved there', after[2]!.speaker === 'Speaker 1' && after[2]!.moved === 'Speaker 2');
+
+const body = moveLineBody({ index: 2, time: '00:00:06', text: 'Two.' }, 'new', [move]);
+check('a move request names the line, where it goes and the moves the page saw, as the server counts them', body.to === 'new' && body.part.index === 2 && body.part.text_hash === lineTextHash('Two.') && body.moves_revision === movesRevision([move]) && body.moves_revision !== movesRevision([]), JSON.stringify(body));
 
 if (failures) { console.error(`${failures} failed`); process.exit(1); }
 console.log('all passed');

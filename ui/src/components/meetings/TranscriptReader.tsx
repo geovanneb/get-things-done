@@ -8,7 +8,7 @@ import { apiPut } from '@/utils/api';
 import { MovedLineMark, SpeakerLabel, SpeakerNamingPanel, SpeakerNamingProvider, useLineMoves, useNamingTranscript } from './SpeakerNaming';
 import { clockLine, transcriptParts, type Readable } from '@/utils/transcriptReading';
 import { namingSourceKey } from '@/utils/speakerLabels';
-import { applyLineMoves, type LineRef } from '@/utils/lineMoves';
+import { applyLineMoves, type LineMoveBody } from '@/utils/lineMoves';
 import type { MeetingParticipant, SpeakerName } from '@/types';
 
 /** A meeting's transcript, read here on the page. Give each transcript its own `key`: what is shown is always of this one. */
@@ -26,8 +26,8 @@ export function TranscriptReader({ meetingId, title, transcript, onClose, canNam
   const name = async (label: string, person: Omit<SpeakerName, 'label'> | null) => {
     await apiPut(`/api/meeting-queue/${meetingId}/recordings/${encodeURIComponent(transcript.file)}/speakers`, { transcript_sha256: transcript.sha256, names: { [label]: person } });
   };
-  const moveLine = async (part: LineRef, to: string) => {
-    await apiPut(`/api/meeting-queue/${meetingId}/recordings/${encodeURIComponent(transcript.file)}/lines`, { transcript_sha256: transcript.sha256, part, to });
+  const moveLine = async (move: LineMoveBody) => {
+    await apiPut(`/api/meeting-queue/${meetingId}/recordings/${encodeURIComponent(transcript.file)}/lines`, { transcript_sha256: transcript.sha256, ...move });
   };
   // Names are saved for the transcript with this hash: the naming checks the text has it, and names only its labels.
   const source = { kind: 'queue' as const, meeting: meetingId, file: transcript.file, transcript_sha256: transcript.sha256 };

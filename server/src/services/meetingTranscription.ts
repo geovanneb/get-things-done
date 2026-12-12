@@ -22,7 +22,7 @@ import { readFolder, SPEAKERS_FAILURE_TEXT, type SpeakersFailure } from './meeti
 import { convertToWav } from './transcription/convert';
 import { VoiceprintService } from './voiceprints/service';
 import type { RecordingVoice } from './transcription/engine';
-import { labelsWithMoves, moveEffects, namesWithLines, parseLineMoveRequest, withLineMove, type SpeakerSuggestions } from './speakerData';
+import { labelsWithMoves, moveEffects, namesAfterMove, parseLineMoveRequest, withLineMove, type SpeakerSuggestions } from './speakerData';
 import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions, readVersionFile, speakersTextProblem } from './meetingVersions';
 
 /**
@@ -691,7 +691,7 @@ export class MeetingTranscriptionService {
       moved = { from: result.from, to: result.to, index: request.part.index, left, transcript_sha256: r.transcript_sha256 };
       const markdown = text.toString('utf-8');
       // A label that only a move made goes with its last line, and its name with it: never left for a later new speaker.
-      const names = namesWithLines(namesFor(r), markdown, result.moves);
+      const names = namesAfterMove(namesFor(r), markdown, movesFor(r), result.moves);
       const { speaker_moves: _old, speaker_names: _names, ...rest } = r;
       const effects = moveEffects(voicesFor(r), markdown, result.moves);
       return {

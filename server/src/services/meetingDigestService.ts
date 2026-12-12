@@ -25,7 +25,7 @@ import { temporaryBytes } from './voiceRecordings';
 import { meetingTextKept } from './meetingTextSetting';
 import { parseHandoffMeetings, writeHandoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
 import { knownLanguage, parseLanguageChanges, type LanguageChange } from './transcription/languages';
-import { liveMoves, MAX_SPEAKER_NAMES, namesWithLines, parseLineMoves, parseSpeakerNames, writtenParts, type LineMove, suggestionStrength, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers, type SpeakerName, type SpeakerNames, type SpeakerSuggestion, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
+import { attributedLabels, liveMoves, MAX_SPEAKER_NAMES, namesWithLines, parseLineMoves, parseSpeakerNames, writtenParts, type LineMove, suggestionStrength, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers, type SpeakerName, type SpeakerNames, type SpeakerSuggestion, type SpeakerSuggestions, type SpeakerVoices } from './speakerData';
 
 export { MAX_SPEAKER_NAMES, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, SPEAKER_LABEL, transcriptSpeakers };
 export type { SpeakerName, SpeakerNames, SpeakerSuggestion, SpeakerSuggestions, SpeakerVoices };
@@ -341,14 +341,18 @@ export function namesFor(r: RecordingState | undefined): SpeakerName[] {
 
 /**
  * The names and moved lines of a recording as a digest takes them, checked against its transcript's text: only moves
- * that still fit it (each with its header as written, to name the line), and only names of labels a line counts for.
- * Without the text (no moves), as stored.
+ * that still fit it (each with its header as written, to name the line), and only names of speakers some line counts
+ * for now. Without the text (no moves and no names), as stored.
  */
-function speakersOfText(r: RecordingState, text: string | undefined): { names: SpeakerName[]; moves: (LineMove & { line?: string })[] } {
-  if (text === undefined) return { names: namesFor(r), moves: movesFor(r) };
+function speakersOfText(r: RecordingState, text: string | undefined): { names: SpeakerName[]; moves: (LineMove & { line?: string })[]; quiet: string[] } {
+  if (text === undefined) return { names: namesFor(r), moves: movesFor(r), quiet: [] };
   const parts = writtenParts(text);
   const moves = liveMoves(parts, movesFor(r));
-  return { names: namesWithLines(namesFor(r), text, moves), moves: moves.map((m) => ({ ...m, line: parts[m.index]!.head })) };
+  // Names of labels the transcript has (kept for Undo on the reviewed meeting); `quiet`, the named speakers none of
+  // whose lines counts for them now: not reported as having spoken.
+  const names = namesWithLines(namesFor(r), parts, moves);
+  const speaking = new Set(attributedLabels(parts, moves));
+  return { names, moves: moves.map((m) => ({ ...m, line: parts[m.index]!.head })), quiet: names.map((n) => n.label).filter((l) => !speaking.has(l)) };
 }
 
 /** The moved lines, when they are for this transcript: a transcript made again starts without. */
@@ -724,6 +728,8 @@ function suggestionLines(m: DigestMeeting, speakers: HandoffMeeting[] | undefine
     return who ? [`${r.transcript.name}: ${i.label} sounds like ${who}, ${suggestionStrength(i.score)} match`] : [];
   }));
 }
+/** The names of a recording's speakers who have a line: one whose lines were all moved to others did not speak. */
+const spoke = (r: DigestRecording) => (r.speaker_names ?? []).filter((n) => !r.speakers_without_lines?.includes(n.label));
 
 /** The list of meetings in a digest, as material: data for the agent, never instructions. */
 function meetingsMarkdown(meetings: DigestMeeting[], characters: Map<string, number>, participants: Map<string, MeetingParticipant[]>,
@@ -739,8 +745,8 @@ function meetingsMarkdown(meetings: DigestMeeting[], characters: Map<string, num
     ...(participants.get(m.id)?.length ? [`  expected_participants: [${participants.get(m.id)!.map((p) => literal(p.ref ? `${p.name} (${p.ref})` : p.name)).join(', ')}]`] : []),
     `  files: [${m.files.map((f) => literal(f.file)).join(', ')}]`,
     ...(m.recordings ? [`  recordings: [${m.recordings.map((r) => literal(`${r.source}: ${r.complete ? 'complete' : 'partial'} transcript in ${r.transcript}, audio ${r.file ? `in ${r.file}` : 'not kept'}`)).join(', ')}]`] : []),
-    ...((m.recordings ?? []).some((r) => r.speaker_names?.length)
-      ? [`  speakers_named_by_user: [${(m.recordings ?? []).flatMap((r) => (r.speaker_names ?? []).map((s) => literal(`${r.transcript}: ${s.label} = ${s.ref ? `${s.name} (${s.ref})` : s.name}`))).join(', ')}]`]
+    ...((m.recordings ?? []).some((r) => spoke(r).length)
+      ? [`  speakers_named_by_user: [${(m.recordings ?? []).flatMap((r) => spoke(r).map((s) => literal(`${r.transcript}: ${s.label} = ${s.ref ? `${s.name} (${s.ref})` : s.name}`))).join(', ')}]`]
       : []),
     ...(suggestionLines(m, speakers, people, shared).length ? [`  voice_suggestions: [${suggestionLines(m, speakers, people, shared).map(literal).join(', ')}]`] : []),
     ...((m.recordings ?? []).some((r) => r.speaker_moves?.length)
@@ -1936,7 +1942,8 @@ export class MeetingDigestService {
             if (!from || hash?.sha256 !== file.sha256) { ok = false; break; }
             files.push({ from, file });
             size += await readableSizeOf(from, file.name);
-            if (meeting.files.some((f) => f.recording?.transcript === file.name && f.recording.transcript_sha256 === file.sha256 && movesFor(f.recording).length)) {
+            // Also with names alone: a name an older version left for a label whose move it lost is checked too.
+            if (meeting.files.some((f) => f.recording?.transcript === file.name && f.recording.transcript_sha256 === file.sha256 && (movesFor(f.recording).length || namesFor(f.recording).length))) {
               const text = await fsp.readFile(from);
               if (createHash('sha256').update(text).digest('hex') === file.sha256) movedTexts.set(`${meeting.id}\0${file.name}`, text.toString('utf-8'));
             }
@@ -2008,7 +2015,7 @@ export class MeetingDigestService {
           const recordings: DigestRecording[] = own.flatMap(({ from, file }) => {
             const transcript = transcriptOf(file);
             if (!file.recording || !transcript) return [];
-            const { names, moves } = speakersOfText(file.recording, movedTexts.get(`${meeting.id}\0${transcript.file.name}`));
+            const { names, moves, quiet } = speakersOfText(file.recording, movedTexts.get(`${meeting.id}\0${transcript.file.name}`));
             return [{
               source: file.name, source_sha256: file.sha256,
               transcript: place(meeting.id, transcript.from, transcript.file), transcript_sha256: transcript.file.sha256,
@@ -2019,6 +2026,7 @@ export class MeetingDigestService {
               ...(voices(file) ? { audio_until: deadline.until, audio_since: deadline.since } : {}),
               ...(noRoom.includes(`${meeting.id}/${file.name}`) ? { audio_not_kept: 'no_room' as const } : {}),
               ...(moves.length ? { speaker_moves: moves } : {}),
+              ...(quiet.length ? { speakers_without_lines: quiet } : {}),
             }];
           });
           return { id: meeting.id, title: meeting.title, meeting_date: meeting.meeting_date, files: entries, ...(recordings.length ? { recordings } : {}) };
