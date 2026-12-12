@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, openAcrossUpdate, proposalMeetings, proposalsByMeeting } from './meetingFocus';
+import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, nameSpeakersHref, openAcrossUpdate, proposalMeetings, proposalsByMeeting } from './meetingFocus';
 import type { HeldMeetingView, MeetingRecord } from '@/types';
 
 const meeting = (id: string, record_index: number | null, files: string[] = [], linkable = true): HeldMeetingView => ({ id, title: `Fictional ${id}`, meeting_date: '2026-10-27', record_index, files, linkable });
@@ -81,5 +81,12 @@ assert.deepEqual(approveNeedsWholeView(1, allRecords, choiceOf, proposals, shown
 assert.deepEqual(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'confirmed')], choiceOf, proposals, shownHere), { records: 0, proposals: 2, first: 'proposals' }, 'only proposals folded away');
 assert.equal(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'rejected')], choiceOf, proposals, new Set(['P-01', 'P-02', 'P-03'])), null, 'nothing folded away: approve as before');
 assert.deepEqual(approveNeedsWholeView(null, allRecords, choiceOf, [], new Set()), null, 'no certain record: every record is on the page');
+
+// "Name speakers" on a record opens its queued meeting's page, also while the update waits for review.
+assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0), meeting('MQ-2026-0002', 1)], 1), '/meetings/MQ-2026-0002');
+assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0), meeting('MQ-2026-0002', 0)], 0), null, 'two meetings claim the record: not certain');
+assert.equal(nameSpeakersHref([meeting('MQ-2026-0001', 0)], 1), null, 'a record no meeting is linked to');
+assert.equal(nameSpeakersHref([meeting('M-01', 0, [], false)], 0), null, 'a record-only meeting has no recordings to name');
+assert.equal(nameSpeakersHref([meeting('CU-2026-0003-M-01', 0)], 0), null, 'an imported meeting: no queued recordings');
 
 console.log('meeting focus: ok');

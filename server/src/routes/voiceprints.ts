@@ -65,6 +65,8 @@ router.post('/suggestions/:action', async (req: Request, res: Response) => {
   const source = parseVoiceSource(b['source']);
   const label = typeof b['label'] === 'string' ? b['label'] : '';
   const action = param(req, 'action');
+  // A meeting in review carries no suggestions of its own: they belong to the queue's transcription and to Transcribe again.
+  if (source.kind === 'review') { res.status(409).json({ error: 'Conflict', message: 'This meeting has no suggestions to use while its update waits for review' }); return; }
   const ws = new WorkspaceService().getWorkspacePath();
   if (action === 'dismiss') {
     if (source.kind === 'queue') await transcription.dismissSuggestion(source.meeting, source.file, source.transcript_sha256, label);

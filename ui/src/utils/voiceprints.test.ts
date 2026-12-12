@@ -89,7 +89,8 @@ console.log('speakers panel: ok');
 
 // ---- names on a reviewed meeting's original transcript (#517) ----
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote } from './voiceprints';
-import type { OriginalSpeakers, SpeakerName } from '@/types';
+import { heldNaming, namingSourceKey } from './speakerLabels';
+import type { OriginalSpeakers, SpeakerName, VoiceSource } from '@/types';
 
 const original = (over: Partial<OriginalSpeakers> = {}): OriginalSpeakers => ({
   recording: 'a.wav', file: 'MQ-2026-0001-a.wav', audio: 'MQ-2026-0001-a.wav', transcript: 'MQ-2026-0001-a.transcript.md', transcript_sha256: 'a'.repeat(64),
@@ -127,6 +128,21 @@ assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Pat Typed' }])[0]!.canRemember
 assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }])[0]!.canRemember, true);
 assert.equal(rowsOf([{ label: 'Speaker 2', name: 'Kim Park', ref: 'STK-0002' }])[1]!.canRemember, false, 'no speech of their own');
 assert.equal(rowsOf([{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }], false)[0]!.canRemember, false, 'recognition off');
+
+// While the meeting's update waits for review: no Transcribe again yet, so the note says only that naming still works.
+const inReview = (over: Partial<OriginalSpeakers> = {}) => original({ review: { update: 'CU-2026-0007' }, ...over });
+assert.equal(originalVoiceNote(inReview()), 'none');
+assert.equal(originalVoiceNote(inReview({ timings: false })), 'review_no_timings');
+assert.equal(originalVoiceNote(inReview({ audio_kept: false, timings: false })), 'review_not_kept');
+// Its names go to the update, bound to it as well as to the recording and transcript: a source of its own.
+const reviewNaming = heldNaming({ meeting: 'MQ-2026-0001', deleted: false, version: null, original: inReview() });
+assert.deepEqual(reviewNaming?.source, { kind: 'review', update: 'CU-2026-0007', meeting: 'MQ-2026-0001', recording: 'a.wav', transcript_sha256: 'a'.repeat(64) });
+assert.equal(reviewNaming?.editable, true);
+const folderNaming = heldNaming({ meeting: 'MQ-2026-0001', deleted: false, version: null, original: original() });
+assert.equal(folderNaming?.source.kind, 'folder', 'once the review is done, the meeting\'s folder');
+assert.notEqual(namingSourceKey(reviewNaming!.source), namingSourceKey(folderNaming!.source), 'nothing open during review carries over to the folder');
+assert.notEqual(namingSourceKey(reviewNaming!.source), namingSourceKey({ ...reviewNaming!.source, update: 'CU-2026-0008' } as VoiceSource), 'another update is another source');
+assert.equal(heldNaming({ meeting: 'MQ-2026-0001', deleted: true, version: null, original: inReview() })?.editable, false, 'a deleted meeting names nothing');
 console.log('original transcript names: ok');
 
 // A suggestion of your own voice reads in the page's language, never the English "you" inside a translated sentence.

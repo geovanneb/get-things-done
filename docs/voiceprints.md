@@ -201,6 +201,32 @@ Synthetic voices are clean studio speech. **Calibrate on real meetings before ch
   record keeps its own names. A click is refused when the version's transcript, the suggestion or the speaker
   model changed since the page showed it.
 
+### A meeting whose update waits for its review
+
+Between the queue and the meeting's own folder, a digest meeting is held by its context update (`ready`, `analyzing`,
+`in_review`, `approved` or `applying`). Its recordings can be named there too (`reviewSpeakers.ts`):
+
+- **The source** is `{ kind: 'review', update, meeting, recording, transcript_sha256 }`: one recording as queued, of one
+  queued meeting the update holds, with its transcript in the update's `materials/`. The transcript's bytes are hashed
+  on every read and must be the hash the digest recorded and the page showed; another update holding the meeting, a
+  done update or a deleted meeting is refused.
+- **Naming**: `PUT /api/meetings/:id/review-speakers` writes the names into the update's `.meeting-speakers.json` entry
+  for that recording (one is added, with no stretches, for a recording that had none), under the update's lock. The
+  meeting's folder takes its names from that entry when the review is done, as it does for names given in the queue;
+  an entry's names win also when empty, so a name taken back during review stays taken back. `update.md`,
+  `materials/` and the meeting records are not touched: agents see the names the digest gave them, and the record's
+  speakers are still confirmed on their own.
+- **While an analysis or apply runs**: allowed. Agents never write that file and are not pointed at it (it holds no voice), nothing they read changes, and
+  the lock keeps naming apart from the approval and cleanup that write the folder and retire the file. Refused while
+  the digest is still moving its meetings in, since that writes the same file.
+- **Done**: the source is refused; the meeting names on its own folder (the folder source above).
+- **Remember voice and Listen** only while the update still holds the recording (**Keep recordings**) with the hash
+  the digest recorded, and with the stretches the digest handed over (checked as at installation); otherwise naming
+  only. The recording's bytes are checked before reading, and consent, the setting and the speaker model as anywhere.
+  A sample is stored as the recording as queued (`kind: 'queue'`, its name there and its hash), so it is the same speech
+  as one taken in the queue or later on the reviewed original, and retracting a name during review takes it back.
+- **No suggestions** are carried into review yet: "Sounds like" stays with the queue and Transcribe again.
+
 ### A reviewed meeting's original transcripts
 
 Once a meeting's review is done, its text lives in its own folder (`meetings/<id>/meeting.json`). The reviewed

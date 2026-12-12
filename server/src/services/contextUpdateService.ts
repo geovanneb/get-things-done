@@ -24,6 +24,7 @@ import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
 import { parseSpeakerNames, type ConfirmedSpeakers } from './speakerData';
 import { retireHandoff } from './speakerHandoff';
+import { nameReviewSpeakers } from './reviewSpeakers';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
 import { fillOriginalNames, writeCorrectedVersion } from './meetingVersions';
@@ -1334,6 +1335,10 @@ export class ContextUpdateService {
     if (await isAnalysisRunning(workspaceService.getWorkspacePath(), updateId(id))) {
       throw httpError(409, `Cannot ${action} while an analysis is running for this update; stop it first`);
     }
+    await this.requireDigestMoved(id, action);
+  }
+
+  private async requireDigestMoved(id: string, action: string): Promise<void> {
     // A meeting digest whose meetings are still leaving the queue: the queue deletes them only once this
     // update holds their files, so nothing may change it until then (it takes a moment, or the next run).
     const batch = await fsp.readFile(path.join(workspaceService.getWorkspacePath(), '.situation-board', 'routines', 'meeting-digest-batch.json'), 'utf-8').catch(() => '');
@@ -1814,6 +1819,32 @@ export class ContextUpdateService {
       await this.write(file, data, update.notes, { meeting_records: this.clean(raws) });
       return (await this.read(id)).update;
     });
+  }
+
+  /**
+   * Names speakers of one recording of a digest meeting while this update waits for its review (reviewSpeakers.ts):
+   * into the update's private speakers file, which the meeting's folder takes its names from when the review is done.
+   * Under the update's lock, so it never interleaves with the cleanup that writes the folder and retires that file; a
+   * done update is refused (its meeting names on its own folder). Allowed while an analysis or apply runs: agents
+   * never write that file and are not pointed at it, and nothing they read changes. Refused while the digest is still moving its
+   * meetings in, as that writes the same file.
+   */
+  async nameReviewSpeakers(id: string, meeting: string, target: { recording: unknown; transcript_sha256: unknown }, names: unknown): Promise<Awaited<ReturnType<typeof nameReviewSpeakers>>> {
+    return this.serialized(id, async () => {
+      const { update } = await this.read(id);
+      await this.requireDigestMoved(id, 'name speakers');
+      return nameReviewSpeakers(workspaceService.getWorkspacePath(), update, meeting, target, names);
+    });
+  }
+
+  /** The update as it is on disk now, read without any cleanup: for checks that must not change anything. */
+  async current(id: string): Promise<ContextUpdate> {
+    return (await this.read(id)).update;
+  }
+
+  /** Runs `fn` under this update's lock: nothing else that changes the update (approval, cleanup, naming) runs meanwhile. */
+  async withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    return this.serialized(id, fn);
   }
 
   /**

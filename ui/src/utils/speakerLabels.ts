@@ -13,6 +13,7 @@ import type { OriginalSpeakers, QueuedMeeting, VersionSpeakers, VoiceSource } fr
  * (same hash, same "Speaker 1") get different keys, and a transcript made again at the same file gets a new one.
  */
 export function namingSourceKey(source: VoiceSource): string {
+  if (source.kind === 'review') return JSON.stringify(['review', source.update, source.meeting, source.recording, source.transcript_sha256]);
   return JSON.stringify(source.kind === 'queue'
     ? ['queue', source.meeting, source.file, source.transcript_sha256]
     : ['folder', source.meeting, source.version, source.recording ?? '', source.transcript_sha256]);
@@ -62,8 +63,9 @@ export function queueNaming(meeting: QueuedMeeting, file: string): { source: Voi
 }
 
 /**
- * The source of a reviewed meeting's transcript on the page: the current Transcribe again version's speakers when they
- * are of the recording shown, else the recording's original transcript (v1). None when neither is there.
+ * The source of a held meeting's transcript on the page: the current Transcribe again version's speakers when they
+ * are of the recording shown, else the recording's original transcript (v1), or, while the meeting's update waits for
+ * review, that recording in the update. None when neither is there.
  */
 export function heldNaming(input: {
   meeting: string; deleted: boolean;
@@ -77,6 +79,8 @@ export function heldNaming(input: {
   }
   if (input.original) {
     const o = input.original;
+    // While its update waits for review: named into that update, bound to it as well as to the recording and transcript.
+    if (o.review) return { kind: 'original', source: { kind: 'review', update: o.review.update, meeting: input.meeting, recording: o.recording, transcript_sha256: o.transcript_sha256 }, editable, labels: o.labels.map((l) => l.label) };
     return { kind: 'original', source: { kind: 'folder', meeting: input.meeting, version: 'v1', recording: o.recording, transcript_sha256: o.transcript_sha256 }, editable, labels: o.labels.map((l) => l.label) };
   }
   return null;

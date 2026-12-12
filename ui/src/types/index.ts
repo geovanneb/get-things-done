@@ -914,7 +914,9 @@ export interface SpeakerSuggestion { label: string; ref: string; score: number }
 /** Where speakers were confirmed: a recording in the queue, or a Transcribe again version of a kept meeting. */
 export type VoiceSource =
   | { kind: 'queue'; meeting: string; file: string; transcript_sha256: string }
-  | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string };
+  | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string }
+  /** One recording (as queued) of a meeting whose update still waits for its review. */
+  | { kind: 'review'; update: string; meeting: string; recording: string; transcript_sha256: string };
 
 /** The speakers of a Transcribe again version, as its page names them. */
 export interface VersionSpeakers {
@@ -950,6 +952,8 @@ export interface OriginalSpeakers {
   /** "Sounds like" suggestions still open from the queue, and the speaker model they were made with (sent back with Use). */
   suggestions?: SpeakerSuggestion[];
   model_sha256?: string | null;
+  /** While the meeting's update waits for review: the names go to that update and reach the meeting's folder when it is done. */
+  review?: { update: string };
 }
 
 /** A voice remembered on this computer, as Settings and the stakeholder pages show it (never its samples). */

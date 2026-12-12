@@ -508,7 +508,7 @@ export interface OriginalSpeakersTarget { version: unknown; recording: unknown; 
  * A naming request's names, checked before anything is read or written: an object of labels, each a name (and an
  * optional stakeholder ref, never silently dropped) or null. Anything else is refused.
  */
-function checkedNames(raw: unknown): Record<string, { name: string; ref?: string } | null> {
+export function checkedNames(raw: unknown): Record<string, { name: string; ref?: string } | null> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw httpError(400, 'Invalid names: an object of speaker labels');
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > MAX_SPEAKER_NAMES) throw httpError(400, `At most ${MAX_SPEAKER_NAMES} speakers can be named in one transcript`);
@@ -532,7 +532,7 @@ function checkedNames(raw: unknown): Record<string, { name: string; ref?: string
 export interface OriginalSeed { source: { name: string; sha256: string }; audio: string | null; transcript: string; transcript_sha256: string; names: SpeakerName[] }
 
 /** A recording as the request names it: a plain file name, never a path. */
-function recordingName(value: unknown): string {
+export function recordingName(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 255 || path.basename(value) !== value || value.startsWith('.')) throw httpError(400, 'Invalid recording: the name of one of the meeting\'s recordings');
   return value;
 }

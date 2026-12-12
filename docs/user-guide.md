@@ -1017,8 +1017,14 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   ("Speaker 3", or the name already given) and a small box opens with the same choices as its
   row (who it is, **Listen**, a suggestion, **Remember voice**). The name then shows on every
   line of that speaker. The list of speakers above the transcript stays, folded to a line
-  such as "3 of 5 speakers named". Where names cannot be changed (a live draft, a meeting
-  in a digest, notes or an imported transcript), the labels are plain text.
+  such as "3 of 5 speakers named". Where names cannot be changed (a live draft, notes or an
+  imported transcript), the labels are plain text.
+  While a digest that holds the meeting waits for its review (also while it is analyzed),
+  open the meeting from Meetings, or **Name speakers** beside a meeting record's speakers in
+  the update, and name them there. Those names go with the meeting into its own folder when
+  the review is done; the meeting record is still confirmed on its own. **Remember voice**
+  works there too while the update keeps the recording (**Keep recordings**); otherwise only
+  names can be given.
 - **Recognize known voices** (optional, off by default; needs Tell speakers apart): once you
   name a speaker with a stakeholder, **Remember voice** next to the name asks for that
   person's consent, then remembers their voice on this computer, outside the workspace.
