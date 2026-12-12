@@ -1010,7 +1010,16 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   Transcribe again too, so names do not have to be typed again after speakers are renumbered.
   Stakeholders with a remembered voice carry a **Voice remembered** tag. Their page has a
   **Voice** section: the consent, each sample with the meeting it came from (remove any), and
-  **Forget voice**. Settings > Transcription lists every voice; deleting a stakeholder forgets it too.
+  **Forget voice**. Deleting a stakeholder forgets their voice too.
+- **Settings > Voices** (also `/settings/voices`, and **Manage voices** on the Voices to learn card of the
+  Meetings page) gathers everything about voices: **Voices to learn** at the top when someone is waiting, the
+  **Recognize known voices** switch, every remembered voice with **Forget** (each linked to its stakeholder's page),
+  **Forget all**, and in plain words what is kept and where: for each remembered voice, a summary of how the person
+  sounds (the voice data holds no recording; meeting recordings follow Keep recordings in Settings > Transcription),
+  the meetings it came from and their consent, on this computer only. Settings > Transcription keeps the speaker
+  model and Tell speakers apart, which the switch needs, and points to Settings > Voices. Settings parts can be
+  linked as `/settings/<part>`: `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced`,
+  `workspace-checks`.
   Details and privacy notes: [Recognize known voices](voiceprints.md).
 - Downloads show their progress, can be cancelled and continue where they stopped. Press
   Download on a second model while one runs and it waits its turn;

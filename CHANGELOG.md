@@ -10,6 +10,13 @@ minor versions may include breaking changes.
 
 ### Added
 
+- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and at the top of Settings >
+  Voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
+  their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
+  voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
+  little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
+  consent asked again), with the seconds still needed. Only meetings whose recording and transcript are still here and
+  where the person spoke on their own are listed. New `GET /api/voiceprints/to-learn`.
 - **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
   is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
   (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same
@@ -17,6 +24,18 @@ minor versions may include breaking changes.
   that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
+
+### Changed
+
+- **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
+  someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in plain
+  words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
+  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section (in every state).
+  Settings > Transcription keeps the speaker model and Tell speakers apart and points there; when either is missing,
+  Settings > Voices and Remember voice say which one and where. Settings links now also work as
+  `/settings/<part>` for `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced` and
+  `workspace-checks` (`#part` links keep working): the part stays in view while the cards above it load, and the
+  keyboard moves there.
 
 ### Fixed
 

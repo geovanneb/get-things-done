@@ -6,30 +6,28 @@ import { Link } from 'react-router-dom';
 import Badge from '@/components/common/Badge';
 import Button from '@/components/common/Button';
 import MoreInfo from '@/components/common/MoreInfo';
+import LoadingSpinner from '@/components/common/LoadingSpinner';
 import Notice from '@/components/common/Notice';
 import Toggle from '@/components/common/Toggle';
 import { useConfirm } from '@/components/common/ConfirmDialog';
-import { useApi } from '@/hooks/useApi';
-import { useDataVersion } from '@/store';
-import { apiDelete, apiPost } from '@/utils/api';
+import { apiDelete, apiPost, apiPut } from '@/utils/api';
+import { settingsPath } from '@/utils/settingsSections';
 import { speechLength, voiceTag } from '@/utils/voiceprints';
 import type { Voiceprints } from '@/types';
 
 const hintStyle: React.CSSProperties = { margin: 0, maxWidth: 560, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' };
 
 /**
- * Settings > Transcription, Recognize known voices: the switch (off by default), the voices remembered on this
- * computer with their consent, Forget and Forget all, and voices of a workspace that was moved.
+ * Settings > Voices, Recognize known voices: the switch (off by default), the voices remembered on this computer with
+ * their consent, Forget and Forget all, and voices of a workspace that was moved. What is kept and where is told under
+ * it (VoiceSettings); what the switch needs first is set in Settings > Transcription.
  */
-export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boolean; speakersOn: boolean; saving: boolean; onToggle: (on: boolean) => void }) {
+export function RememberedVoices({ data, error, refetch }: { data: Voiceprints | null | undefined; error: string | null | undefined; refetch: () => void }) {
   const { t } = useLanguage();
   const confirm = useConfirm();
-  // Also when the transcription settings change: whether it is on, and whether the speaker model is here.
-  const version = useDataVersion('voiceprints');
-  const settingsVersion = useDataVersion('transcription');
-  const { data, error, refetch } = useApi<Voiceprints>('/api/voiceprints', [version, settingsVersion]);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
 
   const act = async (what: () => Promise<unknown>) => {
     setNotice(null);
@@ -50,23 +48,35 @@ export function RememberedVoices({ on, speakersOn, saving, onToggle }: { on: boo
     await act(() => apiDelete(`/api/voiceprints/moved/${key}`));
   };
 
-  if (error) return <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{error}</p>;
-  if (!data) return null;
-  const blocked = !data.speaker_model ? t('rememberedVoices.downloadTheSpeakerModelAbove') : !speakersOn ? t('rememberedVoices.turnOnTellSpeakersApart') : null;
+  const toggle = async (next: boolean) => {
+    setNotice(null);
+    setSaving(true);
+    try { await apiPut('/api/transcription/settings', { recognize_voices: next }); refetch(); } catch (err) { setNotice((err as Error).message); } finally { setSaving(false); }
+  };
+
+  if (error) {
+    return (
+      <Notice tone="critical" title={t('rememberedVoices.couldNotBeRead')} action={<Button size="sm" variant="secondary" onClick={refetch}>{t('retry')}</Button>}>
+        {error}
+      </Notice>
+    );
+  }
+  if (!data) return <LoadingSpinner inline text={t('loading')} />;
+  const on = data.setting;
+  const blocked = !data.speaker_model ? t('rememberedVoices.needsSpeakerModel') : !data.speakers ? t('rememberedVoices.needsSpeakers') : null;
 
   return (
     <section aria-labelledby="remembered-voices" className="gtd-stack" style={{ gap: 'var(--space-2)', fontSize: 'var(--text-sm)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-        <Toggle id="recognize-voices" label={t('rememberedVoices.recognizeKnownVoices')} checked={on} disabled={saving || (Boolean(blocked) && !on)} onChange={onToggle} />
+        <Toggle id="recognize-voices" label={t('rememberedVoices.recognizeKnownVoices')} checked={on} disabled={saving || (Boolean(blocked) && !on)} onChange={(next) => void toggle(next)} />
         <span id="remembered-voices" style={{ fontWeight: 600 }}>{t('rememberedVoices.recognizeKnownVoices')}</span>
       </div>
       {/* Consent, where voices stay and checking each suggestion are what someone needs before turning it on. */}
       <p style={hintStyle}>{t('rememberedVoices.short')}</p>
       <MoreInfo summary={t('rememberedVoices.more')}>
         <p>{t('rememberedVoices.suggestsASpeakerSName')}</p>
-        <p>{rich(t, 'rememberedVoices.keptInReadableOnlyBy', { code: <code>~/.gtd/voiceprints</code> })}</p>
       </MoreInfo>
-      {blocked && <p role="note" style={hintStyle}>{blocked}</p>}
+      {blocked && <p role="note" style={hintStyle}>{blocked} <Link to={settingsPath('speakers')} className="gtd-link">{t('rememberedVoices.openTranscription')}</Link></p>}
       {notice && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{notice}</Notice>}
       {data.moved.map((m) => (
         <Notice key={m.key} tone="info" title={t('rememberedVoices.voicesOfAWorkspaceThat')}

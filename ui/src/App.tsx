@@ -14,6 +14,7 @@ import { useLiveEvents } from './hooks/useLiveEvents';
 import { apiGet } from './utils/api';
 import { WorkspaceConfig, GitStatus } from './types';
 import type { SetupStatus } from './utils/setup';
+import { SETTINGS_ROUTE } from '@/utils/settingsSections';
 
 const SituationView = lazy(() => import('./views/SituationView'));
 const BoardView = lazy(() => import('./views/BoardView'));
@@ -114,7 +115,8 @@ function AppRoutes() {
           <Route path="routines" element={<RoutinesView />} />
           <Route path="agent-floor" element={<AgentFloorView />} />
           <Route path="profile" element={<ProfileView />} />
-          <Route path="settings" element={<SettingsView />} />
+          {/* Settings, or a part of it such as /settings/voices: one route, so a link inside Settings keeps the page. */}
+          <Route path={SETTINGS_ROUTE} element={<SettingsView />} />
           {/* The component showcase (docs/design-system.md). Not in the sidebar. */}
           <Route path="design-system" element={<DesignSystemView />} />
           <Route path="*" element={<Navigate to="/situation" replace />} />
