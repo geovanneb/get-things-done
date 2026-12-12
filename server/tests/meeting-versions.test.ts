@@ -19,7 +19,7 @@ import { renderSheet, syncTaskMeetings, checkTaskMeetings } from '../src/service
 import { TaskService } from '../src/services/taskService';
 import { stringifyMarkdown } from '../src/utils/markdown';
 import type { Segment, TranscriptionEngine } from '../src/services/transcription/engine';
-import type { TranscriptionModelService } from '../src/services/transcriptionModels';
+import { SPEAKER_MODEL, type TranscriptionModelService } from '../src/services/transcriptionModels';
 
 async function workspace(t: { after: (fn: () => Promise<void> | void) => void }): Promise<string> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-versions-'));
@@ -582,4 +582,32 @@ test('Stop and Dismiss over HTTP: one request identity only, a stale one is a 40
   assert.equal((await manifest(ws)).transcribe?.status, 'pending', 'nothing stopped');
   assert.equal((await fetch(`${base}?request=${encodeURIComponent(current)}`, { method: 'DELETE' })).status, 204);
   assert.equal((await manifest(ws)).transcribe, undefined);
+});
+
+test('Stop catches a Transcribe again claimed just before it, even before it becomes the running job', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  // The job is claimed, then waits on its speaker model check: the moment between the claim and the running job.
+  let checking!: () => void;
+  const atCheck = new Promise<void>((resolve) => { checking = resolve; });
+  let go!: () => void;
+  const gate = new Promise<void>((resolve) => { go = resolve; });
+  const slow = { ...models, readSettings: models.readSettings, installedPath: async (id: string) => {
+    if (id === SPEAKER_MODEL.id) { checking(); await gate; }
+    return '/fictional/model';
+  } } as unknown as TranscriptionModelService;
+  const signals: boolean[] = [];
+  const run = engine(async (_wav, o) => { signals.push(Boolean(o.signal?.aborted)); return speaks(['Stopped words.'])(_wav, o); });
+  const service = new MeetingTranscriptionService(new MeetingDigestService(), slow, run.engine);
+  const ticked = service.tick();
+  await atCheck;
+  assert.equal((await manifest(ws)).transcribe?.status, 'running', 'claimed');
+  await service.stopFolder('MQ-2026-0003');
+  go();
+  await ticked;
+  await MeetingTranscriptionService.settled();
+  assert.ok(signals.every((aborted) => aborted), 'the job was stopped before it transcribed anything');
+  const m = await manifest(ws);
+  assert.deepEqual([m.transcribe, m.versions.length], [undefined, 1], 'nothing kept');
 });

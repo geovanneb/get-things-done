@@ -129,6 +129,8 @@ interface Job { meeting: string; file: string; generation: string; token: string
   relabelled?: string }
 /** The job this dashboard runs; null when none. */
 let active: Job | null = null;
+/** Transcribe again jobs stopped after they were claimed but before they became the active job: they end at once. */
+const stoppedBeforeStart = new Set<string>();
 /** Checks still choosing a job; tests wait for them too. */
 let ticking = 0;
 /** Recordings whose live transcript is about to start: no transcription starts meanwhile. */
@@ -310,7 +312,7 @@ export class MeetingTranscriptionService {
             if (job!.folder) setAside.set(path.join(job!.folder.dir, job!.file), Date.now() + SET_ASIDE_MS);
             console.error(`[transcription] ${job!.meeting}/${job!.file}: ${err.message}`);
           });
-          if (job.folder) endTranscriptionJob(job.generation);
+          if (job.folder) { endTranscriptionJob(job.generation); stoppedBeforeStart.delete(job.generation); }
           job = null;
         }
       } finally {
@@ -318,6 +320,7 @@ export class MeetingTranscriptionService {
       }
       if (!job) return;
       active = job;
+      if (job.folder && stoppedBeforeStart.delete(job.generation)) job.abort.abort();
       // Other dashboards see the job from its first step on, however long that step lasts.
       this.saveProgress(job, true);
     } finally {
@@ -840,12 +843,15 @@ export class MeetingTranscriptionService {
    * is kept. `request`: the request the page showed; another one is never stopped in its place.
    */
   async stopFolder(meetingId: string, request?: string): Promise<void> {
-    // Only the job of this workspace's meeting, as it was when asked: never one of the same id elsewhere, nor a job
-    // that started after. With `request`, only that very request (a stale one is refused before anything stops).
+    // With `request`, only that very request (a stale one is refused before anything stops). The job is named by the
+    // request taken away, read under the meeting's lock: a job claimed just before is still stopped, even when it is not
+    // this dashboard's active job yet, and never one of the same id elsewhere, nor a job that started after.
     const ws = new WorkspaceService().getWorkspacePath();
-    const job = active?.folder && active.workspace === ws && active.meeting === meetingId ? active : null;
-    await cancelTranscription(ws, meetingId, request);
-    if (job && active === job) job.abort.abort();
+    await cancelTranscription(ws, meetingId, request, (taken) => {
+      if (taken.status !== 'running' || !taken.generation || taken.owner?.pid !== process.pid) return;
+      if (active?.folder && active.generation === taken.generation) active.abort.abort();
+      else stoppedBeforeStart.add(taken.generation);
+    });
   }
 
   /** How far the Transcribe again of this workspace's `meetingId` got, when this dashboard runs it. */
