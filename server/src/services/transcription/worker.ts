@@ -391,6 +391,7 @@ async function findSpeakers(sherpa: Sherpa, request: Extract<WorkerRequest, { ty
   const embed = (i: Interval) => embedOne(extractor ??= newExtractor(sherpa, request.embedding, request.threads), heard.subarray(Math.round(i.start * SAMPLE_RATE), Math.round(i.end * SAMPLE_RATE)));
   const { turns, voices } = speakersOf(raw, format.duration, embed, {
     ...(request.identify ? { identify: true } : {}),
+    ...(request.expected ? { expected: request.expected } : {}),
     onPart: (part) => progress(DIARIZATION_SHARE + JOINING_SHARE * part),
     log: (message) => process.stderr.write(`${message}\n`),
   });

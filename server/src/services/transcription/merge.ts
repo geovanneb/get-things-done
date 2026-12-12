@@ -18,6 +18,14 @@ import { centroid, normalize, type Interval } from './voices';
  * guard that gave 3.8 labels, 2.1% and 5.9%. Joining at 0.45 gave 6.1% wrong speech, at 0.40 16.3%. A private
  * two-person recording was also checked, before the overlap guard, and came down to two labels.
  *
+ * Measured again (12 Dec 2026) with 30 public VoxConverse recordings (CC BY 4.0, two or three people, 26 s – 17 min)
+ * added, replaying the joining on the detection's turns and embeddings saved once per recording. With `DUPLICATE_SIMILAR`
+ * and the expected count: AMI 3.8 labels (the one meeting with a person in two labels has them once), 2.1% wrong, 6.0%
+ * unlabeled; VoxConverse 1.9 labels for 2.4 people, 17 of 30 exact, none over, 6.5% wrong, 4.0% unlabeled, the same as
+ * without them. VoxConverse's wrong speech and missing labels come from the detection itself (without any joining it also
+ * has one label for those recordings); a higher join barely changed it (0.65: 6.1%, and one recording over), so it
+ * stays 0.55.
+ *
  * Pure, so the tests check it without models; the worker gives it the embeddings (worker.ts, `mergedTurns`).
  */
 
@@ -40,11 +48,30 @@ export const MERGE_SAMPLES_TOTAL = 1200;
  * needed, so the brief overlaps the detection leaves where one voice gives way to another never block a join. A pair
  * found apart stays apart when either side grows, and two grown groups are checked again before they join.
  * Measured on the AMI set: wrong and unlabeled speech as without the guard, 4.0 labels instead of 3.8 (in one meeting
- * the detection had one person overlap themselves for about 20 s, so they keep two labels). A lower guard splits people
- * more (1 s and 5%: 4.8 labels).
+ * the detection had one person overlap themselves for about 20 s, so they kept two labels until `DUPLICATE_SIMILAR`).
+ * A lower guard splits people more (1 s and 5%: 4.8 labels). Looser guards (10 s and 20%, 20 s and 30%) changed nothing
+ * on AMI or VoxConverse beyond that one meeting, so the guard stays and only duplicates pass it.
  */
 export const OVERLAP_SECONDS = 5;
 export const OVERLAP_SHARE = 0.1;
+/**
+ * Two groups that talk over each other but sound at least this alike are one voice the detection heard twice over the
+ * same stretch (its segmentation gives one person two local speakers): the guard lets them join. Measured on the AMI
+ * and VoxConverse sets: of the pairs of detected voices with 20 s or more and one main person, different people were at
+ * most 0.59 alike (139 pairs), the same person 0.75 or more in 27 of 37; the self-overlap above was 0.92. Any bound from
+ * 0.7 to 0.9 gave the same results; 0.75 keeps a margin above different people.
+ */
+export const DUPLICATE_SIMILAR = 0.75;
+/**
+ * With `expected` people known, more than `expected` + 1 labels left after joining: the smallest joins the remaining
+ * group it sounds most like when at least this alike (and not across the guard), else keeps its label; the next
+ * smallest is tried. Never a forced number of speakers: someone nobody listed still gets a label. On both sets, with
+ * the true count or one more, no recording had more than one label too many, so nothing changed. Forced to join (a
+ * count one below the truth on AMI: one join, at 0.50, right; two below: AMI wrong speech 2.1% → 3.5% at 0.5, 5.9% at
+ * 0.45 and 0.4, 8.1% at 0.3). Everything left after joining is under 0.55, where some different people are too, so the
+ * bound is no proof on its own: it is the count, with one to spare, that keeps it from joining two people.
+ */
+export const EXPECTED_JOIN = 0.5;
 
 /** One cluster of the speaker detection: its id, the embeddings of its clean samples, and its turns. */
 export interface Cluster { id: number; embeddings: readonly (readonly number[])[]; intervals: readonly Interval[] }
@@ -83,8 +110,28 @@ function dot(a: readonly number[], b: readonly number[]): number {
 const lengthOf = (intervals: readonly Interval[]) => intervals.reduce((s, i) => s + i.end - i.start, 0);
 
 /** Whether two groups talk over each other enough to be two people. */
-export function talkOver(overlap: number, a: number, b: number): boolean {
-  return overlap >= OVERLAP_SECONDS && overlap >= OVERLAP_SHARE * Math.min(a, b);
+export function talkOver(overlap: number, a: number, b: number, settings: Pick<MergeSettings, 'overlapSeconds' | 'overlapShare'> = {}): boolean {
+  return overlap >= (settings.overlapSeconds ?? OVERLAP_SECONDS) && overlap >= (settings.overlapShare ?? OVERLAP_SHARE) * Math.min(a, b);
+}
+
+/**
+ * Whether two groups that talk over each other are still one voice heard twice: they sound this alike. See
+ * `DUPLICATE_SIMILAR`.
+ */
+export function heardTwice(similarity: number, settings: Pick<MergeSettings, 'duplicate'> = {}): boolean {
+  return similarity >= (settings.duplicate ?? DUPLICATE_SIMILAR);
+}
+
+/** Settings of `mergeClusters`; each defaults to the constant above it. Only measurements and tests change them. */
+export interface MergeSettings {
+  join?: number;
+  guard?: boolean;
+  overlapSeconds?: number;
+  overlapShare?: number;
+  duplicate?: number;
+  /** How many people the meeting expected (see `EXPECTED_JOIN`); none when unknown. */
+  expected?: number;
+  expectedJoin?: number;
 }
 
 /**
@@ -92,7 +139,7 @@ export function talkOver(overlap: number, a: number, b: number): boolean {
  * means no label. A cluster with no embedding has nothing to compare and gets no label; so does a group heard too little.
  * Speech is counted as time (the union of a group's turns), so a stretch two of its clusters share counts once.
  */
-export function mergeClusters(clusters: readonly Cluster[], options: { join?: number; guard?: boolean } = {}): Map<number, number> {
+export function mergeClusters(clusters: readonly Cluster[], options: MergeSettings = {}): Map<number, number> {
   const join = options.join ?? JOIN_SIMILAR;
   const groups: (Group | null)[] = [];
   const groupOf = new Map<number, number>();
@@ -109,10 +156,21 @@ export function mergeClusters(clusters: readonly Cluster[], options: { join?: nu
   // Every pair of clusters is checked at the start; a pair of grown groups when it is the next to join.
   const apart = groups.map(() => new Set<number>());
   const part = (i: number, j: number) => { apart[i]!.add(j); apart[j]!.add(i); };
-  const overlapping = (i: number, j: number) => talkOver(overlapOf(groups[i]!.time, groups[j]!.time), groups[i]!.seconds, groups[j]!.seconds);
+  const overlapping = (i: number, j: number) => talkOver(overlapOf(groups[i]!.time, groups[j]!.time), groups[i]!.seconds, groups[j]!.seconds, options)
+    && !heardTwice(dot(groups[i]!.mean, groups[j]!.mean), options);
   if (guard) for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) if (overlapping(i, j)) part(i, j);
   // Means have length 1, so their cosine is their dot product.
   const score = (i: number, j: number) => (apart[i]!.has(j) ? -Infinity : dot(groups[i]!.mean, groups[j]!.mean));
+  /** Group i joins group j (j < i): its members, samples and time; i is gone, j holds both. */
+  const joinInto = (j: number, i: number) => {
+    const [a, b] = [groups[j]!, groups[i]!];
+    const sum = a.sum.map((x, d) => x + b.sum[d]!);
+    const time = union([...a.time, ...b.time]);
+    // The joined group's voice is the mean of all its samples, not of the two means.
+    groups[j] = { members: [...a.members, ...b.members], sum, mean: normalize(sum) ?? a.mean, time, seconds: lengthOf(time) };
+    groups[i] = null;
+    for (const k of apart[i]!) if (k !== j) part(j, k);
+  };
   // alike[i][j] for j < i, and each row's best, so a join costs about one pass over the rows, not over every pair.
   const alike: number[][] = groups.map((_, i) => groups.map((__, j) => (j < i ? score(i, j) : -Infinity)));
   const best = new Array<number>(n).fill(-1);
@@ -133,13 +191,7 @@ export function mergeClusters(clusters: readonly Cluster[], options: { join?: nu
       rowBest(i);
       continue;
     }
-    const [a, b] = [groups[j]!, groups[i]!];
-    const sum = a.sum.map((x, d) => x + b.sum[d]!);
-    const time = union([...a.time, ...b.time]);
-    // The joined group's voice is the mean of all its samples, not of the two means.
-    groups[j] = { members: [...a.members, ...b.members], sum, mean: normalize(sum) ?? a.mean, time, seconds: lengthOf(time) };
-    groups[i] = null;
-    for (const k of apart[i]!) if (k !== j) part(j, k);
+    joinInto(j, i);
     for (let k = 0; k < j; k++) if (groups[k]) alike[j]![k] = score(j, k);
     rowBest(j);
     for (let k = j + 1; k < n; k++) {
@@ -153,6 +205,30 @@ export function mergeClusters(clusters: readonly Cluster[], options: { join?: nu
   }
   const all = lengthOf(union(clusters.flatMap((c) => c.intervals)));
   const least = Math.min(LEAST_GROUP_SECONDS, LEAST_GROUP_SHARE * all);
+  // More labels than the people expected and one more: the smallest joins the remaining group it sounds most like, when
+  // that is alike enough and they do not talk over each other; one that has none such keeps its label.
+  const expected = options.expected;
+  if (expected !== undefined && Number.isInteger(expected) && expected > 0) {
+    const lower = options.expectedJoin ?? EXPECTED_JOIN;
+    const kept = new Set<number>();
+    for (;;) {
+      const labelled = groups.flatMap((g, i) => (g && g.seconds >= least ? [i] : []));
+      if (labelled.length <= expected + 1) break;
+      const small = labelled.filter((i) => !kept.has(i)).sort((a, b) => groups[a]!.seconds - groups[b]!.seconds)[0];
+      if (small === undefined) break;
+      let to = -1;
+      let top = -Infinity;
+      for (const k of labelled) {
+        if (k === small || apart[small]!.has(k) || (guard && overlapping(small, k))) continue;
+        const s = dot(groups[small]!.mean, groups[k]!.mean);
+        if (s > top) { top = s; to = k; }
+      }
+      if (to === -1 || top < lower) { kept.add(small); continue; }
+      const [j, i] = to < small ? [to, small] : [small, to];
+      joinInto(j, i);
+      if (kept.has(i)) { kept.delete(i); kept.add(j); }
+    }
+  }
   let number = 0;
   for (const g of groups) {
     if (!g) continue;
