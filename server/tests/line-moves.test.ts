@@ -11,7 +11,9 @@ import { MeetingTranscriptionService } from '../src/services/meetingTranscriptio
 import { SystemCleanupService } from '../src/services/systemCleanupService';
 import { readFolder, type FolderVersion } from '../src/services/meetingFolder';
 import { moveVersionLine, nameOriginalSpeakers, nameVersionSpeakers } from '../src/services/meetingVersions';
-import { labelsWithMoves, lineTextHash, parseLineMoves, voicesWithMoves, withLineMove, writtenParts } from '../src/services/speakerData';
+import { readHandoff } from '../src/services/speakerHandoff';
+import { labelsWithMoves, lineTextHash, MAX_LINE_MOVES, moveEffects, parseLineMoves, voicesWithMoves, withLineMove, writtenParts } from '../src/services/speakerData';
+import { suggestionsFor } from '../src/services/meetingDigestService';
 import { VoiceprintService, VOICE_MODEL } from '../src/services/voiceprints/service';
 import { VoiceprintStore } from '../src/services/voiceprints/store';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
@@ -230,8 +232,12 @@ async function reviewed(t: { after: (fn: () => Promise<void> | void) => void }) 
   await fsp.writeFile(file, stringifyMarkdown(parsed.content, parsed.data));
   const revision = (await updates.get(updateId)).meeting_records[0]!.revision;
   await updates.saveMeetingRecords(updateId, { 'M-01': { confirmation: 'confirmed', revision } });
+  // What each path carries before the review is done, pinned on its own: the private handoff, and the update's record.
+  const handed = await readHandoff(ws, updateId);
+  const recorded = (await updates.get(updateId)).digest_meetings[0]!.recordings![0]!;
+  const brief = await fsp.readFile(file, 'utf-8');
   await updates.close(updateId);
-  return { ws, id: m.id, updateId, textSha, list };
+  return { ws, id: m.id, updateId, textSha, list, handed, recorded, brief };
 }
 
 const v1Of = async (ws: string, id: string): Promise<FolderVersion> => {
@@ -243,7 +249,8 @@ const v1Of = async (ws: string, id: string): Promise<FolderVersion> => {
 test('a line moved in the queue reaches the digest\'s agent and the reviewed meeting, where it can be moved again or back', async (t) => {
   const { ws, id, textSha, list } = await reviewed(t);
   // The digest's agent is told who said that line, next to the names: it counts for its new speaker.
-  assert.match(list, /lines_moved_by_user: \[".*a\.transcript\.md: the line at 00:00:10 \(part 3\) is Speaker 3, not Speaker 1"\]/);
+  // The line is named by its header as written: unambiguous, and the transcript's own #3.
+  assert.match(list, /lines_moved_by_user: \[".*a\.transcript\.md: the line \\"#3 \[00:00:10 → 00:00:14\]\\" is Speaker 3, not Speaker 1"\]/);
   assert.match(list, /speakers_named_by_user: \[.*Speaker 3 = Jo Lin \(STK-0003\)/);
 
   // v1 keeps the move and the name of the new speaker, bound to the transcript.
@@ -304,4 +311,115 @@ test('a Transcribe again version keeps its own moves, refused when stale or for 
   assert.deepEqual(view.labels.map((l) => [l.label, l.seconds, l.can_remember]), [['Speaker 1', 4.6, true], ['Speaker 2', 3.6, true], ['Speaker 3', 0, false]]);
   // v1 is untouched by v2's move.
   assert.deepEqual((await v1Of(ws, id)).originals![0]!.moves?.map((m) => m.to), ['Speaker 3']);
+});
+
+// ---- review findings ---------------------------------------------------------------------------------------------
+
+const UNLABELLED = '```text\n#1 [00:00:00 → 00:00:05] Speaker 1\n  One.\n\n#2 [00:00:05 → 00:00:06] (no speaker label)\n  Hmm.\n\n#3 [00:00:06 → 00:00:09] Speaker 2\n  Two.\n```\n';
+
+test('an unlabelled part is a part of its own: the lines around it can be moved, it cannot', () => {
+  const parts = writtenParts(UNLABELLED);
+  assert.deepEqual(parts.map((p) => [p.index, p.speaker, p.text, p.head]), [[0, 'Speaker 1', 'One.', '#1 [00:00:00 → 00:00:05]'], [1, null, 'Hmm.', '#2 [00:00:05 → 00:00:06]'], [2, 'Speaker 2', 'Two.', '#3 [00:00:06 → 00:00:09]']]);
+  const after = withLineMove(UNLABELLED, [], { part: line(2, UNLABELLED), to: 'Speaker 1' });
+  assert.ok('moves' in after && after.moves[0]!.index === 2, 'the line after the unlabelled part moves');
+  assert.ok('moves' in withLineMove(UNLABELLED, [], { part: line(0, UNLABELLED), to: 'Speaker 2' }), 'and the one before it');
+  assert.deepEqual(withLineMove(UNLABELLED, [], { part: line(1, UNLABELLED), to: 'Speaker 2' }), { invalid: 'This line has no speaker to move from' });
+});
+
+test('stored moves, stretches and limits are checked exactly', () => {
+  const move = { ...line(2), from: 'Speaker 1', to: 'Speaker 3' };
+  // A stored move whose label is not the line's makes no label and cuts nothing.
+  assert.deepEqual([...labelsWithMoves(TEXT, [{ ...move, from: 'Speaker 2' }])].sort(), ['Speaker 1', 'Speaker 2']);
+  const voices = [{ label: 'Speaker 1', intervals: [[0.2, 4.8], [10.2, 14.5]] as [number, number][], seconds: 8.9 }];
+  assert.deepEqual(voicesWithMoves(voices, TEXT, [{ ...move, from: 'Speaker 2' }]), voices);
+  // A stretch running half a second past the line's clock end is still cut (the clock is whole seconds).
+  assert.deepEqual(voicesWithMoves(voices, TEXT, [move])[0]!.intervals, [[0.2, 4.8]]);
+  // A piece left shorter than a sample goes.
+  const short = [{ label: 'Speaker 1', intervals: [[8, 16]] as [number, number][], seconds: 8 }];
+  assert.deepEqual(voicesWithMoves(short, TEXT, [move])[0]!.intervals, [], '8–9 s and 15–16 s are too short to be a sample');
+  assert.deepEqual(parseLineMoves([move, { ...move, to: 'Speaker 2' }]).map((m) => m.to), ['Speaker 3'], 'one move per line');
+  // At most MAX_LINE_MOVES moved lines.
+  const clock = (n: number) => new Date(n * 1000).toISOString().slice(11, 19);
+  const big = Array.from({ length: MAX_LINE_MOVES + 1 }, (_, i) => `#${i + 1} [${clock(i * 2)} → ${clock(i * 2 + 1)}] Speaker ${i % 2 ? 2 : 1}\n  Fictional ${i}.`).join('\n\n');
+  const many = writtenParts(big).slice(0, MAX_LINE_MOVES).map((p) => ({ index: p.index, start: p.start, text_hash: lineTextHash(p.text), from: p.speaker!, to: p.speaker === 'Speaker 1' ? 'Speaker 2' : 'Speaker 1' }));
+  assert.deepEqual(withLineMove(big, many, { part: line(MAX_LINE_MOVES, big), to: 'Speaker 2' }), { invalid: `At most ${MAX_LINE_MOVES} lines can be moved in one transcript` });
+  // The effects on the voices: a label left without speech, and the labels a moved line touches.
+  const both = [{ label: 'Speaker 1', intervals: [[10.2, 13.8]] as [number, number][], seconds: 3.6 }, { label: 'Speaker 2', intervals: [[5.2, 8.8]] as [number, number][], seconds: 3.6 }];
+  assert.deepEqual(moveEffects(both, TEXT, [move]), { silent: ['Speaker 1'], touched: ['Speaker 1'] });
+});
+
+test('queue: undoing a move drops the new speaker\'s name, and a later new speaker starts unnamed', async (t) => {
+  const { queue, id, textSha } = await queued(t);
+  const transcription = new MeetingTranscriptionService(queue, fakes().models, {} as TranscriptionEngine);
+  await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'new' });
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 1': { name: 'Kim Park' }, 'Speaker 3': { name: 'Jo Lin', ref: 'STK-0003' } } });
+  const undone = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 1' });
+  assert.deepEqual(undone.meeting.files.find((f) => f.name === 'call.wav')!.recording!.speaker_names?.names.map((n) => n.label), ['Speaker 1'], 'Speaker 3 has no line, so no name');
+  const again = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(0), to: 'new' });
+  assert.equal(again.to, 'Speaker 3');
+  assert.ok(!again.meeting.files.find((f) => f.name === 'call.wav')!.recording!.speaker_names?.names.some((n) => n.label === 'Speaker 3'), 'the new speaker is nobody yet');
+});
+
+test('queue: a transcript changed on disk is refused; a label left without speech loses Remember voice and its suggestion', async (t) => {
+  const { queue, id, textSha } = await queued(t);
+  const transcription = new MeetingTranscriptionService(queue, fakes().models, {} as TranscriptionEngine);
+  await queue.withQueue(async () => {
+    const meeting = await queue.loadMeeting(id);
+    meeting.files.find((f) => f.name === 'call.wav')!.recording!.speaker_suggestions = { transcript_sha256: textSha, model_sha256: VOICE_MODEL.sha256, items: [{ label: 'Speaker 1', ref: 'STK-0002', score: 0.9 }, { label: 'Speaker 2', ref: 'STK-0003', score: 0.9 }] };
+    await queue.saveMeeting(meeting);
+  });
+  const file = path.join(await queue.meetingFolder(id), 'call.transcript.md');
+  await fsp.writeFile(file, TEXT.replace('Fictional words.', 'Changed words.'));
+  await assert.rejects(transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 2' }), /changed on disk/);
+  await fsp.writeFile(file, TEXT);
+  // Speaker 2's only line goes to Speaker 1: its clean speech is gone.
+  const moved = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(1), to: 'Speaker 1' });
+  const r = moved.meeting.files.find((f) => f.name === 'call.wav')!.recording!;
+  assert.deepEqual([r.speaker_moves?.silent, r.speaker_moves?.touched], [['Speaker 2'], ['Speaker 2']]);
+  assert.deepEqual(suggestionsFor(r).map((x) => x.label), ['Speaker 1'], 'no suggestion that may rest on the moved line');
+  await assert.rejects(transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 2': { name: 'Jo Lin', ref: 'STK-0003' } } }, { label: 'Speaker 2', ref: 'STK-0003', model_sha256: VOICE_MODEL.sha256 }), /no longer there/);
+});
+
+test('a moved line never adds a voice sample where there was none of that recording and speaker', async (t) => {
+  const { ws, queue, id, textSha } = await queued(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes();
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  // Kim's voice is remembered from another meeting only; here Speaker 1 is named Kim, but no sample was taken.
+  const vector = new Array<number>(128).fill(0); vector[1] = 1;
+  await store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent: { version: 1, person: 'Kim Park', recorded_by: 'tester', at: new Date().toISOString() }, expect: await store.snapshot(ws, 'STK-0002'),
+    sample: { embedding: vector, seconds: 9, source: { kind: 'queue', meeting: 'MQ-2026-0099', file: 'other.wav', audio_sha256: 'b'.repeat(64), transcript_sha256: 'a'.repeat(64), label: 'Speaker 1' }, at: new Date().toISOString() },
+    stillConfirmed: async () => true });
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } } });
+  const moved = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 2' });
+  await service.afterLineMove({ kind: 'queue', meeting: id, file: 'call.wav', transcript_sha256: textSha }, moved);
+  assert.deepEqual((await store.read(ws, 'STK-0002'))!.samples.map((x) => x.source.meeting), ['MQ-2026-0099'], 'no sample of this meeting appeared');
+  assert.equal(f.calls.length, 0, 'the recording was never read');
+});
+
+test('each path carries the moves on its own, versions answer left only when a line leaves its speaker, and Remember on v1 skips the moved line', async (t) => {
+  const { ws, id, textSha, handed, recorded, brief } = await reviewed(t);
+  assert.deepEqual(handed?.meetings[0]!.recordings[0]!.moves?.map((m) => [m.index, m.to]), [[2, 'Speaker 3']], 'the handoff holds the move');
+  assert.deepEqual(recorded.speaker_moves?.map((m) => [m.index, m.to, m.line]), [[2, 'Speaker 3', '#3 [00:00:10 → 00:00:14]']], 'so does the update\'s record');
+  assert.match(brief, /`lines_moved_by_user` say a transcript line was said by another speaker/);
+  assert.match(brief, /not a new attendee by itself/);
+
+  // The new speaker is nameable on v1 while its line counts for it.
+  await nameOriginalSpeakers(ws, id, { version: 'v1', recording: 'a.wav', transcript_sha256: textSha }, { 'Speaker 3': { name: 'Guest' } }, () => null);
+  const target = { recording: 'a.wav', transcript_sha256: textSha };
+  const on = await history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 2' });
+  assert.equal(on.moved.left, false, 'moving on is not leaving its speaker again');
+  assert.ok(!on.original.names?.some((n) => n.label === 'Speaker 3'), 'Speaker 3 has no line any more, so no name');
+  const back = await history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 1' });
+  assert.equal(back.moved.left, false);
+  const away = await history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 2' });
+  assert.equal(away.moved.left, true);
+
+  // Remember voice on the reviewed original never reads the moved line's time as Speaker 1's.
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes();
+  const service = new VoiceprintService(store, f.engine, f.models, new MeetingDigestService(), f.stakeholders, () => ws);
+  await service.remember({ source: { kind: 'folder', meeting: id, version: 'v1', recording: 'a.wav', transcript_sha256: textSha }, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  assert.deepEqual(f.calls[0]!.intervals, [{ start: 0.2, end: 4.8 }]);
 });

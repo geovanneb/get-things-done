@@ -24,7 +24,8 @@ minor versions may include breaking changes.
   voice, and a voice sample that held it is taken again without it. The transcript file itself never changes; the move
   is kept next to the names of that exact transcript and is refused when the transcript changed meanwhile. Works in
   the queue (carried into the reviewed meeting), on a reviewed meeting's original transcripts and on Transcribe again
-  versions, and nowhere names cannot be changed.
+  versions, and nowhere names cannot be changed. An older version of the app opening the same workspace forgets moved
+  lines the next time it saves that meeting: the lines go back to the speaker detection gave them.
 
 ### Fixed
 

@@ -443,7 +443,7 @@ export interface DigestRecording {
   /** Who its speakers are, as the user named them after the meeting. */
   speaker_names?: { label: string; name: string; ref?: string }[];
   /** Lines of its transcript the user moved to another speaker (see LineMove in speakerData.ts). */
-  speaker_moves?: LineMove[];
+  speaker_moves?: (LineMove & { line?: string })[];
 }
 
 /**
@@ -1137,6 +1137,15 @@ function normalizeDeletedMeetings(value: unknown): DeletedMeeting[] {
   });
 }
 
+/** A digest's moved lines, each with the line's header as written when it is one (`#3 [00:00:10 → 00:00:14]`). */
+function digestMoves(value: unknown): (LineMove & { line?: string })[] {
+  const raw = Array.isArray(value) ? value : [];
+  return parseLineMoves(value).map((m) => {
+    const line = (raw.find((r) => r && typeof r === 'object' && (r as Record<string, unknown>)['index'] === m.index) as Record<string, unknown> | undefined)?.['line'];
+    return typeof line === 'string' && /^(?:#\d{1,6} )?\[\d\d:\d\d:\d\d → \d\d:\d\d:\d\d\]$/.test(line) ? { ...m, line } : m;
+  });
+}
+
 function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 50).flatMap((entry) => {
@@ -1153,7 +1162,7 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
           source: o['source'], source_sha256: str(o['source_sha256']), transcript: o['transcript'], transcript_sha256: str(o['transcript_sha256']), complete: o['complete'] === true, file: typeof o['file'] === 'string' ? o['file'] : null,
           // The names the user gave in the queue: what naming on the reviewed meeting starts from (meetingFolder.ts).
           ...(parseSpeakerNames(o['speaker_names']).length ? { speaker_names: parseSpeakerNames(o['speaker_names']) } : {}),
-          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: parseLineMoves(o['speaker_moves']) } : {}),
+          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: digestMoves(o['speaker_moves']) } : {}),
         }]
         : [];
     }) : [];

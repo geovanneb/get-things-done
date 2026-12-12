@@ -899,7 +899,7 @@ export interface RecordingState {
   /** Remembered voices the speakers sound like: hints, never names. */
   speaker_suggestions?: { transcript_sha256: string; model_sha256: string; items: SpeakerSuggestion[] };
   /** Lines the user moved to another speaker: only for the transcript with this hash. */
-  speaker_moves?: { transcript_sha256: string; moves: LineMove[] };
+  speaker_moves?: { transcript_sha256: string; moves: LineMove[]; silent?: string[]; touched?: string[] };
   error?: string;
 }
 

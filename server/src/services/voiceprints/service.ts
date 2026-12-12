@@ -498,9 +498,9 @@ export class VoiceprintService {
   /**
    * After one line moved away from its label (`from`) for the first time: a sample that label gave while the line was
    * still counted for it may hold that line's time (only when the line's time touches its clean stretches). When the
-   * label is named with a person whose voice is remembered, the sample is taken again from what is left, without the
-   * line, and replaces the old one; otherwise, or when that fails, the old sample of this very source goes. Never
-   * throws: the move stands either way.
+   * label's person has such a sample of this very recording, it is taken again from what is left, without the line,
+   * and replaces the old one; otherwise, or when that fails, any sample of this source and label goes. Nothing is added
+   * where there was no sample. Never throws: the move stands either way.
    */
   async afterLineMove(source: VoiceSourceRef, move: { from: string; index: number }): Promise<void> {
     const before = await this.detected(source).catch(() => null);
@@ -508,8 +508,11 @@ export class VoiceprintService {
     const ws = this.workspace();
     try {
       const scope = await this.cleanupScope(source);
-      const ref = scope?.names.find((n) => n.label === move.from)?.ref;
-      if (ref && await this.enabled() && await this.store.read(ws, ref)) {
+      if (!scope) return;
+      const ref = scope.names.find((n) => n.label === move.from)?.ref;
+      // Only a sample this very recording and label gave is taken again: never one the user removed, or never took.
+      const print = ref ? await this.store.read(ws, ref) : null;
+      if (print?.samples.some((x) => x.source.label === move.from && scope.same(x.source)) && await this.enabled()) {
         // Replaces the sample of this source: the store keeps one per source and speaker.
         await this.remember({ source, label: move.from });
         return;

@@ -3,6 +3,10 @@
  * where each speaker speaks alone (times only), and "sounds like" suggestions from remembered voices. Pure parsing.
  */
 
+import { lineTextHash, speakerLabelOf, transcriptTurnList } from '../utils/transcriptTurns';
+
+export { lineTextHash };
+
 const SHA256 = /^[0-9a-f]{64}$/;
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
@@ -96,21 +100,6 @@ export const MAX_LINE_MOVES = 500;
 const CLOCK = /^\d\d:\d\d:\d\d$/;
 const TEXT_HASH = /^[0-9a-f]{8}$/;
 
-/**
- * A short hash of a part's words (FNV-1a, 32 bits, over the text with its spaces collapsed): only to tell that the part
- * at a place is still the one moved; the transcript's own hash is what binds the move to its text. The page computes
- * the very same (ui/src/utils/lineMoves.ts).
- */
-export function lineTextHash(text: string): string {
-  const s = text.trim().replace(/\s+/g, ' ');
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, '0');
-}
-
 /** The moved lines as stored: each part once, a real label on both sides, and never to the label it already has. */
 export function parseLineMoves(value: unknown): LineMove[] {
   const seen = new Set<number>();
@@ -126,20 +115,18 @@ export function parseLineMoves(value: unknown): LineMove[] {
 }
 
 /** One part of a transcript as written: its place, times (whole seconds, as the clock shows them), label and words. */
-export interface WrittenPart { index: number; start: string; startSeconds: number; endSeconds: number; speaker: string | null; text: string }
+export interface WrittenPart { index: number; start: string; startSeconds: number; endSeconds: number; speaker: string | null; text: string; head: string }
 
 const seconds = (clock: string) => clock.split(':').reduce((total, part) => total * 60 + Number(part), 0);
 
-/** The parts of a transcript: each `#3 [start → end] Speaker 2` line with the indented words under it. */
+/**
+ * The parts of a transcript, by the grammar the page uses too (utils/transcriptTurns.ts): every header is a part, an
+ * unlabelled one or one a file named otherwise has no `speaker` and cannot be moved.
+ */
 export function writtenParts(markdown: string): WrittenPart[] {
-  const parts: WrittenPart[] = [];
-  for (const line of markdown.split(/\r?\n/)) {
-    const head = /^(?:#\d+ )?\[(\d\d:\d\d:\d\d) → (\d\d:\d\d:\d\d)\](?: (Speaker \d{1,3}))?$/.exec(line);
-    const last = parts[parts.length - 1];
-    if (head) parts.push({ index: parts.length, start: head[1]!, startSeconds: seconds(head[1]!), endSeconds: seconds(head[2]!), speaker: head[3] ?? null, text: '' });
-    else if (line.startsWith('  ') && last) last.text += (last.text ? ' ' : '') + line.trim();
-  }
-  return parts;
+  return (transcriptTurnList(markdown) ?? []).map((t) => ({
+    index: t.index, start: t.start, startSeconds: seconds(t.start), endSeconds: seconds(t.end), speaker: speakerLabelOf(t.who), text: t.text, head: t.head,
+  }));
 }
 
 /** The moves that still fit the text: the part at that place, with that start, those words and that label. */
@@ -242,4 +229,23 @@ export function withLineMove(markdown: string, moves: readonly LineMove[], reque
   const next = to === part.speaker ? others : [...others, { index: part.index, start: part.start, text_hash: lineTextHash(part.text), from: part.speaker, to }];
   if (next.length > MAX_LINE_MOVES) return { invalid: `At most ${MAX_LINE_MOVES} lines can be moved in one transcript` };
   return { moves: next.sort((a, b) => a.index - b.index), from: part.speaker, to };
+}
+
+/** The names that still have a line to count for: a label only a move made goes with its last line, and so does its name. */
+export function namesWithLines(names: readonly SpeakerName[], markdown: string, moves: readonly LineMove[]): SpeakerName[] {
+  const labels = labelsWithMoves(markdown, moves);
+  return names.filter((n) => labels.has(n.label));
+}
+
+/**
+ * What the moves do to the voices detected for the transcript: `silent`, labels left without clean speech of their own
+ * (their voice cannot be remembered from it any more), and `touched`, labels a moved line's time overlaps (a "sounds
+ * like" suggestion made for them may rest on that line, so it is not offered).
+ */
+export function moveEffects(voices: SpeakerVoices['voices'], markdown: string, moves: readonly LineMove[]): { silent: string[]; touched: string[] } {
+  const live = liveMoves(writtenParts(markdown), moves);
+  const after = voicesWithMoves(voices, markdown, live);
+  const silent = voices.filter((v, i) => v.intervals.length > 0 && after[i]!.intervals.length === 0).map((v) => v.label);
+  const touched = [...new Set(live.filter((m) => moveTouchesVoice(voices, markdown, m)).map((m) => m.from))];
+  return { silent, touched };
 }

@@ -2,7 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
-import { MeetingDigestService, QueuedMeeting, RecordingState, nextRecording, withoutDraft, namesFor, movesFor, parseSpeakerNames, SPEAKER_LABEL, suggestionsFor, MAX_SPEAKER_NAMES } from './meetingDigestService';
+import { MeetingDigestService, QueuedMeeting, RecordingState, nextRecording, withoutDraft, namesFor, movesFor, voicesFor, parseSpeakerNames, SPEAKER_LABEL, suggestionsFor, MAX_SPEAKER_NAMES } from './meetingDigestService';
 import { TranscriptionModelService, CATALOG, languagesFor, runnableModel, SPEAKER_MODEL } from './transcriptionModels';
 import type { LanguageChange } from './transcription/languages';
 import { hasWords } from './transcription/repeats';
@@ -20,7 +20,7 @@ import { readFolder } from './meetingFolder';
 import { convertToWav } from './transcription/convert';
 import { VoiceprintService } from './voiceprints/service';
 import type { RecordingVoice } from './transcription/engine';
-import { labelsWithMoves, parseLineMoveRequest, withLineMove, type SpeakerSuggestions } from './speakerData';
+import { labelsWithMoves, moveEffects, namesWithLines, parseLineMoveRequest, withLineMove, type SpeakerSuggestions } from './speakerData';
 import { cancelTranscription, claimTranscription, endTranscriptionJob, failTranscription, giveBackTranscription, publishTranscription, recoverTranscriptions, requestIdentity, stillTranscribing, waitingTranscriptions } from './meetingVersions';
 
 /**
@@ -672,8 +672,16 @@ export class MeetingTranscriptionService {
       // The line just left its own label (not a move back, nor on to a third speaker): its old voice samples are checked.
       const left = !movesFor(r).some((m) => m.index === request.part.index) && result.moves.some((m) => m.index === request.part.index);
       moved = { from: result.from, to: result.to, index: request.part.index, left, transcript_sha256: r.transcript_sha256 };
-      const { speaker_moves: _old, ...rest } = r;
-      return result.moves.length ? { ...rest, speaker_moves: { transcript_sha256: r.transcript_sha256, moves: result.moves } } : rest;
+      const markdown = text.toString('utf-8');
+      // A label that only a move made goes with its last line, and its name with it: never left for a later new speaker.
+      const names = namesWithLines(namesFor(r), markdown, result.moves);
+      const { speaker_moves: _old, speaker_names: _names, ...rest } = r;
+      const effects = moveEffects(voicesFor(r), markdown, result.moves);
+      return {
+        ...rest,
+        ...(names.length ? { speaker_names: { transcript_sha256: r.transcript_sha256, names } } : {}),
+        ...(result.moves.length ? { speaker_moves: { transcript_sha256: r.transcript_sha256, moves: result.moves, ...(effects.silent.length ? { silent: effects.silent } : {}), ...(effects.touched.length ? { touched: effects.touched } : {}) } } : {}),
+      };
     });
     return { meeting, ...moved! };
   }

@@ -1,4 +1,5 @@
 import type { LineMove, QueuedMeeting, SpeakerName, SpeakerSuggestion } from '@/types';
+import { NO_SPEAKER_LABEL, speakerLabelOf, transcriptTurnList } from '../../../server/src/utils/transcriptTurns';
 
 /** `speaker`: `Speaker 2`, a label for one recording, when the part is clearly one voice. */
 export interface TranscriptPart { time: string; speaker?: string; text: string }
@@ -26,10 +27,14 @@ export function readableTranscript(meeting: QueuedMeeting, file?: string): Reada
     if (transcript && transcript_sha256) {
       // Each is for the transcript with its hash only: a transcript made again starts without.
       const ours = <T extends { transcript_sha256: string }>(x: T | undefined) => (x && x.transcript_sha256 === transcript_sha256 ? x : undefined);
+      // What the moved lines do to the voices, as the server worked it out: a label left without speech of its own is
+      // not offered Remember voice, and a suggestion that may rest on a moved line is not offered.
+      const silent = new Set(ours(speaker_moves)?.silent ?? []);
+      const touched = new Set(ours(speaker_moves)?.touched ?? []);
       return {
         name: transcript, final: true, file: f.name, sha256: transcript_sha256, names: ours(speaker_names)?.names ?? [],
-        suggestions: ours(speaker_suggestions)?.items ?? [], modelSha: ours(speaker_suggestions)?.model_sha256 ?? null,
-        rememberable: (ours(speaker_voices)?.voices ?? []).filter((v) => v.intervals.length > 0).map((v) => v.label),
+        suggestions: (ours(speaker_suggestions)?.items ?? []).filter((x) => !touched.has(x.label)), modelSha: ours(speaker_suggestions)?.model_sha256 ?? null,
+        rememberable: (ours(speaker_voices)?.voices ?? []).filter((v) => v.intervals.length > 0 && !silent.has(v.label)).map((v) => v.label),
         moves: ours(speaker_moves)?.moves ?? [],
       };
     }
@@ -54,22 +59,19 @@ export const clockLine = (time: string) => time.replace(/^00:/, '');
 
 /**
  * The parts of a transcript file (see `audioTranscriptMarkdown` on the server): a fence around `[start → end]` lines,
- * each followed by its text. Null when the file is not in that form: an empty list means no speech, and that must be true.
+ * each followed by its text. A part without a label (`(no speaker label)`, or nothing) is a part of its own, with no
+ * speaker. Null when the file is not in that form (a speaker named otherwise is not ours): an empty list means no
+ * speech, and that must be true. The same header grammar as the server's (transcriptTurns.ts), so a part's place is
+ * the same on both sides.
  */
 export function transcriptParts(markdown: string): TranscriptPart[] | null {
-  const lines = markdown.split(/\r?\n/);
-  const open = lines.findIndex((line) => /^`{3,}text$/.test(line));
-  if (open < 0) return null;
-  const fence = lines[open]!.slice(0, -'text'.length);
-  const close = lines.indexOf(fence, open + 1);
-  if (close < 0) return null;
+  const turns = transcriptTurnList(markdown, true);
+  if (!turns) return null;
   const parts: TranscriptPart[] = [];
-  for (const line of lines.slice(open + 1, close)) {
-    const time = /^(?:#\d+ )?\[(\d\d:\d\d:\d\d) → \d\d:\d\d:\d\d\]( Speaker \d{1,3})?$/.exec(line);
-    const last = parts[parts.length - 1];
-    if (time) parts.push({ time: time[1]!, ...(time[2] ? { speaker: time[2].trim() } : {}), text: '' });
-    else if (line.startsWith('  ') && last) last.text += (last.text ? ' ' : '') + line.trim();
-    else if (line.trim()) return null;
+  for (const t of turns) {
+    const speaker = speakerLabelOf(t.who);
+    if (t.who && !speaker && t.who !== NO_SPEAKER_LABEL) return null;
+    parts.push({ time: t.start, ...(speaker ? { speaker } : {}), text: t.text });
   }
   return parts;
 }
@@ -80,21 +82,6 @@ export function transcriptParts(markdown: string): TranscriptPart[] | null {
  * it is shown as it is.
  */
 export function transcriptTurns(markdown: string): TranscriptPart[] | null {
-  const lines = markdown.split(/\r?\n/);
-  const open = lines.findIndex((line) => /^`{3,}text$/.test(line));
-  if (open < 0) return null;
-  const fence = lines[open]!.slice(0, -'text'.length);
-  const close = lines.indexOf(fence, open + 1);
-  if (close < 0) return null;
-  const parts: TranscriptPart[] = [];
-  for (const line of lines.slice(open + 1, close)) {
-    const turn = /^(?:#\d+ )?\[(\d\d:\d\d:\d\d) → \d\d:\d\d:\d\d\](?: (.+))?$/.exec(line);
-    const last = parts[parts.length - 1];
-    if (turn) {
-      const who = turn[2]?.trim();
-      parts.push({ time: turn[1]!, ...(who && who !== '(no speaker label)' ? { speaker: who } : {}), text: '' });
-    } else if (line.startsWith('  ') && last) last.text += (last.text ? ' ' : '') + line.trim();
-    else if (line.trim()) return null;
-  }
-  return parts;
+  const turns = transcriptTurnList(markdown, true);
+  return turns ? turns.map((t) => ({ time: t.start, ...(t.who && t.who !== NO_SPEAKER_LABEL ? { speaker: t.who } : {}), text: t.text })) : null;
 }

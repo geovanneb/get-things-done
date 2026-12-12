@@ -9,7 +9,7 @@ import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
 import { meetingFiles, type FolderState, type OriginalSpeakers } from './meetingFolder';
 import { chooseVersion, moveOriginalLine, nameOriginalSpeakers, openSuggestions, readVersionFile, requestTranscription, type OriginalSeed } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
-import { labelsWithMoves, liveMoves, voicesWithMoves, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { labelsWithMoves, liveMoves, moveEffects, voicesWithMoves, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { CATALOG, runnableModel, TranscriptionModelService } from './transcriptionModels';
 import { WorkspaceService } from './workspace';
 import { MAX_QUERY, MIN_QUERY, queryWords, searchMeeting, type SearchHit } from './meetingSearch';
@@ -186,10 +186,13 @@ async function versionSpeakers(ws: string, meeting: string, v: FolderVersion, au
   const moves = text !== null ? liveMoves(writtenParts(text), stored) : [];
   const voices = text !== null ? voicesWithMoves(v.speakers.voices, text, moves) : v.speakers.voices;
   const added = [...new Set(moves.map((m) => m.to))].filter((l) => !voices.some((x) => x.label === l)).sort(labelOrder);
+  const touched = text !== null ? moveEffects(v.speakers.voices, text, moves).touched : [];
   return {
     recording: v.from?.name ?? '', transcript: v.speakers.transcript, transcript_sha256: v.speakers.transcript_sha256,
     labels: [...voices.map((x) => ({ label: x.label, seconds: x.seconds, can_remember: x.intervals.length > 0 })), ...added.map((label) => ({ label, seconds: 0, can_remember: false }))],
-    names: v.speakers.names ?? [], moves, suggestions: openSuggestions(v.speakers), model_sha256: v.speakers.suggestions?.model_sha256 ?? null,
+    // Names only of labels a line counts for; no suggestion that may rest on a moved line.
+    names: (v.speakers.names ?? []).filter((n) => voices.some((x) => x.label === n.label) || added.includes(n.label)), moves,
+    suggestions: openSuggestions(v.speakers).filter((x) => !touched.includes(x.label)), model_sha256: v.speakers.suggestions?.model_sha256 ?? null,
     audio_kept: Boolean(v.from && audio.some((a) => a.name === v.from!.name && a.sha256 === v.from!.sha256)),
   };
 }

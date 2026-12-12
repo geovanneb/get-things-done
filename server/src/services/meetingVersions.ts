@@ -2,7 +2,7 @@ import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { createHash, randomUUID } from 'crypto';
 import { meetingsRoot, place, readFolder, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
-import { labelsWithMoves, MAX_SPEAKER_NAMES, parseLineMoveRequest, parseSpeakerNames, SPEAKER_LABEL, withLineMove, type LineMove, type LineMoveRequest, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { labelsWithMoves, MAX_SPEAKER_NAMES, namesWithLines, parseLineMoveRequest, parseSpeakerNames, SPEAKER_LABEL, withLineMove, type LineMove, type LineMoveRequest, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { isMeetingId } from './meetingLibrary';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
@@ -626,8 +626,10 @@ export async function moveVersionLine(ws: string, id: string, target: VersionSpe
     const text = await versionReader(folder, version)(speakers.transcript);
     if (text === null) throw httpError(409, 'This transcript is not part of the version any more; look again');
     const { moves, moved } = movedLines(text, speakers.moves ?? [], request);
-    const { moves: _old, ...rest } = speakers;
-    const manifest = await saveSpeakers(folder, version, moves.length ? { ...rest, moves } : rest);
+    // A label only a move made goes with its last line, and its name with it.
+    const names = namesWithLines(speakers.names ?? [], text, moves);
+    const { moves: _old, names: _names, ...rest } = speakers;
+    const manifest = await saveSpeakers(folder, version, { ...rest, ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) });
     return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, moved };
   });
 }
@@ -642,8 +644,9 @@ export async function moveOriginalLine(ws: string, id: string, target: OriginalS
   return withFolder(ws, id, async (folder) => {
     const { version, original, text } = await originalTarget(folder, target, recording, seed);
     const { moves, moved } = movedLines(text, original.moves ?? [], request);
-    const { moves: _old, ...rest } = original;
-    const next: OriginalSpeakers = moves.length ? { ...rest, moves } : rest;
+    const names = namesWithLines(original.names ?? [], text, moves);
+    const { moves: _old, names: _names, ...rest } = original;
+    const next: OriginalSpeakers = { ...rest, ...(names.length ? { names } : {}), ...(moves.length ? { moves } : {}) };
     return { manifest: await saveOriginal(folder, version, next), original: next, moved };
   });
 }
