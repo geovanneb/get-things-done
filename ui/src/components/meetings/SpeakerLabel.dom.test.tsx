@@ -15,6 +15,7 @@ function check(name: string, ok: boolean, detail = '') {
 
 const SHA = 'a'.repeat(64);
 const transcript = ['```text', '[00:00:01 → 00:00:04] Speaker 1', '  Fictional opening words.', '[00:00:05 → 00:00:09] Speaker 2', '  Fictional reply.', '```', ''].join('\n');
+const realFetch = globalThis.fetch;
 const voices: Voiceprints = { enabled: false, setting: false, speaker_model: false, consent_version: 1, consent_text: '', min_seconds: 10, prints: [], moved: [] };
 fakeFetch({
   '/api/stakeholders?type=people': [],
@@ -42,7 +43,8 @@ await click(second[1]);
 const dialogs = allByRole('dialog');
 check('clicking a label opens one popover', dialogs.length === 1);
 check('the popover is for that speaker', dialogs[0] ? dialogTitle(dialogs[0]) === 'Who is Speaker 2?' : false, dialogs[0] ? String(dialogTitle(dialogs[0])) : '');
-check('it holds the picker for that speaker', Boolean(dialogs[0] && byLabel('Who is Speaker 2', dialogs[0])));
+const picker = dialogs[0] ? byLabel('Who is Speaker 2', dialogs[0]) : null;
+check('it holds the picker for that speaker: an enabled select', picker instanceof HTMLSelectElement && !picker.disabled, String(picker?.outerHTML).slice(0, 120));
 check('only the line it was opened from is expanded', second[1]!.getAttribute('aria-expanded') === 'true' && second[0]!.getAttribute('aria-expanded') === 'false');
 check('focus is in the popover', Boolean(dialogs[0]?.contains(document.activeElement)));
 
@@ -53,6 +55,7 @@ check('focus goes back to the label it was opened from', document.activeElement 
 await click(labelsOf('Speaker 1')[0]);
 check('another speaker opens its own popover', allByRole('dialog').length === 1 && dialogTitle(allByRole('dialog')[0]!) === 'Who is Speaker 1?');
 await cleanup();
+check('cleanup puts the real fetch back', globalThis.fetch === realFetch && window.fetch === realFetch);
 
 if (failures) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log('\nAll speaker label DOM checks passed');

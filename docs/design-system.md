@@ -245,8 +245,11 @@ await cleanup();
 ```
 
 - Import `@/test/dom` before any component: it sets up the DOM before React DOM loads.
-- Find elements as a person would, by their accessible name (`byLabel`) or role (`allByRole`), not
-  by class names.
+- Find elements by what a person or screen reader meets, not by class names: `byLabel` (an
+  `aria-label`, or the text of a button, link or tab without one) and `allByRole` (a `role`
+  attribute). They do not compute full accessible names, so also check the element's kind when it
+  matters (`picker instanceof HTMLSelectElement`).
+- `cleanup()` unmounts, empties the page and puts the real `fetch` back after `fakeFetch`.
 - Fake the server with `fakeFetch({ '/api/path': json })`; use fictional data only.
 - Check that the test fails when the behaviour breaks: break it once by hand before you commit.
 - Layout is not computed in a DOM (sizes and positions are 0): placement, scrolling and
