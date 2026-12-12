@@ -40,12 +40,12 @@ export function KeepForVoices({ settings, onChanged, variant = 'settings' }: { s
   );
   if (asksToKeepForVoices(settings)) {
     return (
-      <Notice tone="info" title={t('keepForVoices.question', { days: VOICE_RECORDING_DAYS })}
+      <Notice tone="info" title={t('keepForVoices.question', { count: VOICE_RECORDING_DAYS })}
         action={<span style={{ display: 'inline-flex', gap: 'var(--space-2)' }}>
-          <Button size="sm" variant="primary" loading={saving} onClick={() => void choose(VOICE_RECORDING_DAYS)}>{t('keepForVoices.yes', { days: VOICE_RECORDING_DAYS })}</Button>
+          <Button size="sm" variant="primary" loading={saving} onClick={() => void choose(VOICE_RECORDING_DAYS)}>{t('keepForVoices.yes', { count: VOICE_RECORDING_DAYS })}</Button>
           <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose(0)}>{t('keepForVoices.no')}</Button>
         </span>}>
-        <span>{t('keepForVoices.stayOnThisComputer', { days: VOICE_RECORDING_DAYS })}</span>
+        <span>{t('keepForVoices.stayOnThisComputer', { count: VOICE_RECORDING_DAYS })}</span>
         {!textKept && <span> {t('keepForVoices.needsMeetingText')}</span>}
         {variant === 'meetings' && <span> {t('keepForVoices.changeInSettings')}</span>}
         {more}
@@ -58,11 +58,11 @@ export function KeepForVoices({ settings, onChanged, variant = 'settings' }: { s
   return (
     <div className="gtd-stack" style={{ gap: 'var(--space-1)', fontSize: 'var(--text-sm)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-        <Toggle id="keep-for-voices" label={t('keepForVoices.label', { days: days || VOICE_RECORDING_DAYS })} checked={days > 0} disabled={saving}
+        <Toggle id="keep-for-voices" label={t('keepForVoices.label', { count: days || VOICE_RECORDING_DAYS })} checked={days > 0} disabled={saving}
           onChange={(on) => void choose(on ? VOICE_RECORDING_DAYS : 0)} />
-        <label htmlFor="keep-for-voices" style={{ fontWeight: 600 }}>{t('keepForVoices.label', { days: days || VOICE_RECORDING_DAYS })}</label>
+        <label htmlFor="keep-for-voices" style={{ fontWeight: 600 }}>{t('keepForVoices.label', { count: days || VOICE_RECORDING_DAYS })}</label>
       </div>
-      <p style={hintStyle}>{days > 0 ? t('keepForVoices.onShort', { days }) : t('keepForVoices.offShort')}</p>
+      <p style={hintStyle}>{days > 0 ? t('keepForVoices.onShort', { count: days }) : t('keepForVoices.offShort')}</p>
       {days > 0 && !textKept && <p role="note" style={hintStyle}>{t('keepForVoices.needsMeetingText')}</p>}
       {more}
       {failed}
