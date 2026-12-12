@@ -23,7 +23,7 @@ import { copyFits, readDiskSpace, type DiskReader } from '../utils/diskSpace';
 import { materialsKeptByDefault, meetingTextKept } from './meetingTextSetting';
 import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
-import { parseSpeakerNames, type ConfirmedSpeakers } from './speakerData';
+import { parseLineMoves, parseSpeakerNames, type ConfirmedSpeakers, type LineMove } from './speakerData';
 import { readHandoff, retireHandoff, type HandoffMeeting } from './speakerHandoff';
 import { nameReviewSpeakers } from './reviewSpeakers';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
@@ -477,6 +477,8 @@ export interface DigestRecording {
   audio_since?: string;
   /** It would have been kept for voices, but there was no room: its transcript went into the digest alone. */
   audio_not_kept?: 'no_room';
+  /** Lines of its transcript the user moved to another speaker (see LineMove in speakerData.ts). */
+  speaker_moves?: LineMove[];
 }
 
 /**
@@ -1360,6 +1362,7 @@ function normalizeDigestMeetings(value: unknown): DigestMeeting[] {
           ...(typeof o['file'] === 'string' && (o['audio_until'] !== undefined || o['audio_since'] !== undefined)
             ? { audio_until: str(o['audio_until']), audio_since: str(o['audio_since']) } : {}),
           ...(o['audio_not_kept'] === 'no_room' ? { audio_not_kept: 'no_room' as const } : {}),
+          ...(parseLineMoves(o['speaker_moves']).length ? { speaker_moves: parseLineMoves(o['speaker_moves']) } : {}),
         }]
         : [];
     }) : [];

@@ -2,7 +2,7 @@ import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { createHash, randomUUID } from 'crypto';
 import { meetingsRoot, place, readFolder, withRecordFill, writeManifest, type FolderManifest, type FolderState, type FolderVersion, type OriginalSpeakers, type SpeakersFailure, type TranscribeRequest, type VersionSpeakers } from './meetingFolder';
-import { confirmedNames, fillNames, MAX_SPEAKER_NAMES, parseSpeakerNames, SPEAKER_LABEL, transcriptSpeakers, type ConfirmedSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
+import { confirmedNames, fillNames, labelsWithMoves, MAX_SPEAKER_NAMES, parseLineMoveRequest, parseSpeakerNames, SPEAKER_LABEL, withLineMove, type ConfirmedSpeakers, type LineMove, type LineMoveRequest, type SpeakerName, type SpeakerSuggestion } from './speakerData';
 import { isMeetingId } from './meetingLibrary';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
@@ -566,7 +566,8 @@ export async function nameVersionSpeakers(ws: string, id: string, target: Versio
       const open = speakers.suggestions?.model_sha256 === suggestion.model_sha256 && speakers.suggestions.items.some((i) => i.label === suggestion.label && i.ref === suggestion.ref);
       if (!open) throw httpError(409, 'This suggestion is no longer there; look again');
     }
-    const labels = new Set(speakers.voices.map((v) => v.label));
+    // Its labels, and any a line was moved to: a new speaker made by moving a line can be named too.
+    const labels = new Set([...speakers.voices.map((v) => v.label), ...(speakers.moves ?? []).map((m) => m.to)]);
     const before = speakers.names ?? [];
     const named = new Map(before.map((n) => [n.label, n] as const));
     for (const [label, value] of Object.entries(names)) {
@@ -615,7 +616,7 @@ export function checkedNames(raw: unknown): Record<string, { name: string; ref?:
  * originals were kept, the entry naming starts from, with the names the user gave in the queue. Used once: after the
  * first change the entry is stored, so a name taken back stays taken back.
  */
-export interface OriginalSeed { source: { name: string; sha256: string }; audio: string | null; transcript: string; transcript_sha256: string; names: SpeakerName[] }
+export interface OriginalSeed { source: { name: string; sha256: string }; audio: string | null; transcript: string; transcript_sha256: string; names: SpeakerName[]; moves?: LineMove[] }
 
 /** A recording as the request names it: a plain file name, never a path. */
 export function recordingName(value: unknown): string {
@@ -637,29 +638,13 @@ export async function nameOriginalSpeakers(ws: string, id: string, target: Origi
   if (typeof target.transcript_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(target.transcript_sha256)) throw httpError(400, 'Invalid transcript_sha256');
   const names = checkedNames(rawNames);
   return withFolder(ws, id, async (folder) => {
-    if (target.update !== undefined && folder.manifest.update_id !== target.update) throw httpError(409, 'This meeting\'s folder belongs to another review; open the meeting again');
-    const version = folder.manifest.versions.find((v) => v.id === target.version);
-    if (!version) throw httpError(404, `This meeting has no version ${target.version}`);
-    if (version.made_from !== 'review') throw httpError(409, 'Only the reviewed version\'s transcripts are named by recording');
-    let original = version.originals?.find((o) => o.source.name === recording);
-    if (!original) {
-      const s = seed(recording);
-      if (!s) throw httpError(404, 'This meeting has no such recording');
-      // Only a transcript this folder's reviewed version lists, by name and hash: a stale record is never written.
-      if (!version.files.some((f) => f.name === s.transcript && f.sha256 === s.transcript_sha256)) throw httpError(409, 'This recording\'s transcript is not the one kept for the meeting; look again');
-      const from = s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null;
-      original = { source: s.source, from, transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}) };
-    }
-    if (target.transcript_sha256 !== original.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
+    const { version, original, text } = await originalTarget(folder, target, recording, seed);
     // "Use" on a suggestion: it must still be there, open, for that person, made with that speaker model.
-    if (suggestion && !openOriginalSuggestions(original).some((i) => i.label === suggestion.label && i.ref === suggestion.ref && original!.suggestions?.model_sha256 === suggestion.model_sha256)) {
+    if (suggestion && !openOriginalSuggestions(original).some((i) => i.label === suggestion.label && i.ref === suggestion.ref && original.suggestions?.model_sha256 === suggestion.model_sha256)) {
       throw httpError(409, 'This suggestion is no longer there; look again');
     }
-    // Its bytes as the version lists them: a transcript changed on disk is never named as if it were that text.
-    const text = await versionReader(folder, version)(original.transcript);
-    if (text === null) throw httpError(409, 'This transcript is not part of the reviewed version any more; look again');
-    // Only labels the verified text has: a stored stretch never makes a label nameable.
-    const labels = transcriptSpeakers(text);
+    // Only labels the verified text has, and any a line was moved to: a stored stretch never makes a label nameable.
+    const labels = labelsWithMoves(text, original.moves ?? []);
     const before = (original.names ?? []).filter((n) => labels.has(n.label));
     const named = new Map(before.map((n) => [n.label, n] as const));
     for (const [label, value] of Object.entries(names)) {
@@ -674,19 +659,102 @@ export async function nameOriginalSpeakers(ws: string, id: string, target: Origi
     const after = [...named.values()].sort((a, b) => Number(a.label.slice(8)) - Number(b.label.slice(8)));
     const { names: _old, ...rest } = original;
     const next: OriginalSpeakers = after.length ? { ...rest, names: after } : rest;
-    const others = version.originals ?? [];
-    const originals = others.some((o) => o.source.name === recording) ? others.map((o) => (o.source.name === recording ? next : o)) : [...others, next];
-    const manifest = { ...folder.manifest, versions: folder.manifest.versions.map((v) => (v.id === version.id ? { ...v, originals } : v)) };
-    await writeManifest(folder, manifest);
+    const manifest = await saveOriginal(folder, version, next);
     return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, original: next, before, after };
   });
 }
 
 /**
- * The reviewed version and one recording's original in it, as a click on its speakers was made: the same checks as
- * naming (the update owning the folder, the version, the recording, the transcript the page showed).
+ * The reviewed version's original transcript of one recording that a click was made on, with its verified text. A v1
+ * kept before its originals were starts from what its update recorded (`seed`). Refused when it changed meanwhile.
  */
-function originalTarget(folder: Folder, target: OriginalSpeakersTarget): { version: FolderVersion; original: OriginalSpeakers } {
+async function originalTarget(folder: Folder, target: OriginalSpeakersTarget, recording: string, seed: (recording: string) => OriginalSeed | null): Promise<{ version: FolderVersion; original: OriginalSpeakers; text: string }> {
+  if (target.update !== undefined && folder.manifest.update_id !== target.update) throw httpError(409, 'This meeting\'s folder belongs to another review; open the meeting again');
+  const version = folder.manifest.versions.find((v) => v.id === target.version);
+  if (!version) throw httpError(404, `This meeting has no version ${String(target.version)}`);
+  if (version.made_from !== 'review') throw httpError(409, 'Only the reviewed version\'s transcripts are named by recording');
+  let original = version.originals?.find((o) => o.source.name === recording);
+  if (!original) {
+    const s = seed(recording);
+    if (!s) throw httpError(404, 'This meeting has no such recording');
+    // Only a transcript this folder's reviewed version lists, by name and hash: a stale record is never written.
+    if (!version.files.some((f) => f.name === s.transcript && f.sha256 === s.transcript_sha256)) throw httpError(409, 'This recording\'s transcript is not the one kept for the meeting; look again');
+    const from = s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null;
+    original = { source: s.source, from, transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}), ...(s.moves?.length ? { moves: s.moves } : {}) };
+  }
+  if (target.transcript_sha256 !== original.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
+  // Its bytes as the version lists them: a transcript changed on disk is never named as if it were that text.
+  const text = await versionReader(folder, version)(original.transcript);
+  if (text === null) throw httpError(409, 'This transcript is not part of the reviewed version any more; look again');
+  return { version, original, text };
+}
+
+async function saveOriginal(folder: Folder, version: FolderVersion, next: OriginalSpeakers): Promise<FolderManifest> {
+  const others = version.originals ?? [];
+  const originals = others.some((o) => o.source.name === next.source.name) ? others.map((o) => (o.source.name === next.source.name ? next : o)) : [...others, next];
+  const manifest = { ...folder.manifest, versions: folder.manifest.versions.map((v) => (v.id === version.id ? { ...v, originals } : v)) };
+  await writeManifest(folder, manifest);
+  return manifest;
+}
+
+/** What a line move did: the labels it moved between, and whether the line just left its own label (not a move back or on). */
+export interface LineMoved { from: string; to: string; left: boolean; index: number }
+
+/** The moves after a request, or the request refused: stale (409) or wrong (400). */
+function movedLines(text: string, moves: readonly LineMove[], request: LineMoveRequest): { moves: LineMove[]; moved: LineMoved } {
+  const result = withLineMove(text, moves, request);
+  if ('stale' in result) throw httpError(409, result.stale);
+  if ('invalid' in result) throw httpError(400, result.invalid);
+  const was = moves.some((m) => m.index === request.part.index);
+  const now = result.moves.some((m) => m.index === request.part.index);
+  return { moves: result.moves, moved: { from: result.from, to: result.to, left: !was && now, index: request.part.index } };
+}
+
+function checkedMove(raw: unknown): LineMoveRequest {
+  const request = parseLineMoveRequest(raw);
+  if (typeof request === 'string') throw httpError(400, request);
+  return request;
+}
+
+/**
+ * Moves one line of a Transcribe again version's transcript to another speaker (`to`: a label or `new`), or back to its
+ * own label. Only for the transcript the page showed and the line as it saw it; the transcript file never changes.
+ */
+export async function moveVersionLine(ws: string, id: string, target: VersionSpeakersTarget, raw: unknown): Promise<{ manifest: FolderManifest; version: FolderVersion; moved: LineMoved }> {
+  const request = checkedMove(raw);
+  return withFolder(ws, id, async (folder) => {
+    const { version, speakers } = speakersOf(folder, target);
+    const text = await versionReader(folder, version)(speakers.transcript);
+    if (text === null) throw httpError(409, 'This transcript is not part of the version any more; look again');
+    const { moves, moved } = movedLines(text, speakers.moves ?? [], request);
+    const { moves: _old, ...rest } = speakers;
+    const manifest = await saveSpeakers(folder, version, moves.length ? { ...rest, moves } : rest);
+    return { manifest, version: manifest.versions.find((v) => v.id === version.id)!, moved };
+  });
+}
+
+/** The same for one recording's original transcript in the reviewed version, chosen by the recording as queued. */
+export async function moveOriginalLine(ws: string, id: string, target: OriginalSpeakersTarget, raw: unknown,
+  seed: (recording: string) => OriginalSeed | null): Promise<{ manifest: FolderManifest; original: OriginalSpeakers; moved: LineMoved }> {
+  if (typeof target.version !== 'string') throw httpError(400, 'Invalid version: use one the meeting lists, like v1');
+  const recording = recordingName(target.recording);
+  if (typeof target.transcript_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(target.transcript_sha256)) throw httpError(400, 'Invalid transcript_sha256');
+  const request = checkedMove(raw);
+  return withFolder(ws, id, async (folder) => {
+    const { version, original, text } = await originalTarget(folder, target, recording, seed);
+    const { moves, moved } = movedLines(text, original.moves ?? [], request);
+    const { moves: _old, ...rest } = original;
+    const next: OriginalSpeakers = moves.length ? { ...rest, moves } : rest;
+    return { manifest: await saveOriginal(folder, version, next), original: next, moved };
+  });
+}
+
+/**
+ * The reviewed version and one recording's original in it, as a click on a suggestion was made: the same checks as
+ * naming (the update owning the folder, the version, the recording, the transcript the page showed), but only for an
+ * original already stored (a suggestion is never on a seed).
+ */
+function storedOriginal(folder: Folder, target: OriginalSpeakersTarget): { version: FolderVersion; original: OriginalSpeakers } {
   if (typeof target.version !== 'string') throw httpError(400, 'Invalid version: use one the meeting lists, like v1');
   const recording = recordingName(target.recording);
   if (target.update !== undefined && folder.manifest.update_id !== target.update) throw httpError(409, 'This meeting\'s folder belongs to another review; open the meeting again');
@@ -707,7 +775,7 @@ function originalTarget(folder: Folder, target: OriginalSpeakersTarget): { versi
 export async function dismissOriginalSuggestion(ws: string, id: string, target: OriginalSpeakersTarget, label: unknown,
   shown: { ref: unknown; model_sha256: unknown }): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
-    const { version, original } = originalTarget(folder, target);
+    const { version, original } = storedOriginal(folder, target);
     const open = openOriginalSuggestions(original).some((i) => i.label === label && i.ref === shown.ref) && original.suggestions?.model_sha256 === shown.model_sha256;
     if (!open || !original.suggestions) throw httpError(409, 'This suggestion is no longer there; look again');
     if (await versionReader(folder, version)(original.transcript) === null) throw httpError(409, 'This transcript is not part of the reviewed version any more; look again');
@@ -754,6 +822,7 @@ export async function fillOriginalNames(ws: string, id: string, updateId: string
     const seeded = seeds.filter((s) => !stored.some((o) => o.source.name === s.source.name)).map((s): OriginalSpeakers => ({
       source: s.source, from: s.audio ? folder.manifest.audio.find((a) => a.name === s.audio && a.sha256 === s.source.sha256) ?? null : null,
       transcript: s.transcript, transcript_sha256: s.transcript_sha256, voices: [], ...(s.names.length ? { names: s.names } : {}),
+      ...(s.moves?.length ? { moves: s.moves } : {}),
     }));
     const read = versionReader(folder, version);
     const filled: Record<string, string[]> = {};
@@ -765,7 +834,8 @@ export async function fillOriginalNames(ws: string, id: string, updateId: string
       // yet, so a later try still can, and the record version stays untaken.
       if (text === null && confirmed.evidence[o.transcript] === o.transcript_sha256 && confirmed.speakers.some((sp) => sp.source === o.transcript)) return null;
       if (text === null) continue;
-      const labels = transcriptSpeakers(text);
+      // Its labels with the lines moved in it: a line moved to a new speaker makes a label the record may name.
+      const labels = labelsWithMoves(text, o.moves ?? []);
       const add = confirmedNames(confirmed, o.transcript, o.transcript_sha256, labels);
       const { names, filled: labelsFilled } = fillNames((o.names ?? []).filter((n) => labels.has(n.label)), add);
       if (!labelsFilled.length) continue;

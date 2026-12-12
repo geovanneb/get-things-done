@@ -61,6 +61,15 @@ minor versions may include breaking changes.
   **Files**. A recording left out for lack of disk space is copied later by itself, once there is room (only while its update
   still keeps recordings). Releasing an update's files says that its meetings keep their own copies. Where an older
   meeting kept no voice timings, its transcript says how to remember voices and offers **Transcribe again** right there.
+- **Move one line to another speaker.** When speaker detection got just one line wrong, the speaker box opened from
+  that line now has **Only this line: move to…**, with the other speakers of the transcript and **New speaker**. The
+  line then counts for that speaker everywhere: on the page (with a small "moved" mark and **Undo**), in the names, in
+  what the digest is told about who spoke, and in the voices: the moved line's time is never used as the old speaker's
+  voice, and a voice sample that held it is taken again without it. The transcript file itself never changes; the move
+  is kept next to the names of that exact transcript and is refused when the transcript changed meanwhile. Works in
+  the queue (carried into the reviewed meeting), on a reviewed meeting's original transcripts and on Transcribe again
+  versions, and nowhere names cannot be changed. While a digest waits for review, lines moved in the queue still count,
+  but a line cannot be moved there.
 
 ### Changed
 

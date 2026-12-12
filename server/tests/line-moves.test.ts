@@ -1,0 +1,307 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { createHash } from 'node:crypto';
+import { ContextUpdateService } from '../src/services/contextUpdateService';
+import { MeetingDigestService } from '../src/services/meetingDigestService';
+import { MeetingHistoryService } from '../src/services/meetingHistoryService';
+import { MeetingTranscriptionService } from '../src/services/meetingTranscription';
+import { SystemCleanupService } from '../src/services/systemCleanupService';
+import { readFolder, type FolderVersion } from '../src/services/meetingFolder';
+import { moveVersionLine, nameOriginalSpeakers, nameVersionSpeakers } from '../src/services/meetingVersions';
+import { labelsWithMoves, lineTextHash, parseLineMoves, voicesWithMoves, withLineMove, writtenParts } from '../src/services/speakerData';
+import { VoiceprintService, VOICE_MODEL } from '../src/services/voiceprints/service';
+import { VoiceprintStore } from '../src/services/voiceprints/store';
+import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
+import type { TranscriptionEngine } from '../src/services/transcription/engine';
+import type { TranscriptionModelService } from '../src/services/transcriptionModels';
+import type { StakeholderService } from '../src/services/stakeholderService';
+
+/**
+ * Moving one line of a transcript to another speaker, when speaker detection got that one line wrong: stored next to
+ * the names of that exact source and bound to its transcript hash, never by editing the transcript; applied to the
+ * labels, the names, the digest's account of who spoke and the clean stretches voices are remembered from. Fictional
+ * data only.
+ */
+
+const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+const TEXT = '#1 [00:00:00 → 00:00:05] Speaker 1\n  Fictional words.\n\n#2 [00:00:05 → 00:00:09] Speaker 2\n  More fictional words.\n\n#3 [00:00:10 → 00:00:14] Speaker 1\n  Fictional again, said by someone else.\n';
+const line = (index: number, text = TEXT) => { const p = writtenParts(text)[index]!; return { index, start: p.start, text_hash: lineTextHash(p.text) }; };
+
+test('the line hash is the page\'s, and a move fits only the very line it was made on', () => {
+  // The same fixed values the page's helper is checked against (ui/src/utils/lineMoves.test.ts).
+  assert.equal(lineTextHash(''), '811c9dc5');
+  assert.equal(lineTextHash('a'), 'e40c292c');
+  assert.equal(lineTextHash(' Fictional   words. '), lineTextHash('Fictional words.'));
+  const moved = withLineMove(TEXT, [], { part: line(2), to: 'Speaker 2' });
+  assert.ok('moves' in moved);
+  assert.deepEqual(moved.moves, [{ index: 2, start: '00:00:10', text_hash: lineTextHash('Fictional again, said by someone else.'), from: 'Speaker 1', to: 'Speaker 2' }]);
+  // New speaker: one above the highest label; it then is a label of the transcript.
+  const fresh = withLineMove(TEXT, [], { part: line(2), to: 'new' });
+  assert.ok('moves' in fresh && fresh.to === 'Speaker 3');
+  assert.deepEqual([...labelsWithMoves(TEXT, 'moves' in fresh ? fresh.moves : [])].sort(), ['Speaker 1', 'Speaker 2', 'Speaker 3']);
+  // Back to its own label: the move is gone (undo).
+  const back = withLineMove(TEXT, 'moves' in moved ? moved.moves : [], { part: line(2), to: 'Speaker 1' });
+  assert.ok('moves' in back && back.moves.length === 0);
+  // Stale or wrong requests.
+  assert.deepEqual(withLineMove(TEXT, [], { part: { ...line(2), text_hash: '00000000' }, to: 'Speaker 2' }), { stale: 'This line changed meanwhile; look again' });
+  assert.deepEqual(withLineMove(TEXT, [], { part: { ...line(2), start: '00:00:11' }, to: 'Speaker 2' }), { stale: 'This line changed meanwhile; look again' });
+  assert.deepEqual(withLineMove(TEXT, [], { part: line(2), to: 'Speaker 7' }), { invalid: 'This transcript has no Speaker 7' });
+  // A stored move that no longer fits the text (the words changed) makes no label.
+  const changed = TEXT.replace('Fictional again', 'Other words');
+  assert.deepEqual([...labelsWithMoves(changed, 'moves' in fresh ? fresh.moves : [])].sort(), ['Speaker 1', 'Speaker 2']);
+  assert.deepEqual(parseLineMoves([{ index: 2, start: '00:00:10', text_hash: 'zz', from: 'Speaker 1', to: 'Speaker 2' }, { index: 1, start: '00:00:05', text_hash: '12345678', from: 'Speaker 2', to: 'Speaker 2' }]), [], 'damaged moves are left out');
+});
+
+test('a moved line\'s time is cut out of the old speaker\'s clean stretches and never added to the new one', () => {
+  const voices = [{ label: 'Speaker 1', intervals: [[0.2, 4.8], [10.2, 13.8]] as [number, number][], seconds: 8.2 }, { label: 'Speaker 2', intervals: [[5.2, 8.8]] as [number, number][], seconds: 3.6 }];
+  const moved = withLineMove(TEXT, [], { part: line(2), to: 'Speaker 2' });
+  assert.ok('moves' in moved);
+  const after = voicesWithMoves(voices, TEXT, moved.moves);
+  assert.deepEqual(after[0], { label: 'Speaker 1', intervals: [[0.2, 4.8]], seconds: 4.6 }, 'the moved line\'s 00:00:10–00:00:14 is gone from Speaker 1');
+  assert.deepEqual(after[1], voices[1], 'Speaker 2 gets nothing it was not heard alone in');
+  assert.deepEqual(voicesWithMoves(voices, TEXT, []), voices, 'without moves, as detected');
+});
+
+// ---- the queue ---------------------------------------------------------------------------------------------------
+
+async function queued(t: { after: (fn: () => Promise<void>) => void }) {
+  const ws = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-line-moves-'));
+  const previous = { ws: process.env.ESB_WORKSPACE_PATH, models: process.env.ESB_MODELS_PATH };
+  process.env.ESB_WORKSPACE_PATH = ws;
+  process.env.ESB_MODELS_PATH = path.join(ws, '.models');
+  t.after(async () => {
+    await MeetingTranscriptionService.settled();
+    if (previous.ws === undefined) delete process.env.ESB_WORKSPACE_PATH; else process.env.ESB_WORKSPACE_PATH = previous.ws;
+    if (previous.models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = previous.models;
+    await fsp.rm(ws, { recursive: true, force: true });
+  });
+  for (const d of ['tasks/active', 'context-updates', '.situation-board/routines']) await fsp.mkdir(path.join(ws, d), { recursive: true });
+  const queue = new MeetingDigestService();
+  const m = await queue.createMeeting({ title: 'Fictional weekly sync', meeting_date: '2026-11-02' });
+  await queue.addFile(m.id, 'call.wav', silentWav(15));
+  await queue.addFile(m.id, 'call.transcript.md', Buffer.from(TEXT));
+  const textSha = sha(TEXT);
+  await queue.withQueue(async () => {
+    const meeting = await queue.loadMeeting(m.id);
+    meeting.files.find((f) => f.name === 'call.wav')!.recording = {
+      status: 'done', transcript: 'call.transcript.md', transcript_sha256: textSha, seconds: 15,
+      speaker_voices: { transcript_sha256: textSha, voices: [{ label: 'Speaker 1', intervals: [[0.2, 4.8], [10.2, 13.8]], seconds: 8.2 }, { label: 'Speaker 2', intervals: [[5.2, 8.8]], seconds: 3.6 }] },
+    };
+    await queue.saveMeeting(meeting);
+  });
+  return { ws, queue, id: m.id, textSha };
+}
+
+function silentWav(seconds: number): Buffer {
+  const data = Buffer.alloc(16000 * 2 * seconds);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'ascii');
+  head.write('fmt ', 12, 'ascii'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+function fakes() {
+  const calls: { intervals: unknown[] }[] = [];
+  const models = {
+    readSettings: async () => ({ model: 'whisper-large-v3-turbo', language: 'auto', speakers: true, recognize_voices: true }),
+    installedPath: async () => '/fictional/models',
+  } as unknown as TranscriptionModelService;
+  const vector = new Array<number>(128).fill(0); vector[1] = 1;
+  const engine = { embed: async (_wav: string, intervals: unknown[]) => { calls.push({ intervals }); return intervals.map(() => vector); } } as unknown as TranscriptionEngine;
+  const stakeholders = { listStakeholders: async () => [{ id: 'STK-0002', name: 'Kim Park' }, { id: 'STK-0003', name: 'Jo Lin' }] } as unknown as StakeholderService;
+  return { models, engine, stakeholders, calls };
+}
+
+test('queue: a move is stored by the transcript hash, refused when stale, makes a new speaker nameable, and undoes', async (t) => {
+  const { queue, id, textSha } = await queued(t);
+  const transcription = new MeetingTranscriptionService(queue, fakes().models, {} as TranscriptionEngine);
+  const before = await fsp.readFile(path.join(await queue.meetingFolder(id), 'call.transcript.md'));
+
+  await assert.rejects(transcription.moveLine(id, 'call.wav', { transcript_sha256: 'f'.repeat(64), part: line(2), to: 'new' }), /changed meanwhile/);
+  await assert.rejects(transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: { ...line(2), text_hash: '00000000' }, to: 'new' }), /line changed meanwhile/);
+  await assert.rejects(transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 9' }), /no Speaker 9/);
+  await assert.rejects(transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 3': { name: 'Guest' } } }), /no Speaker 3/, 'no Speaker 3 before the move');
+
+  const moved = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'new' });
+  assert.equal(moved.to, 'Speaker 3');
+  assert.equal(moved.left, true);
+  const r = moved.meeting.files.find((f) => f.name === 'call.wav')!.recording!;
+  assert.equal(r.speaker_moves?.transcript_sha256, textSha);
+  assert.deepEqual(r.speaker_moves?.moves.map((m) => [m.index, m.from, m.to]), [[2, 'Speaker 1', 'Speaker 3']]);
+  assert.deepEqual(await fsp.readFile(path.join(await queue.meetingFolder(id), 'call.transcript.md')), before, 'the transcript file never changes');
+  // The new speaker can be named now.
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 3': { name: 'Jo Lin', ref: 'STK-0003' } } });
+
+  // Undo: back to its own speaker takes the move away.
+  const undone = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 1' });
+  assert.equal(undone.left, false);
+  assert.equal(undone.meeting.files.find((f) => f.name === 'call.wav')!.recording!.speaker_moves, undefined);
+});
+
+test('queue: Remember voice never reads a moved line\'s time as the old speaker\'s, and a sample that held it goes', async (t) => {
+  const { ws, queue, id, textSha } = await queued(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes();
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  const src = { kind: 'queue' as const, meeting: id, file: 'call.wav', transcript_sha256: textSha };
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } } });
+  await service.remember({ source: src, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  assert.deepEqual(f.calls[0]!.intervals, [{ start: 0.2, end: 4.8 }, { start: 10.2, end: 13.8 }], 'before the move, both stretches');
+
+  const moved = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 2' });
+  await service.afterLineMove(src, moved);
+  // The sample that held the moved line was taken again from what is left, without the line, and replaced the old one.
+  const samples = (await store.read(ws, 'STK-0002'))!.samples;
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0]!.seconds, 4.6, 'only the stretch without the moved line');
+  assert.deepEqual(f.calls[1]!.intervals, [{ start: 0.2, end: 4.8 }], 'the moved line\'s time is never read as Speaker 1');
+  await service.remember({ source: src, label: 'Speaker 1' });
+  assert.deepEqual(f.calls[2]!.intervals, [{ start: 0.2, end: 4.8 }]);
+  // Without a remembered voice to take again (Speaker 1 unnamed), a sample that held the line just goes.
+  await store.forget(ws, 'STK-0002');
+  await store.addSample(ws, { ref: 'STK-0003', name: 'Jo Lin', model: VOICE_MODEL, consent: { version: 1, person: 'Jo Lin', recorded_by: 'tester', at: new Date().toISOString() }, expect: await store.snapshot(ws, 'STK-0003'),
+    sample: { embedding: new Array<number>(128).fill(0).map((_, i) => (i === 1 ? 1 : 0)), seconds: 8.2, source: { kind: 'queue', meeting: id, file: 'call.wav', audio_sha256: (await queue.loadMeeting(id)).files.find((x) => x.name === 'call.wav')!.sha256, transcript_sha256: textSha, label: 'Speaker 1' }, at: new Date().toISOString() },
+    stillConfirmed: async () => true });
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 1': null } });
+  await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 1' });
+  const again = await transcription.moveLine(id, 'call.wav', { transcript_sha256: textSha, part: line(2), to: 'Speaker 2' });
+  await service.afterLineMove(src, again);
+  assert.equal(await store.read(ws, 'STK-0003'), null, 'the sample that held the moved line is gone');
+  // Speaker 2 is not given the moved line's time either.
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: textSha, names: { 'Speaker 2': { name: 'Jo Lin', ref: 'STK-0003' } } });
+  await service.remember({ source: src, label: 'Speaker 2', consent: true, consent_ref: 'STK-0003' });
+  assert.deepEqual(f.calls[3]!.intervals, [{ start: 5.2, end: 8.8 }]);
+});
+
+// ---- reviewed meetings --------------------------------------------------------------------------------------------
+
+const updates = new ContextUpdateService();
+const history = new MeetingHistoryService();
+
+/** A meeting whose line 3 was moved to a new speaker in the queue, digested, confirmed and reviewed with its text kept. */
+async function reviewed(t: { after: (fn: () => Promise<void> | void) => void }) {
+  const ws = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-line-moves-held-'));
+  const previous = { ws: process.env.ESB_WORKSPACE_PATH, models: process.env.ESB_MODELS_PATH };
+  process.env.ESB_WORKSPACE_PATH = ws;
+  process.env.ESB_MODELS_PATH = path.join(ws, '.models');
+  t.after(async () => {
+    await MeetingTranscriptionService.settled();
+    if (previous.ws === undefined) delete process.env.ESB_WORKSPACE_PATH; else process.env.ESB_WORKSPACE_PATH = previous.ws;
+    if (previous.models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = previous.models;
+    await fsp.rm(ws, { recursive: true, force: true });
+  });
+  for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models']) await fsp.mkdir(path.join(ws, d), { recursive: true });
+  await fsp.writeFile(path.join(ws, '.models', 'settings.json'), JSON.stringify({ keep_recordings: true }));
+  await new SystemCleanupService().update({ meetings: { keep_text: true } });
+  const queue = new MeetingDigestService();
+  const m = await queue.createMeeting({ title: 'Fictional design review', meeting_date: '2026-11-03' });
+  await queue.addFile(m.id, 'a.wav', silentWav(15));
+  await queue.addFile(m.id, 'a.transcript.md', Buffer.from(TEXT));
+  const textSha = sha(TEXT);
+  await queue.withQueue(async () => {
+    const meeting = await queue.loadMeeting(m.id);
+    meeting.files.find((f) => f.name === 'a.wav')!.recording = {
+      status: 'done', transcript: 'a.transcript.md', transcript_sha256: textSha, seconds: 15,
+      speaker_names: { transcript_sha256: textSha, names: [{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }] },
+      speaker_voices: { transcript_sha256: textSha, voices: [{ label: 'Speaker 1', intervals: [[0.2, 4.8], [10.2, 13.8]], seconds: 8.2 }, { label: 'Speaker 2', intervals: [], seconds: 0 }] },
+    };
+    await queue.saveMeeting(meeting);
+  });
+  const transcription = new MeetingTranscriptionService(queue, fakes().models, {} as TranscriptionEngine);
+  await transcription.moveLine(m.id, 'a.wav', { transcript_sha256: textSha, part: line(2), to: 'new' });
+  await transcription.nameSpeakers(m.id, 'a.wav', { transcript_sha256: textSha, names: { 'Speaker 3': { name: 'Jo Lin', ref: 'STK-0003' } } });
+  await queue.queue(m.id);
+  const run = await queue.runNow(new Date('2026-11-03T18:00:00'));
+  assert.equal(run.status, 'ok', run.message);
+  const updateId = run.context_update!;
+  const file = path.join(ws, 'context-updates', updateId, 'update.md');
+  const list = await fsp.readFile(path.join(ws, 'context-updates', updateId, 'materials', 'meetings.md'), 'utf-8');
+  const parsed = parseMarkdown(await fsp.readFile(file, 'utf-8'));
+  Object.assign(parsed.data as Record<string, unknown>, {
+    status: 'in_review',
+    meeting_records: [{ id: 'M-01', title: 'Fictional design review', meeting_date: '2026-11-03', meeting: m.id, source: `${m.id}-a.transcript.md`, attendees: [{ name: 'Kim Park' }], decisions: ['Fictional decision'] }],
+  });
+  await fsp.writeFile(file, stringifyMarkdown(parsed.content, parsed.data));
+  const revision = (await updates.get(updateId)).meeting_records[0]!.revision;
+  await updates.saveMeetingRecords(updateId, { 'M-01': { confirmation: 'confirmed', revision } });
+  await updates.close(updateId);
+  return { ws, id: m.id, updateId, textSha, list };
+}
+
+const v1Of = async (ws: string, id: string): Promise<FolderVersion> => {
+  const folder = await readFolder(ws, id);
+  assert.equal(folder.state, 'ok');
+  return (folder as { manifest: { versions: FolderVersion[] } }).manifest.versions.find((v) => v.id === 'v1')!;
+};
+
+test('a line moved in the queue reaches the digest\'s agent and the reviewed meeting, where it can be moved again or back', async (t) => {
+  const { ws, id, textSha, list } = await reviewed(t);
+  // The digest's agent is told who said that line, next to the names: it counts for its new speaker.
+  assert.match(list, /lines_moved_by_user: \[".*a\.transcript\.md: the line at 00:00:10 \(part 3\) is Speaker 3, not Speaker 1"\]/);
+  assert.match(list, /speakers_named_by_user: \[.*Speaker 3 = Jo Lin \(STK-0003\)/);
+
+  // v1 keeps the move and the name of the new speaker, bound to the transcript.
+  const original = (await v1Of(ws, id)).originals!.find((o) => o.source.name === 'a.wav')!;
+  assert.deepEqual(original.moves?.map((m) => [m.index, m.from, m.to]), [[2, 'Speaker 1', 'Speaker 3']]);
+  assert.ok(original.names?.some((n) => n.label === 'Speaker 3' && n.ref === 'STK-0003'), 'the new speaker\'s name survives the review');
+  const bytes = await fsp.readFile(path.join(ws, 'meetings', id, 'v1', `${id}-a.transcript.md`));
+  assert.equal(sha(bytes), textSha, 'the transcript bytes are as they were');
+
+  // The page sees the new label, the move, and Speaker 1's clean speech without the moved line.
+  const view = (await history.detail(id)).originals.find((o) => o.recording === 'a.wav')!;
+  assert.deepEqual(view.labels.map((l) => [l.label, l.seconds]), [['Speaker 1', 4.6], ['Speaker 2', 0], ['Speaker 3', 0]]);
+  assert.deepEqual(view.moves?.map((m) => m.to), ['Speaker 3']);
+
+  // Stale and wrong requests are refused; nothing changes.
+  const target = { recording: 'a.wav', transcript_sha256: textSha };
+  await assert.rejects(history.moveOriginalLine(id, 'v1', { ...target, transcript_sha256: 'f'.repeat(64), part: line(2), to: 'Speaker 2' }), /changed meanwhile/);
+  await assert.rejects(history.moveOriginalLine(id, 'v1', { ...target, part: { ...line(2), start: '00:00:11' }, to: 'Speaker 2' }), /line changed meanwhile/);
+  // On to Speaker 2, then back (undo): naming Speaker 3 stays possible only while a line counts for it.
+  await history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 2' });
+  await assert.rejects(nameOriginalSpeakers(ws, id, { version: 'v1', ...target }, { 'Speaker 3': { name: 'Guest' } }, () => null), /no Speaker 3/);
+  const back = await history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 1' });
+  assert.equal(back.original.moves, undefined);
+  assert.deepEqual((await history.detail(id)).originals[0]!.labels.map((l) => l.label), ['Speaker 1', 'Speaker 2']);
+
+  // Read-only where naming is: a deleted meeting refuses it.
+  await history.remove(id);
+  await assert.rejects(history.moveOriginalLine(id, 'v1', { ...target, part: line(2), to: 'Speaker 2' }), /deleted/);
+});
+
+test('a Transcribe again version keeps its own moves, refused when stale or for a version without speakers', async (t) => {
+  const { ws, id } = await reviewed(t);
+  // A Transcribe again version, made by hand: its own transcript (the same words) and speakers.
+  const folder = await readFolder(ws, id);
+  assert.equal(folder.state, 'ok');
+  const ok = folder as Extract<typeof folder, { state: 'ok' }>;
+  const name = 'v2.transcript.md';
+  await fsp.mkdir(path.join(ok.dir, 'v2'));
+  await fsp.writeFile(path.join(ok.dir, 'v2', name), TEXT);
+  const textSha = sha(TEXT);
+  const audio = ok.manifest.audio[0]!;
+  const manifest = {
+    ...ok.manifest, versions: [...ok.manifest.versions, {
+      id: 'v2', at: new Date().toISOString(), made_from: 'transcription', files: [{ name, sha256: textSha }], model: 'fictional', language: 'en', from: audio,
+      speakers: { transcript: name, transcript_sha256: textSha, voices: [{ label: 'Speaker 1', intervals: [[0.2, 4.8], [10.2, 13.8]], seconds: 8.2 }, { label: 'Speaker 2', intervals: [[5.2, 8.8]], seconds: 3.6 }] },
+    }],
+  };
+  await fsp.writeFile(path.join(ok.dir, 'meeting.json'), JSON.stringify(manifest));
+
+  await assert.rejects(moveVersionLine(ws, id, { version: 'v2', transcript_sha256: 'f'.repeat(64) }, { part: line(0), to: 'Speaker 2' }), /changed meanwhile/);
+  await assert.rejects(moveVersionLine(ws, id, { version: 'v1', transcript_sha256: textSha }, { part: line(0), to: 'Speaker 2' }), /not told apart/);
+  await assert.rejects(moveVersionLine(ws, id, { version: 'v2', transcript_sha256: textSha }, { part: line(0), to: 'Speaker 2 ' }), /Invalid speaker/);
+  const moved = await moveVersionLine(ws, id, { version: 'v2', transcript_sha256: textSha }, { part: line(2), to: 'new' });
+  assert.deepEqual(moved.moved, { from: 'Speaker 1', to: 'Speaker 3', left: true, index: 2 });
+  assert.deepEqual(moved.version.speakers?.moves?.map((m) => m.to), ['Speaker 3']);
+  await nameVersionSpeakers(ws, id, { version: 'v2', transcript_sha256: textSha }, { 'Speaker 3': { name: 'Jo Lin', ref: 'STK-0003' } });
+  const view = (await history.detail(id)).versions.find((v) => v.id === 'v2')!.speakers!;
+  assert.deepEqual(view.labels.map((l) => [l.label, l.seconds, l.can_remember]), [['Speaker 1', 4.6, true], ['Speaker 2', 3.6, true], ['Speaker 3', 0, false]]);
+  // v1 is untouched by v2's move.
+  assert.deepEqual((await v1Of(ws, id)).originals![0]!.moves?.map((m) => m.to), ['Speaker 3']);
+});
