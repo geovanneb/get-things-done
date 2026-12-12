@@ -19,6 +19,8 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: 'default' | 'danger';
+  /** Closes the dialog as cancelled when aborted, for example when what it asks about no longer exists. */
+  signal?: AbortSignal;
 }
 
 type Confirm = (options: ConfirmOptions) => Promise<boolean>;
@@ -31,9 +33,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 
   const confirm = useCallback<Confirm>((next) => {
     resolver.current?.(false);
+    if (next.signal?.aborted) return Promise.resolve(false);
     setOptions(next);
     return new Promise<boolean>((resolve) => {
       resolver.current = resolve;
+      next.signal?.addEventListener('abort', () => {
+        if (resolver.current !== resolve) return; // another dialog took its place
+        resolver.current = null;
+        resolve(false);
+        setOptions(null);
+      }, { once: true });
     });
   }, []);
 
