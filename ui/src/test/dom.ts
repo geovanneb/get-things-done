@@ -32,6 +32,11 @@ export async function cleanup(): Promise<void> {
     container.remove();
   }
   document.body.innerHTML = '';
+  if (realFetch) {
+    globalThis.fetch = realFetch.global;
+    window.fetch = realFetch.window;
+    realFetch = null;
+  }
 }
 
 /** Lets pending promises (a fake fetch, a state update after it) settle inside act. */
@@ -62,11 +67,15 @@ export async function press(key: string, target: Element | null = document.activ
   await settle();
 }
 
-/** The element whose accessible name is `name`, by its aria-label or by its own text; null when there is none. */
+/**
+ * The first element with `aria-label="<name>"`, else the first button, link or tab without an aria-label whose text is
+ * `name`; null when there is none. Not a full accessible-name computation: aria-labelledby and <label for> are not
+ * followed. Check the element's kind too when it matters (`instanceof HTMLSelectElement`).
+ */
 export function byLabel(name: string, root: ParentNode = document): HTMLElement | null {
   const labelled = root.querySelector<HTMLElement>(`[aria-label="${CSS.escape(name)}"]`);
   if (labelled) return labelled;
-  return Array.from(root.querySelectorAll<HTMLElement>('button, a, [role="button"], [role="tab"], label')).find((el) => el.textContent?.trim() === name) ?? null;
+  return Array.from(root.querySelectorAll<HTMLElement>('button, a, [role="button"], [role="tab"]')).find((el) => !el.hasAttribute('aria-label') && el.textContent?.trim() === name) ?? null;
 }
 
 /** Every element with this `role` attribute (dialog, alertdialog, tab, status...). */
@@ -80,9 +89,12 @@ export function dialogTitle(dialog: Element): string | null {
   return id ? document.getElementById(id)?.textContent ?? null : null;
 }
 
+/** The fetch functions before the first `fakeFetch`, put back by `cleanup`. */
+let realFetch: { global: typeof fetch; window: typeof fetch } | null = null;
+
 /**
- * Replaces `fetch` with answers by URL path (JSON, or a Response for anything else); an unknown path is a 404. Returns
- * the URLs asked for, so a test can check what was requested.
+ * Replaces `fetch` with answers by URL path (JSON, or a Response for anything else); an unknown path is a 404, until
+ * `cleanup`. Returns the URLs asked for, so a test can check what was requested.
  */
 export function fakeFetch(routes: Record<string, unknown | (() => Response)>): string[] {
   const asked: string[] = [];
@@ -94,6 +106,7 @@ export function fakeFetch(routes: Record<string, unknown | (() => Response)>): s
     const answer = routes[path];
     return typeof answer === 'function' ? (answer as () => Response)() : new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
+  realFetch ??= { global: globalThis.fetch, window: window.fetch };
   globalThis.fetch = fake as typeof fetch;
   window.fetch = fake as typeof fetch;
   return asked;
