@@ -130,6 +130,15 @@ warning there: Node 22 or newer is recommended.
   date-fns 4.4.0 (#349) and ora 10.0.0 (#509) in the app; ESLint, Prettier, Vite 8.4.2 and other tools for checking and
   building the code (#350, #564).
 
+### Changed
+
+- **A better speaker model.** Telling speakers apart now uses 3D-Speaker CAM++ trained on Chinese and English speech
+  (28 MB instead of 40 MB, Apache-2.0 like the earlier one). On public test recordings it put less speech under the
+  wrong person (2.3% instead of 3.7% on two- and three-person recordings), recognized the same person across meetings
+  more surely, made half the mistakes on Japanese voices, and needs less memory (about 0.7 GB instead of 1 GB while finding speakers). **Settings > Transcription**
+  offers the download; until then transcripts have no speakers. Voices remembered with the earlier model are no
+  longer suggested: remember them again from a meeting, which keeps the consent already given.
+
 ### Fixed
 
 - Removing the last stakeholder from a task also removes their reference from future execution packages.

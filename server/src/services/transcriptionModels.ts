@@ -136,7 +136,13 @@ export async function runnableModel(id: string, catalog: CatalogModel[] = CATALO
 export interface TranscriptionView {
   models: ModelView[];
   /** The optional speaker model. It is not one of the transcription models to choose from. */
-  speakers: Pick<CatalogModel, 'id' | 'name' | 'summary'> & ModelState;
+  speakers: Pick<CatalogModel, 'id' | 'name' | 'summary'> & ModelState & {
+    /**
+     * An earlier version of the speaker model is on this computer: the app now uses a better one, so speakers are not
+     * told apart until it is downloaded (Settings offers it in plain words).
+     */
+    outdated: boolean;
+  };
   settings: TranscriptionSettings;
   /** The model transcriptions run with now: the chosen one, or the CPU counterpart of a GPU model not verified here. */
   effective_model: string;
@@ -236,7 +242,17 @@ export const CATALOG: CatalogModel[] = [
 const SEGMENTATION_REPO = 'csukuangfj/sherpa-onnx-pyannote-segmentation-3-0';
 const SEGMENTATION_COMMIT = '9403a6902bb58e3d5ae8c7e77c3422de279db2e0';
 const EMBEDDING_REPO = 'csukuangfj/speaker-embedding-models';
-const EMBEDDING_COMMIT = '0743f301363dec56491a490f6d6cbc9d67f9a3bf';
+const EMBEDDING_COMMIT = '7829dca2f727a909e19d85983779c16db91a8f98';
+/**
+ * The voice model: 3D-Speaker CAM++ trained on Chinese and English speech (`speech_campplus_sv_zh_en_16k-common_advanced`,
+ * Apache-2.0, as the ERes2Net base model before it). Chosen in Dec 2026 against ten others with the app's own
+ * pipeline on public data (6 AMI meetings, 30 VoxConverse recordings, and the Japanese JVNV corpus for voices alone):
+ * telling two clean stretches apart failed 3.2% / 1.3% / 6.8% of the time instead of 4.5% / 6.1% / 12.7%, the same
+ * person in another meeting 0.7% instead of 1.5%, speech under the wrong person (VoxConverse) 2.3% instead of 3.7% at
+ * the same label count; it embeds voices twice as fast, in a smaller file and less memory. Prints of the earlier model are stale
+ * (voiceprints/service.ts) and are remembered again.
+ */
+const EMBEDDING_FILE = '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx';
 
 /** Finds who spoke when, for transcripts made after a meeting. Optional, and never a model to transcribe with. */
 export const SPEAKER_MODEL: CatalogModel = {
@@ -249,7 +265,7 @@ export const SPEAKER_MODEL: CatalogModel = {
   memory_gb: 1,
   files: [
     { name: 'segmentation.int8.onnx', url: `${HF}/${SEGMENTATION_REPO}/resolve/${SEGMENTATION_COMMIT}/model.int8.onnx`, size: 1540506, sha256: 'd582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d' },
-    { name: 'embedding.onnx', url: `${HF}/${EMBEDDING_REPO}/resolve/${EMBEDDING_COMMIT}/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx`, size: 39593761, sha256: '1a331345f04805badbb495c775a6ddffcdd1a732567d5ec8b3d5749e3c7a5e4b' },
+    { name: 'embedding.onnx', url: `${HF}/${EMBEDDING_REPO}/resolve/${EMBEDDING_COMMIT}/${EMBEDDING_FILE}`, size: 28281165, sha256: '53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b' },
   ],
 };
 
@@ -481,6 +497,21 @@ export class TranscriptionModelService {
     }
   }
 
+  /**
+   * Another version of this model was installed here (`installed.json` names other files or hashes), and this one is
+   * not: the catalog moved on, as the speaker model did in Dec 2026.
+   */
+  async outdated(id: string): Promise<boolean> {
+    const model = this.find(id);
+    if (await this.installed(id)) return false;
+    try {
+      const record = JSON.parse(await fsp.readFile(path.join(this.modelDir(id), 'installed.json'), 'utf-8')) as { id?: unknown; files?: { name: string; sha256: string }[] };
+      return record.id === model.id && Array.isArray(record.files) && record.files.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   /** The folder holding an installed model's files, or null. The transcription worker reads them from here. */
   async installedPath(id: string): Promise<string | null> {
     return await this.installed(id) ? this.modelDir(id) : null;
@@ -532,7 +563,7 @@ export class TranscriptionModelService {
     const { id, name, summary } = this.speakers;
     return {
       models,
-      speakers: { id, name, summary, ...await this.state(this.speakers) },
+      speakers: { id, name, summary, ...await this.state(this.speakers), outdated: await this.outdated(this.speakers.id) },
       settings,
       effective_model: await runnableModel(settings.model, this.catalog),
       defaults: { ...DEFAULTS },

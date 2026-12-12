@@ -191,6 +191,27 @@ With the real speaker model, sherpa-onnx-node 2.0.1 and synthetic macOS voices (
 Synthetic voices are clean studio speech. **Calibrate on real meetings before changing the values**:
 `node scripts/voiceprint-calibration.mjs <manifest.json>` runs locally and prints only score distributions.
 
+### The speaker model
+
+Since Dec 2026 the voice model is 3D-Speaker CAM++ trained on Chinese and English speech (Apache-2.0, 28 MB, pinned by
+URL, size and SHA-256 in `transcriptionModels.ts`), replacing 3D-Speaker ERes2Net base (Chinese only). Compared on
+public data with the app's own pipeline (6 AMI meetings, 30 VoxConverse recordings, the Japanese JVNV corpus for
+voices alone; ten candidates, each licence checked): fewer mistakes telling two voices apart (3.2% / 1.3% / 6.8%
+against 4.5% / 6.1% / 12.7%), the same person found in another meeting more surely (0.7% against 1.5% of single
+stretches), less speech under the wrong person (VoxConverse 2.3% against 3.7%, AMI 1.65% against 1.77%), voices
+embedded twice as fast and about 0.7 GB of memory instead of 1 GB while finding speakers. The diarization threshold (`SAME_SPEAKER` in `voices.ts`) was measured again for it; the rules above
+were checked and stay. No public Japanese meeting recordings were available, so Japanese was measured on voices only.
+
+When the app moves to another speaker model:
+
+- **Settings > Transcription** says a better speaker model is available and offers its download. Until it is
+  downloaded the earlier one is not used, so transcripts have no speakers (the record of the earlier install is how
+  the page knows).
+- **Remembered voices** of the earlier model are stale: never compared, marked "Made with an older speaker model"
+  on the person's page. Remembering the voice again from a meeting replaces it and keeps the consent. They are not
+  rebuilt by themselves: a print keeps only the means of the speakers that were confirmed, not where in the recording
+  each one spoke, and a new model would have to find the speakers again before anyone checked who they are.
+
 ## The two confirm paths
 
 - **A recording in the queue**: `PUT /api/meeting-queue/:id/recordings/:file/speakers` as before, and the

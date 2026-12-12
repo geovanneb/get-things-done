@@ -950,7 +950,7 @@ test('real model: a remembered voice is suggested again, and a voice never remem
   const japanese = result.voices.find((v) => v.label === labelOf(/中学/))!;
   assert.ok(english && japanese && english !== japanese, 'both voices have a label');
   assert.ok(english.centroid && japanese.centroid && english.intervals.length > 0, 'each has clean speech and a mean');
-  assert.equal(english.centroid!.length, 512);
+  assert.equal(english.centroid!.length, 192, 'CAM++ voices have 192 numbers');
 
   // Remember the English voice from its clean stretches, the way Remember voice does.
   const embeddings = await engine.embed(wav, english.intervals);

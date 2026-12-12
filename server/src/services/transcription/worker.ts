@@ -18,7 +18,7 @@ import { markRepeats } from './repeats';
 import { readWavFormat, wavChunks, WavError } from './wav';
 import { HelperError, startHelper } from './whisperHelper';
 import { detectedLanguage } from './languageSuggestion';
-import { compact, MIN_SAMPLE_SECONDS, type Interval } from './voices';
+import { compact, MIN_SAMPLE_SECONDS, SAME_SPEAKER, type Interval } from './voices';
 import { speakersOf } from './speakerJob';
 
 const SAMPLE_RATE = 16000;
@@ -359,8 +359,6 @@ async function transcribe(sherpa: Sherpa, request: Extract<WorkerRequest, { type
   send({ type: 'done', seconds: format.duration, segments });
 }
 
-/** Where two stretches count as one voice. Measured on real recordings: lower splits one person, 1.05 joins two. */
-const SAME_SPEAKER = 0.95;
 
 /** Who spoke when. Everything about voices stays in this process, which ends with the job; only the times leave it. */
 async function findSpeakers(sherpa: Sherpa, request: Extract<WorkerRequest, { type: 'speakers' }>): Promise<void> {

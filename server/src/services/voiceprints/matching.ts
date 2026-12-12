@@ -12,7 +12,11 @@ import { cosine } from '../transcription/voices';
  * - most of the voice's clean speech, sample by sample, must sound like that person too: diarization can merge two
  *   people into one voice, whose mean then half-resembles one of them. Such a voice gets no suggestion.
  *
- * Starting values, conservative; scripts/voiceprint-calibration.mjs measures real meetings before they change.
+ * Starting values, conservative; scripts/voiceprint-calibration.mjs measures real meetings before they change. Checked
+ * again for the speaker model of Dec 2026 (public AMI meetings, the same people in two meetings each): a person's mean
+ * scored 0.92 or more against their own print from the other meeting (0.85 with the earlier model) and other people at
+ * most 0.51 (0.52), single stretches of other people at most 0.47 in 99 of 100 (0.45). The different-people side, which
+ * these values guard, did not move, so they stay.
  */
 export const MATCH_RULES = {
   score: 0.7,

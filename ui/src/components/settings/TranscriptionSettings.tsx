@@ -183,6 +183,7 @@ function SpeakerDetection({ speakers, enabled, saving, downloading, onToggle, on
       <MoreInfo summary={t('transcriptionSettings.speakersMore')}>
         <p>{t('transcriptionSettings.marksWhoSpokeWhenAs')}</p>
       </MoreInfo>
+      {speakers.outdated && !speakers.installed && !running && <p role="status" style={{ ...hintStyle, color: 'var(--color-warning)' }}>{t('transcriptionSettings.speakerModelOutdated')}</p>}
       {d?.message && !running && <p role="alert" style={{ ...hintStyle, color: 'var(--color-critical)' }}>{d.message}</p>}
       {running && (
         <p role="status" style={hintStyle}>
@@ -194,7 +195,7 @@ function SpeakerDetection({ speakers, enabled, saving, downloading, onToggle, on
           ? <Button size="sm" variant="secondary" onClick={() => onAction('cancel')}>{t('cancel')}</Button>
           : speakers.installed
             ? <Button size="sm" variant="ghost" disabled={downloading} onClick={() => onAction('delete')} title={downloading ? t('transcriptionSettings.notWhileADownloadIs') : undefined}>{t('updateDetail.delete')}</Button>
-            : <Button size="sm" variant="secondary" disabled={saving} onClick={() => onAction('download')}>{rich(t, 'transcriptionSettings.download', { size: size(speakers.size) })}</Button>}
+            : <Button size="sm" variant="secondary" disabled={saving} onClick={() => onAction('download')}>{rich(t, speakers.outdated ? 'transcriptionSettings.downloadBetterSpeakerModel' : 'transcriptionSettings.download', { size: size(speakers.size) })}</Button>}
       </div>
     </div>
   );
