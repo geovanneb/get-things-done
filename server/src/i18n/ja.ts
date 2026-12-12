@@ -1365,7 +1365,7 @@ export default {
   "voicesToLearn.namedIn": "名前を付けた会議:",
   "voicesToLearn.alsoIn": {"other":"ほかに {count} 件の会議にも"},
   "voicesToLearn.notNow": "今はしない",
-  "voicesToLearn.notNowFor": "{name} は今はしない",
+  "voicesToLearn.notNowFor": "今はしない ({name})",
   "voicesToLearn.nameOnTheMeetingPage": "名前は会議のページで変更してください。",
   "voicesToLearn.addToVoice": "この会議を {name} の声に追加",
   "voicesToLearn.needsMore": "名前を提案するには、はっきりした発話があと約 {seconds} 秒必要です。",
