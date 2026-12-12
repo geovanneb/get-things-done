@@ -71,12 +71,16 @@ export function voicesOf(embed: Embed, turns: readonly SpeakerTurn[]): HeardVoic
 /**
  * How many people a meeting expected, for the speakers job's `expected`: each person listed once (the same stakeholder,
  * or the same name written either way), plus the one recording it, who is rarely listed; `me` is that person. Undefined
- * when nobody is listed: then the number is unknown, not one. Only the count leaves the dashboard, never who.
+ * when nobody is listed: then the number is unknown, not one. Also undefined when a group (`GRP-`) is listed: how many
+ * people it brought is unknown, and too low a count is the risky side. Too high is harmless (the bound only gets looser):
+ * someone listed once by reference and once by name only, or the one recording listed by name, counts twice; leave it
+ * so rather than risk counting too few. Only the count leaves the dashboard, never who.
  */
 export function expectedSpeakers(people: readonly { ref?: string | null; name?: string }[]): number | undefined {
   const others = new Set<string>();
   for (const p of people) {
     if (p.ref === 'me') continue;
+    if (p.ref?.startsWith('GRP-')) return undefined;
     const key = p.ref ? `ref:${p.ref}` : p.name?.trim().replace(/\s+/g, ' ').toLowerCase();
     if (key) others.add(key);
   }
@@ -92,7 +96,10 @@ export function speakersOf(raw: readonly { start: number; end: number; speaker: 
   const cached = cachedEmbed(embed);
   let turns: SpeakerTurn[] | null = null;
   try {
-    turns = refinedTurns(raw, seconds, cached, options.onPart, options.expected ? { expected: options.expected } : {});
+    turns = refinedTurns(raw, seconds, cached, options.onPart, {
+      ...(options.expected ? { expected: options.expected } : {}),
+      onHeardTwice: (similarity, overlap) => log(`Joining speakers: one voice heard twice (similarity ${similarity.toFixed(2)}, overlap ${overlap.toFixed(1)} s)`),
+    });
     if (!turns) log('Joining speakers: no clean speech to compare, kept as detected');
   } catch (err) {
     log(`Joining speakers: ${(err as Error).message}`);

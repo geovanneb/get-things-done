@@ -115,6 +115,19 @@ test('Transcribe again adds a new version; the reviewed one stays current until 
   assert.deepEqual(unhandled, []);
 });
 
+test('a Transcribe again with speakers is told how many people its record lists as attendees, a count only', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await requestTranscription(ws, 'MQ-2026-0003', { file: 'MQ-2026-0003-call.wav', transcript: 'MQ-2026-0003-call.transcript.md', model: 'whisper-large-v3-turbo', language: 'auto', speakers: true });
+  const asked: (number | undefined)[] = [];
+  const run = {
+    transcribeWithSpeakers: async (_wav: string, o: { expected?: number }) => { asked.push(o.expected); return { segments: [], seconds: 10, load_ms: 1, speaker_note: null, voices: [] }; },
+  } as unknown as TranscriptionEngine;
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, run).tick();
+  await MeetingTranscriptionService.settled();
+  assert.deepEqual(asked, [2], 'Jane Doe and the one recording');
+});
+
 test('versions never share a file: editing one version\'s file in place leaves the others as they were', async (t) => {
   const ws = await workspace(t);
   await reviewed(ws);
