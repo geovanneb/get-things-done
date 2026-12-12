@@ -12,6 +12,15 @@ export function speakersLine(voices: number, note: string | null): string {
     : `- Speakers are not told apart${note ? ` (${note})` : ''}: each part is what was said, in order.`;
 }
 
+/** Longest recording whose speakers are looked for: the speakers job holds its audio in memory whole. */
+export const MAX_SPEAKER_SECONDS = 4 * 3600;
+
+/** A transcript's length as its header says it (`- Length: hh:mm:ss`), in seconds; null when it does not say. */
+export function transcriptSeconds(markdown: string): number | null {
+  const m = /^- Length: (\d\d):(\d\d):(\d\d),/m.exec(markdown);
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
+}
+
 /** Added to the header of a relabelled transcript, once. */
 export const FOUND_AGAIN_LINE = '- Speakers were found again later: the words are those of the transcript before, only the labels changed.';
 
