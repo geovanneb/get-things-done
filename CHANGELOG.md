@@ -52,7 +52,6 @@ minor versions may include breaking changes.
   shows, with **Remove now**. Afterwards the page says when it was removed; names stay. Turning recognition or the
   choice off removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough
   disk space goes on with the transcript and says which recording was not kept.
-
 - **Older meetings get the meeting tools by themselves.** Meetings whose text was kept before meetings had their own
   folders could not have their speakers named or be transcribed again. The dashboard now upgrades them quietly in the background, one at
   a time: it copies each meeting's own transcripts, notes and recordings into its folder, checked against what the
