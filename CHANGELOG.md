@@ -43,6 +43,19 @@ minor versions may include breaking changes.
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
+- A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
+  way: the failure is kept as a short note of what happened, with nothing to fix.
+- An update no longer asks you to fix an analysis or apply that failed earlier once the update has moved past that
+  step: the failure is kept as a short note in your language, saying what happened since (done another way, gone back
+  to an earlier step, or closed without applying). What still needs you stays a visible warning: accepted changes the
+  apply did not record as applied, or proposals from an analysis that ended with an error, with a way to check them.
+- A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
+  correction itself does, instead of linking to the missing task. The recorded link is kept.
+- Create deliverable no longer offers to open or make a task for an action item whose task was deleted: it says the
+  task no longer exists, and a deliverable can still be made for it.
+- Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
+  replaced, when it suggests remembered voices. A correction still open changes nothing. Everyone named in the
+  reviewed transcript still counts, also in an older one whose names were kept only with its update.
 - **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
   could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
   shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.

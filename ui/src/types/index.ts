@@ -694,7 +694,14 @@ export interface AgentRun {
   position?: number;
   /** A queued run removed or dropped before it started; `message` says why. */
   not_started?: boolean;
+  /** Why it ended without succeeding, as data (absent on older records). */
+  reason?: { code: RunReasonCode; proposals?: string[] };
+  /** Claude Code's own error text, quoted as it was. */
+  said?: string;
 }
+
+export type RunReasonCode = 'stopped' | 'stopped_half' | 'shutdown' | 'timeout' | 'api_key' | 'not_trusted'
+  | 'outcomes_missing' | 'error_at_end' | 'sign_in' | 'max_turns' | 'plan_limit' | 'did_not_finish';
 
 /** One step of a run: the kind of tool call and the workspace path it touched, never contents. */
 export interface RunStep {

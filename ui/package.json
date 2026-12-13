@@ -20,6 +20,7 @@
     "test:record-doubts": "tsx src/utils/recordDoubts.test.ts",
     "test:task-notice": "tsx src/components/board/TaskMeetingAction.test.tsx",
     "test:import-summary": "tsx src/components/context-updates/ImportSummary.test.tsx",
+    "test:ended-run": "tsx src/components/context-updates/EndedRunNote.test.tsx",
     "test:task-draft": "tsx src/utils/taskDraft.test.ts",
     "test:review-choices": "tsx src/utils/reviewChoices.test.ts",
     "test:update-types": "tsx src/utils/updateTypes.test.ts",
