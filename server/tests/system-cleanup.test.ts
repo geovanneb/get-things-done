@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { inEnglish } from '../src/i18n/said';
 import { RoutineService } from '../src/services/routineService';
 import { TaskService } from '../src/services/taskService';
 import { ContextUpdateService } from '../src/services/contextUpdateService';
@@ -130,6 +131,14 @@ test('enabled rules archive, trash or delete only finished items older than thei
   const run = await service.runSystemCleanupNow(local('2026-10-28T10:00'));
   assert.equal(run.status, 'ok', run.message);
   assert.equal(run.cleaned?.length, 5);
+  // Only the actions taken, each with its own count, in the order first met; said by parts for the interface language.
+  const counts = new Map<string, number>();
+  for (const c of run.cleaned!) counts.set(c.action, (counts.get(c.action) ?? 0) + 1);
+  const words: Record<string, string> = { archive: 'archived', trash: 'moved to the trash', delete: 'deleted' };
+  const summary = `Cleaned up 5 items: ${[...counts].map(([a, n]) => `${n} ${words[a]}`).join(', ')}.`;
+  assert.ok(run.message.includes(summary), run.message);
+  assert.doesNotMatch(run.message, /\b0 (archived|moved|deleted)/);
+  assert.equal(inEnglish(run.said!), run.message);
 
   assert.ok(await exists(path.join(ws, 'tasks/archive/TASK-2026-0001/task.md')), 'old finished task archived');
   for (const id of ['TASK-2026-0002', 'TASK-2026-0003', 'TASK-2026-0004', 'TASK-2026-0005']) {
@@ -162,6 +171,7 @@ test('ids of removed tasks and updates are never handed out again', async (t) =>
   });
   const run = await service.runSystemCleanupNow();
   assert.equal(run.cleaned?.length, 2, run.message);
+  assert.match(run.message, /^Cleaned up 2 items: 2 deleted\./, 'only the action taken, as before');
 
   const next = await new TaskService().createTask({ title: 'Fictional new task' } as never);
   assert.equal(next.id, `TASK-${year}-0008`);

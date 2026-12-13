@@ -1,3 +1,4 @@
+import { serverText } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { tr } from '@/i18n/current';
 import { rich } from '@/i18n/rich';
@@ -64,8 +65,8 @@ export function TranscriptionNotice({ detail, names, busy, onStop }: {
   if (t.status === 'failed') {
     return (
       <Notice tone="warning" title={transcriptionTitle(tr, t, model, '')} action={<Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>{tr('dismiss')}</Button>}>
-        {t.only_speakers ? tr('meetingVersions.theTranscriptShownIsStill', { error: speakersFailure(tr, t) })
-          : rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: t.error ?? tr('meetingVersions.itFailed') })}
+        {t.only_speakers ? tr('meetingVersions.theTranscriptShownIsStill', { error: speakersFailure(tr, { reason: t.reason, error: serverText(t.error) ?? null }) })
+          : rich(tr, 'meetingVersions.theReviewedTranscriptIsStill', { error: serverText(t.error) ?? tr('meetingVersions.itFailed') })}
       </Notice>
     );
   }

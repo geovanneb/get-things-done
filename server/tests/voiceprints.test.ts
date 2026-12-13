@@ -495,6 +495,12 @@ test('suggestions: computed only for known voices, Use is refused when stale, No
   assert.equal(found?.model_sha256, VOICE_MODEL.sha256);
   assert.deepEqual(found?.items.map((i) => [i.label, i.ref]), [['Speaker 1', 'STK-0002']]);
   assert.ok(found!.items[0]!.score > 0.95);
+
+  // Use needs the voice still remembered, with this model: a page opened before a Forget cannot name by it.
+  assert.deepEqual(await service.suggestedPerson('STK-0002', VOICE_MODEL.sha256), { name: 'Kim Park', ref: 'STK-0002' });
+  await store.forget(ws, 'STK-0002');
+  await assert.rejects(service.suggestedPerson('STK-0002', VOICE_MODEL.sha256), (err: { statusCode?: number; message: string }) => err.statusCode === 409 && /not remembered/.test(err.message));
+  await assert.rejects(service.suggestedPerson('me', VOICE_MODEL.sha256), /not remembered/, 'your own voice too');
 });
 
 test('a transcription with speakers stores where each speaks alone and its suggestions, never a voice', async (t) => {

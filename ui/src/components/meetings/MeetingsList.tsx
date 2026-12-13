@@ -266,11 +266,11 @@ export function MeetingsList({ job, history, error, retention, actions, onChange
                       </div>
                     </div>
                     <Button size="sm" variant="secondary" loading={busy === `restore-${r.id}`} disabled={busy !== null}
-                      onClick={() => act(`restore-${r.id}`, async () => { await apiPost(`/api/meetings/${r.id}/restore`); return `${r.title} is back.`; })}>{t('meetingsList.restore')}</Button>
+                      onClick={() => act(`restore-${r.id}`, async () => { await apiPost(`/api/meetings/${r.id}/restore`); return t('meetingToasts.isBack', { title: r.title }); })}>{t('meetingsList.restore')}</Button>
                     <Button size="sm" variant="danger" disabled={busy !== null}
                       onClick={async () => {
-                        if (!(await confirm({ title: `Delete "${r.title}" for good?`, message: [t('meetingDetail.purgeWhatGoes'), t('meetingsList.itsRecordStays'), r.held?.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: r.held.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: 'Delete for good', tone: 'danger' }))) return;
-                        void act(`purge-${r.id}`, async () => { await apiDelete(`/api/meetings/${r.id}/trash`); return `${r.title} is deleted for good.`; });
+                        if (!(await confirm({ title: t('meetingToasts.deleteForGoodTitle', { title: r.title }), message: [t('meetingDetail.purgeWhatGoes'), t('meetingsList.itsRecordStays'), r.held?.update.keeps_files ? t('meetingDetail.updateKeepsItsCopy', { update_id: r.held.update_id }) : ''].filter(Boolean).join(' '), confirmLabel: t('meetingsList.deleteForGood'), tone: 'danger' }))) return;
+                        void act(`purge-${r.id}`, async () => { await apiDelete(`/api/meetings/${r.id}/trash`); return t('meetingToasts.deletedForGood', { title: r.title }); });
                       }}>{t('meetingsList.deleteForGood')}</Button>
                   </li>
                 ))}

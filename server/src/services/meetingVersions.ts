@@ -150,9 +150,11 @@ export async function speakersAgainCheck(folder: Folder, audio: { name: string; 
 /**
  * Stops a transcription that waits or runs, or clears one that failed. Nothing it made is kept. With `request` (the
  * identity the page was showing), only that very request: one already stopped in another window, or stopped and asked
- * for again meanwhile, is refused as a stale action and the new one is left alone.
+ * for again meanwhile, is refused as a stale action and the new one is left alone. `stopped` is called with the request
+ * taken away while the meeting's lock is still held: a job claimed before it is the one it names, and none can be
+ * claimed after it.
  */
-export async function cancelTranscription(ws: string, id: string, request?: string): Promise<FolderManifest> {
+export async function cancelTranscription(ws: string, id: string, request?: string, stopped?: (request: TranscribeRequest) => void): Promise<FolderManifest> {
   return withFolder(ws, id, async (folder) => {
     const t = folder.manifest.transcribe;
     // The page showed a request that is gone or replaced (stopped, dismissed or asked for again in another window):
@@ -163,6 +165,7 @@ export async function cancelTranscription(ws: string, id: string, request?: stri
     if (!t) throw httpError(409, 'No transcription of this meeting waits or runs');
     const { transcribe: _gone, ...rest } = folder.manifest;
     await writeManifest(folder, rest);
+    stopped?.(t);
     return rest;
   });
 }
