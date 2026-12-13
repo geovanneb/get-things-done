@@ -5,7 +5,7 @@ import type { ContextUpdate, DigestRecording, UpdateStatus } from './contextUpda
 import { handedRecording } from './meetingFolder';
 import { heldMeetings, recordedHash, type HeldMeeting } from './meetingLibrary';
 import { checkedNames, recordingName } from './meetingVersions';
-import { parseSpeakerNames, transcriptSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
+import { labelsWithMoves, liveMoves, parseSpeakerNames, voicesWithMoves, writtenParts, type LineMove, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
 import { handoffState, putHandoffRecording, readHandoff, type HandoffRecording } from './speakerHandoff';
 import { meetingTextKept } from './meetingTextSetting';
 import { readWavFormat, WavError } from './transcription/wav';
@@ -40,12 +40,14 @@ export interface ReviewRecording {
   recording: DigestRecording;
   /** Its entry in the speakers file, when there is one for exactly this recording, transcript and audio. */
   handed: HandoffRecording | undefined;
-  /** The labels its transcript really has. */
+  /** The labels its transcript really has, and any a line moved in the queue went to. */
   labels: string[];
   /** The names it has now: the speakers file's, else the queue's; only labels the transcript has. */
   names: SpeakerName[];
   /** Where each speaker speaks alone, only when the audio is held with its recorded hash and every stretch fits it. */
   voices: SpeakerVoices['voices'];
+  /** Lines moved in the queue that still fit the transcript (never changed during review). */
+  moves: LineMove[];
   /** Its audio in the update's materials, with the hash the digest recorded for it; null when not held. Bytes not checked here. */
   audio: { path: string; name: string; sha256: string } | null;
 }
@@ -91,10 +93,14 @@ export async function readReviewRecording(ws: string, u: ContextUpdate, meetingI
   // Hashed from the very bytes its labels are read from: one read, so both are of the same text.
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (sha256 !== r.transcript_sha256) throw httpError(409, 'The transcript changed meanwhile; look again');
-  const labels = transcriptSpeakers(decodeText(bytes) ?? '');
+  const text = decodeText(bytes) ?? '';
   // A speakers file that cannot be read now is an error, never taken for one without names.
   const handoff = await readHandoff(ws, u.id).catch(() => { throw httpError(409, 'The speakers of this update cannot be read now; try again'); });
   const handed = handedRecording(handoff?.meetings.find((h) => h.meeting === meetingId), r);
+  // Lines moved in the queue still count (no line is moved during review): a new speaker is a label, and a moved
+  // line's time is no clean speech of the label it left.
+  const moves = liveMoves(writtenParts(text), handed?.moves ?? []);
+  const labels = labelsWithMoves(text, moves);
   const names = parseSpeakerNames(handed ? handed.names : r.speaker_names ?? []).filter((n) => labels.has(n.label));
   // The audio, only when the update still holds it with the hash the digest recorded (Keep recordings): else naming only.
   const audioFile = r.file && recordedHash(u, r.file) === r.source_sha256 ? await material(ws, u, r.file) : null;
@@ -106,9 +112,9 @@ export async function readReviewRecording(ws: string, u: ContextUpdate, meetingI
     const wav = path.extname(audio.name).toLowerCase() === '.wav' ? await readWavFormat(audio.path).catch((err: unknown) => (err instanceof WavError ? null : Promise.reject(err))) : undefined;
     const length = wav === null ? undefined : wav ? Math.min(wav.duration, handed.seconds ?? wav.duration) : handed.seconds;
     const fits = handed.voices.every((v) => labels.has(v.label) && v.intervals.every(([, end]) => length !== undefined && end <= length + 0.5));
-    if (fits) voices = handed.voices;
+    if (fits) voices = voicesWithMoves(handed.voices, text, moves);
   }
-  return { meeting: m!, recording: r, handed, labels: [...labels].sort((a, b) => Number(a.slice(8)) - Number(b.slice(8))), names, voices, audio };
+  return { meeting: m!, recording: r, handed, labels: [...labels].sort((a, b) => Number(a.slice(8)) - Number(b.slice(8))), names, voices, moves, audio };
 }
 
 /** A recording of a meeting in review, as its page names it (the same shape as a reviewed meeting's originals). */
@@ -126,6 +132,8 @@ export interface ReviewOriginalView {
   /** A meeting in review shows no "Sounds like" suggestions here (they travel with the digest to the reviewed meeting). */
   suggestions: SpeakerSuggestion[];
   model_sha256: null;
+  /** Lines moved in the queue, as they count here; none can be moved during review. */
+  moves: LineMove[];
   /** Named during the review: the update the names go to. */
   review: { update: string };
   /**
@@ -163,7 +171,7 @@ export async function reviewOriginals(ws: string, u: ContextUpdate, meetingId: s
       names: found.names, audio_kept: Boolean(found.audio), timings: found.voices.some((v) => v.intervals.length > 0),
       // The update's materials hold one text per recording: the page shows this very transcript.
       shown: true,
-      suggestions: [], model_sha256: null,
+      suggestions: [], model_sha256: null, moves: found.moves,
       review: { update: u.id }, folder_expected: folderExpected, editable: blocked === null, blocked,
     });
   }

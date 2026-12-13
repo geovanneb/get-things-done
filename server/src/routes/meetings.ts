@@ -5,7 +5,7 @@ import { isMeetingId } from '../services/meetingLibrary';
 import { sendFile } from '../utils/files';
 import { startCorrection } from '../services/meetingCorrectionService';
 import { MeetingTranscriptionService } from '../services/meetingTranscription';
-import { nameVersionSpeakers } from '../services/meetingVersions';
+import { moveVersionLine, nameVersionSpeakers } from '../services/meetingVersions';
 import { relatedWork } from '../services/meetingRelatedWork';
 import { VoiceprintService } from '../services/voiceprints/service';
 import { WorkspaceService } from '../services/workspace';
@@ -145,6 +145,27 @@ router.put('/:id/review-speakers', async (req: Request, res: Response) => {
   res.json(await service.detail(id));
   const r = named.found.recording;
   void voiceprints.afterNaming({ kind: 'review', update: named.found.meeting.update_id, meeting: id, recording: r.source, transcript_sha256: r.transcript_sha256 }, Object.keys(asked), named.after);
+});
+
+// PUT /api/meetings/:id/versions/:version/lines  { recording?, transcript_sha256, part: { index, start, text_hash }, to: "Speaker 3" | "new" }
+// moves one line of a Transcribe again version's transcript, or with `recording` of one recording's original transcript,
+// to another speaker, or back to its own one; never a file of the version, and apart from the reviewed record
+router.put('/:id/versions/:version/lines', async (req: Request, res: Response) => {
+  const id = meetingId(req);
+  await service.detail(id);
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const version = param(req, 'version');
+  if (b['recording'] !== undefined) {
+    const moved = await service.moveOriginalLine(id, version, b);
+    res.json(await service.detail(id));
+    if (moved.moved.left) void voiceprints.afterLineMove({ kind: 'folder', meeting: id, version, recording: moved.original.source.name, transcript_sha256: moved.original.transcript_sha256 }, moved.moved);
+    return;
+  }
+  const moved = await moveVersionLine(new WorkspaceService().getWorkspacePath(), id, { version, transcript_sha256: b['transcript_sha256'] }, b);
+  res.json(await service.detail(id));
+  if (moved.moved.left && moved.version.speakers) {
+    void voiceprints.afterLineMove({ kind: 'folder', meeting: id, version, transcript_sha256: moved.version.speakers.transcript_sha256 }, moved.moved);
+  }
 });
 
 // POST /api/meetings/:id/corrections  starts a correction of the meeting's reviewed record: a context update to analyze
