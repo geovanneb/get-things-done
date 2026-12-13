@@ -1,4 +1,4 @@
-import { MeetingHistoryService, type HistoryMeeting } from './meetingHistoryService';
+import { MeetingHistoryService, type HistoryRow } from './meetingHistoryService';
 import { StakeholderService } from './stakeholderService';
 
 /**
@@ -24,7 +24,7 @@ function today(): string {
 }
 
 /** Whether a history row is a confirmed meeting that involved the person. */
-export function involves(row: HistoryMeeting, ref: string): boolean {
+export function involves(row: HistoryRow, ref: string): boolean {
   return row.review_state === 'final'
     && row.linkable
     && row.record_state === 'linked'
@@ -36,7 +36,7 @@ export function involves(row: HistoryMeeting, ref: string): boolean {
 export async function lastMeetingInvolving(ref: string): Promise<LastMeeting> {
   if (!REF.test(ref)) throw Object.assign(new Error('Invalid stakeholder id'), { statusCode: 400 });
   await new StakeholderService().getStakeholder(ref).catch(() => { throw Object.assign(new Error(`Stakeholder not found: ${ref}`), { statusCode: 404 }); });
-  const eligible = (await new MeetingHistoryService().list()).filter((row) => involves(row, ref));
+  const eligible = (await new MeetingHistoryService().list({ files: false })).filter((row) => involves(row, ref));
   const now = today();
   // A date after today cannot be a meeting that took place; it is treated as not known.
   const dated = eligible.filter((row) => DAY.test(row.record_date) && row.record_date <= now)
