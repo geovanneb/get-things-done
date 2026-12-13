@@ -1559,6 +1559,11 @@ try {
       && remember.status === 409 && badSource.status === 400 && badRef.status === 400 && badMoved.status === 400 && voicesAfter.length === 0
       && oneVoice.voice === null && Array.isArray(oneVoice.samples) && badSample.status === 400,
       `setting=${voices.setting} remember=${remember.status} source=${badSource.status} ref=${badRef.status} moved=${badMoved.status} dirs=${voicesAfter.length}`);
+    // Voices to learn is its own route, not a person's voice, and lists nothing while recognition is off.
+    const toLearn = await fetch(`${base}/api/voiceprints/to-learn`);
+    const toLearnBody = await toLearn.json();
+    check('Voices to learn answers on its own route and is empty while known voices are off',
+      toLearn.status === 200 && toLearnBody.enabled === false && Array.isArray(toLearnBody.items) && toLearnBody.items.length === 0, `status=${toLearn.status}`);
     // Names on a reviewed meeting's original transcript (#517): a recording named in the queue goes through a digest
     // and its review; its speakers can still be named there, by recording, and the confirmed record stays as it was.
     {
