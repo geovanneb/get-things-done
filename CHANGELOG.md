@@ -36,6 +36,16 @@ minor versions may include breaking changes.
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
+  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
+- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart.** When a GPU model is not
+  verified on this computer, the recording waits for its CPU counterpart; switching to the downloaded model offered
+  for it was refused. It now waits with the new model and keeps its spoken language, and the switch is offered only
+  for a model that can really be used here.
+- **A live transcript can be read beside a partial one.** When the accurate transcript stopped part way and the live
+  one was kept, the meeting's Transcript tab now lists both, the partial one named as such. Each has its own **Read
+  it** button, and a search hit opens that very text, so you can compare them before choosing.
 - **A meeting in the trash stays restorable until System cleanup deletes it for good.** With the Trash rule on, System
   cleanup no longer deletes a deleted meeting's files behind its back while Meetings still offers **Restore**: a
   meeting's files leave the trash only through the meeting, never before its 30 days in the trash, and the cleanup

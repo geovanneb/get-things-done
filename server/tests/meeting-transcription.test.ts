@@ -688,6 +688,36 @@ test('a recording fixed to a model that is not downloaded can switch to the mode
   await assert.rejects(job.retry(other, 'workshop.wav', 'sensevoice-2024-07-17'), /Only a stopped/);
 });
 
+test('"Use <model>" takes a recording fixed to a GPU model that runs as its missing CPU counterpart here', async (t) => {
+  await workspace(t);
+  // The GPU engine is not offered here, so the GPU model (downloaded) runs as its CPU counterpart, which is not.
+  const previousHelper = process.env.GTD_WHISPER_HELPER;
+  delete process.env.GTD_WHISPER_HELPER;
+  t.after(() => { if (previousHelper !== undefined) process.env.GTD_WHISPER_HELPER = previousHelper; });
+  const queue = new MeetingDigestService();
+  const { engine, calls } = fakeEngine(speaks(['Fictional GPU switch test']));
+  const models = {
+    readSettings: async () => ({ model: 'sensevoice-2024-07-17', language: 'auto' }),
+    installedPath: async (id: string) => (['whisper-large-v3-turbo-gpu', 'sensevoice-2024-07-17'].includes(id) ? '/fictional/model' : null),
+  } as unknown as TranscriptionModelService;
+  const id = await queueRecording(queue, 'GPU switch');
+  await queue.withQueue(async () => {
+    const m = await queue.loadMeeting(id);
+    m.files[0]!.recording = { ...m.files[0]!.recording!, target: { model: 'whisper-large-v3-turbo-gpu', language: 'ja' } };
+    await queue.saveMeeting(m);
+  });
+  const job = new MeetingTranscriptionService(queue, models, engine);
+  await job.tick();
+  await MeetingTranscriptionService.settled();
+  assert.equal(calls.length, 0, 'it waits for the CPU model it runs as');
+  // The page offers "Use SenseVoice" for it; the retry takes the job it was offered for.
+  const switched = await job.retry(id, 'workshop.wav', 'sensevoice-2024-07-17');
+  const r = switched.files.find((f) => f.name === 'workshop.wav')!.recording!;
+  assert.equal(r.status, 'pending');
+  assert.deepEqual([r.target?.model, r.target?.language], ['sensevoice-2024-07-17', 'ja'], 'the new model, with its spoken language');
+  await MeetingTranscriptionService.settled();
+});
+
 test('the next recording starts as soon as one is done, not at the next check', async (t) => {
   await workspace(t);
   const queue = new MeetingDigestService();

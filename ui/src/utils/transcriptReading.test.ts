@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readableTranscript, speakerLabelsOf, transcriptOnItsWay, transcriptParts, transcriptTurns } from './transcriptReading';
+import { pickSource, queuedSourceFor, queuedSources, readKey, readableTranscript, shownSource, speakerLabelsOf, transcriptOnItsWay, transcriptParts, transcriptTurns } from './transcriptReading';
 import type { QueuedMeeting } from '@/types';
 
 const meeting = (files: QueuedMeeting['files']) => ({ id: 'MQ-2026-0001', files }) as QueuedMeeting;
@@ -27,6 +27,51 @@ assert.deepEqual(readableTranscript(meeting([
   { name: 'a.wav', recording: { status: 'done', transcript: 'a.md', transcript_sha256: 'a' } },
   { name: 'b.wav', recording: { status: 'done', transcript: 'b.md', transcript_sha256: 'b' } },
 ] as unknown as QueuedMeeting['files']), 'b.wav')?.name, 'b.md', 'the recording asked for');
+
+// The accurate pass stopped part way and the live draft stays: both can be read, each opened as itself, whether from
+// its Read it button (by its file) or from a search hit for words only it has (the hit names its file).
+{
+  const both = meeting([
+    { name: 'call.wav', recording: { status: 'partial', transcript: 'call.transcript.md', transcript_sha256: 'p', draft: { ...draft, transcript: 'call.live.transcript.md' } } },
+    { name: 'notes.txt' },
+  ] as unknown as QueuedMeeting['files']);
+  const sources = queuedSources(both);
+  assert.deepEqual(sources.map((s) => [s.key, s.kind, s.recording, s.url]), [
+    ['call.transcript.md', 'final', 'call.wav', '/api/meeting-queue/MQ-2026-0001/transcripts/call.transcript.md'],
+    ['call.live.transcript.md', 'draft', 'call.wav', '/api/meeting-queue/MQ-2026-0001/transcripts/call.live.transcript.md'],
+    ['notes.txt', 'file', null, '/api/meetings/MQ-2026-0001/text/notes.txt'],
+  ], 'the partial transcript and the live draft, side by side');
+  assert.equal(queuedSourceFor(sources, 'call.live.transcript.md')?.url, '/api/meeting-queue/MQ-2026-0001/transcripts/call.live.transcript.md', 'the draft opens the draft');
+  assert.equal(queuedSourceFor(sources, 'call.transcript.md')?.url, '/api/meeting-queue/MQ-2026-0001/transcripts/call.transcript.md', 'the partial opens the partial');
+  assert.equal(queuedSourceFor(sources, 'call.wav')?.key, 'call.transcript.md', 'a link naming the recording opens its first text');
+  assert.equal(queuedSourceFor(sources, 'gone.md'), undefined);
+  // A transcript added as a file of a recording is never listed twice.
+  assert.deepEqual(queuedSources(meeting([
+    { name: 'a.wav', recording: { status: 'running', draft } }, { name: 'live.transcript.md' },
+  ] as unknown as QueuedMeeting['files'])).map((s) => s.key), ['live.transcript.md']);
+}
+
+// What each Read it button opens, and where the reader stays when the text it showed goes.
+{
+  const partial = { transcript: 'call.transcript.md', draft: { ...draft, transcript: 'call.live.transcript.md' } };
+  assert.equal(readKey('call.wav', partial, 'draft'), 'call.live.transcript.md', 'the live one Read it opens the draft');
+  assert.equal(readKey('call.wav', partial, 'final'), 'call.transcript.md', 'the partial Read it opens the partial');
+  assert.equal(readKey('call.wav', { draft: { ...draft, transcript: 'run.live.md' } }, 'draft'), 'run.live.md', 'while the accurate one runs');
+  assert.equal(readKey('call.wav', { transcript: 'call.transcript.md' }, 'final'), 'call.transcript.md', 'done, also when the live one was used');
+  assert.equal(readKey('call.wav', undefined, 'final'), 'call.wav', 'nothing to name: the recording');
+
+  const two = (withDraft: boolean) => queuedSources(meeting([
+    { name: 'a.wav', recording: { status: 'done', transcript: 'a.transcript.md', transcript_sha256: 'a' } },
+    { name: 'b.wav', recording: withDraft ? { status: 'running', draft: { ...draft, transcript: 'b.live.md' } } : { status: 'done', transcript: 'b.transcript.md', transcript_sha256: 'b' } },
+  ] as unknown as QueuedMeeting['files']));
+  const reading = pickSource(two(true), readKey('b.wav', { draft: { ...draft, transcript: 'b.live.md' } }, 'draft'));
+  assert.deepEqual(reading, { key: 'b.live.md', recording: 'b.wav' });
+  assert.equal(shownSource(two(true), reading)?.key, 'b.live.md');
+  assert.equal(shownSource(two(false), reading)?.key, 'b.transcript.md', 'the draft gone: the same recording, not the first one');
+  assert.equal(shownSource(two(false), pickSource(two(false), 'b.transcript.md'))?.key, 'b.transcript.md', 'a search hit (?file=) opens that file');
+  assert.equal(shownSource(two(false), null)?.key, 'a.transcript.md', 'nothing picked: the first');
+  assert.equal(pickSource(two(false), 'gone.md'), null);
+}
 
 assert.equal(transcriptOnItsWay(meeting([{ name: 'a.wav', recording: { status: 'running' } }] as unknown as QueuedMeeting['files'])), true);
 assert.equal(transcriptOnItsWay(meeting([{ name: 'a.wav', recording: { status: 'done' } }] as unknown as QueuedMeeting['files'])), false);
