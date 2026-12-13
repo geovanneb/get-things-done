@@ -8,7 +8,11 @@ import { consentStillAllowed, heldNaming, labelTarget, namingLabels, namingSourc
 import { speakerEvidence } from './voiceprints';
 import { transcriptParts, transcriptTurns } from './transcriptReading';
 import { placeBy } from '../components/common/Popover';
-import { loadCatalog, translator } from '../../../server/src/i18n/messages';
+import { translator, type Catalog } from '../../../server/src/i18n/messages';
+import { en } from '../../../server/src/i18n/en';
+import ja from '../../../server/src/i18n/ja';
+import es419 from '../../../server/src/i18n/es-419';
+import ptBR from '../../../server/src/i18n/pt-BR';
 import type { Locale } from '../../../server/src/i18n/locale';
 import type { OriginalSpeakers, QueuedMeeting, VersionSpeakers } from '@/types';
 
@@ -115,6 +119,10 @@ checks.push((async () => {
 })());
 
 // ---- The summary line, in every language --------------------------------------------------------------------------
+// Static imports, not loadCatalog: tsx runs server/ as CommonJS here, and on Node 20 its import('./ja') cannot resolve.
+// The same CommonJS loading can hand back a default export still wrapped in { default }.
+const catalogOf = (mod: unknown) => ((mod as { default?: Catalog }).default ?? mod) as Catalog;
+const catalogs: Record<Locale, Catalog> = { en: en as Catalog, ja: catalogOf(ja), 'es-419': catalogOf(es419), 'pt-BR': catalogOf(ptBR) };
 const locales: Locale[] = ['en', 'ja', 'es-419', 'pt-BR'];
 const expected: Record<string, string[]> = {
   en: ['0 of 1 speaker named', '1 of 1 speaker named', '1 of 2 speakers named', '2 of 2 speakers named', '0 of 0 speakers named'],
@@ -123,11 +131,9 @@ const expected: Record<string, string[]> = {
   'pt-BR': ['Falantes nomeados: 0 de 1', 'Falantes nomeados: 1 de 1', 'Falantes nomeados: 1 de 2', 'Falantes nomeados: 2 de 2', 'Falantes nomeados: 0 de 0'],
 };
 for (const locale of locales) {
-  checks.push(loadCatalog(locale).then((catalog) => {
-    const t = translator(catalog, locale);
-    const got = [[0, 1], [1, 1], [1, 2], [2, 2], [0, 0]].map(([named, count]) => t('voiceprints.namedOfSpeakers', { count: count!, named: named! }));
-    assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
-  }));
+  const t = translator(catalogs[locale], locale);
+  const got = [[0, 1], [1, 1], [1, 2], [2, 2], [0, 0]].map(([named, count]) => t('voiceprints.namedOfSpeakers', { count: count!, named: named! }));
+  assert.deepEqual(got, expected[locale], `${locale}: zero, one, partial, all`);
 }
 
 void Promise.all(checks).then(() => console.log('speaker labels: all checks passed'), (err) => { console.error(err); process.exit(1); });
