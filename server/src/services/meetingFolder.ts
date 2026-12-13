@@ -268,7 +268,10 @@ export async function readFolder(ws: string, id: string): Promise<FolderState> {
   const safe = await workspaceEntry(ws, dir).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : err));
   if (safe === null) return { state: 'none' };
   if (safe instanceof Error) return { state: 'damaged', reason: 'its folder is a link, or cannot be read' };
-  if (!(await fsp.lstat(dir)).isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
+  // Moved away (to the trash, or restored elsewhere) since the check above: there is no folder now.
+  const st = await fsp.lstat(dir).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (st === null) return { state: 'none' };
+  if (!st.isDirectory()) return { state: 'damaged', reason: 'it is not a folder' };
   const raw = await fsp.lstat(path.join(dir, MANIFEST)).then((st) => (st.isFile() ? fsp.readFile(path.join(dir, MANIFEST), 'utf-8') : null), () => null);
   if (raw === null) return { state: 'damaged', reason: 'meeting.json is missing' };
   const manifest = parseManifest(raw, id);
@@ -305,11 +308,24 @@ function placeOf(folder: Extract<FolderState, { state: 'ok' }>, name: string): s
 
 /** The plain files the folder lists (the current version's text and the recordings) that are there now, by name. */
 export async function folderFiles(folder: Extract<FolderState, { state: 'ok' }>): Promise<Set<string>> {
+  // One listing per folder (the current version and audio/), not one look per file: the Meetings list reads every meeting.
+  const listed = new Map<string, Set<string>>();
   const present = new Set<string>();
   for (const f of [...folder.version.files, ...folder.manifest.audio]) {
-    if (await fsp.lstat(path.join(placeOf(folder, f.name)!, f.name)).then((st) => st.isFile(), () => false)) present.add(f.name);
+    const dir = placeOf(folder, f.name)!;
+    if (!listed.has(dir)) listed.set(dir, await plainFilesIn(dir, true));
+    if (listed.get(dir)!.has(f.name)) present.add(f.name);
   }
   return present;
+}
+
+/**
+ * The plain files directly in `dir` (never a link or a folder), by name, from one listing. Hidden names are left out
+ * unless `hidden`. Empty when the folder is not there or cannot be read.
+ */
+export async function plainFilesIn(dir: string, hidden = false): Promise<Set<string>> {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+  return new Set(entries.filter((e) => e.isFile() && (hidden || !e.name.startsWith('.'))).map((e) => e.name));
 }
 
 /** Where to read one file of a meeting now: its folder's current version when it lists it, else the update's materials. */
