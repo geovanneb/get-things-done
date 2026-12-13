@@ -73,3 +73,50 @@ export function parseSpeakerSuggestions(value: unknown): SpeakerSuggestions | un
   return { transcript_sha256: o['transcript_sha256'], model_sha256: o['model_sha256'], items };
 }
 
+
+/**
+ * Who a confirmed meeting record says the speakers are, as one meeting's folder may take them (F2: name each speaker
+ * once). Only people the record names with a stakeholder (or `me`) who is still one, each with the transcript it is
+ * from (`source`, a file name of the reviewed version) and the hash that transcript had when the record was confirmed
+ * (`evidence`). `key` names the record version (`<update>/<record>@<revision>`): a folder that took it once never
+ * takes it again, so a name the user removed afterwards stays removed.
+ */
+export interface ConfirmedSpeakers {
+  key: string;
+  speakers: { label: string; source: string; name: string; ref: string }[];
+  evidence: Record<string, string>;
+}
+
+/**
+ * The names a confirmed record gives one transcript: only when the record's evidence for it is exactly this hash, only
+ * labels the transcript really has, and never a label the record names twice with different people. In label order.
+ */
+export function confirmedNames(confirmed: ConfirmedSpeakers | null, transcript: string, transcriptSha256: string, labels: ReadonlySet<string>): SpeakerName[] {
+  if (!confirmed || confirmed.evidence[transcript] !== transcriptSha256) return [];
+  const byLabel = new Map<string, SpeakerName | null>();
+  for (const s of confirmed.speakers) {
+    if (s.source !== transcript || !labels.has(s.label) || !/^(STK-\d{4}|me)$/.test(s.ref)) continue;
+    const [person] = parseSpeakerNames([{ label: s.label, name: s.name, ref: s.ref }]);
+    if (!person) continue;
+    const had = byLabel.get(s.label);
+    // The same label named as two people: unclear, so neither.
+    byLabel.set(s.label, had === undefined || (had && had.ref === person.ref) ? person : null);
+  }
+  return [...byLabel.values()].filter((n): n is SpeakerName => n !== null).sort((a, b) => Number(a.label.slice(8)) - Number(b.label.slice(8)));
+}
+
+/** Fills names in: a label already named keeps its name; only labels with none get one. */
+export function fillNames(have: readonly SpeakerName[], add: readonly SpeakerName[]): { names: SpeakerName[]; filled: string[] } {
+  const named = new Set(have.map((n) => n.label));
+  const filled = add.filter((n) => !named.has(n.label));
+  const names = [...have, ...filled].sort((a, b) => Number(a.label.slice(8)) - Number(b.label.slice(8)));
+  return { names, filled: filled.map((n) => n.label) };
+}
+
+/**
+ * How sure a "sounds like" suggestion is, in words for people and for the analysis: `strong` from the score that even
+ * someone the meeting did not expect needs (MATCH_RULES.unexpected), `likely` below it.
+ */
+export function suggestionStrength(score: number): 'strong' | 'likely' {
+  return score >= 0.85 ? 'strong' : 'likely';
+}
