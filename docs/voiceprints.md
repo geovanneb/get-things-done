@@ -17,7 +17,14 @@ name is worse than none, because it would land quietly in records, tasks and del
    saved until the box is ticked.
 3. **Later meetings** show "Sounds like Kim Park" next to the speaker, with **Use** (names them, through the
    same step as naming by hand) and **Not them** (hides the hint for that recording; nothing about the voice is
-   learned from it).
+   learned from it). A hint still open when the meeting goes into a digest (automatic or made by hand) goes with
+   it: the analysis reads it as evidence in `materials/meetings.md` ("Speaker 2 sounds like Kim Park (STK-0002),
+   strong match"; strong from a score of 0.85, likely below) and may propose that person in the record, and the
+   reviewed meeting's **Names on this transcript** shows it again with Use and Not them. Only while it can still
+   name someone: Recognize known voices is on, the person's voice is still remembered and they are still a
+   stakeholder; a hint for a voice forgotten (or with the setting off) is not handed to the analysis, not shown and
+   not used. Recordings that share one transcript file give the analysis no hints (it could not tell whose Speaker 1
+   is meant); each still shows its own on its panel.
 4. Each later confirmation of a remembered person (naming them, or Use) adds that recording's speech to their
    voice, only the stretches that sound like them (each scoring 0.5 or more against the voice), so a speaker
    diarization merged with someone else does not mix that person in. Correcting or removing a name takes back
@@ -78,7 +85,8 @@ so the stale-write checks and consent are the same path as on the meeting page.
 - **Private.** Folders `0700`, files `0600`. Written with `atomicWrite`, one change at a time across dashboards
   (`.lock` in the binding).
 - **Never part of anything else.** Not in `update.md`, the digest, the meeting sources, run packages, exports or
-  search. Agents never see it. The API lists voices without their samples.
+  search. Agents never see it. The API lists voices without their samples. What a digest's analysis may see is
+  only a suggestion's wording (speaker, stakeholder, strong or likely match), never a voice or a score.
 - **Each file holds** the speaker model's id and SHA-256 (a print made with another model is stale and never
   compared), the consent (wording version, the person, who recorded it and when), and up to 20 samples, each the
   mean embedding of one confirmed speaker of one recording, with where it came from (meeting, file or version,
@@ -96,15 +104,35 @@ Speaker detection, set to tell similar voices apart, also splits one person into
 detected voice's clean stretches (the rules below, up to 30 per voice) are embedded with the same model, and the two
 groups that sound most alike are joined, again and again, while their mean voices are at least 0.55 alike. Two groups
 that talk over each other for 5 s or more, and for at least a tenth of the smaller one's speech, are two people and are
-never joined, also after either of them has joined others. A voice with no clean stretch, and a group heard for less
-than 20 s (or a tenth of all speech, in a short recording), get no label. So a voice heard only in short sounds or
-backchannels usually gets no label of its own; a short fragment may also join a speaker it sounds like, and a guest who
-says very little may be left unlabeled. Where two joined parts overlap, that stretch is never a clean sample. If
-joining fails, or there is no clean speech to compare, the speakers stay as the detection found them.
+never joined, also after either of them has joined others (a group is checked again each time it grows), unless
+their voices are at least 0.85 alike: then the detection heard one voice twice over the same stretch, and the
+dashboard's log says so for each such join (its similarity and overlap only). In the
+measurements below, of the pairs of detected voices with 20 s or more each, two different people were at most 0.59
+alike (rooms with a speakerphone, reverb or a heavy codec were not measured and may bring voices closer). When the
+meeting says how many people it expected (a queued meeting's participants, or for **Transcribe again** the attendees
+of its record, plus you), only that count goes to the worker, never who; a group among them makes the count unknown,
+and none is sent. If at least two more labels than expected are left, the smallest, if heard less than 60 s, joins
+the remaining speaker it sounds most like, when they are at least 0.5 alike and do not talk over each other; one alike
+with nobody keeps its label, and anyone with more speech is never joined this way. The app cannot tell which label is
+a guest: a guest who spoke briefly may share someone else's label. Such a joined part keeps the label in the
+transcript but is never used as that voice's sample: not for suggestions, and not when you remember the voice. A
+voice with no clean stretch, and a group heard for less than 20 s (or a tenth of all speech, in a short recording),
+get no label. So a voice heard only in short sounds or backchannels usually gets no label of its own; a
+short fragment may also join a speaker it sounds like, and a guest who says very little may be left unlabeled. Where
+two joined parts overlap, that stretch is never a clean sample. If joining fails, or there is no clean speech to
+compare, the speakers stay as the detection found them.
 
-Measured on six public AMI meetings with four people each, on the detection's turns (not transcript lines): 25.5
-labels per meeting before, 4.0 after; speech under a label whose main person is someone else 2.1% before and after;
-speech with no label 4.1% before, 6.0% after. Suggestions and remembered samples use the joined speakers, so they
+Measured on six public AMI meetings with four people each, on the detection's turns (not transcript lines), run through
+the worker: 25.5 labels per meeting before, 4.0 after; speech under a label whose main person is someone else 2.1%
+before and after; speech with no label 4.1% before, 6.0% after. The later rules were measured by replaying the joining
+on the detection's turns and embeddings saved once per recording (which gave the same numbers as above for the earlier
+rules). Joining one voice heard twice: 3.8 labels (the one meeting where a person overlapped themselves now has them
+once), the same 2.1% and 6.0%. On 30 public VoxConverse recordings (CC BY 4.0, two or three people each): 1.9 labels
+per recording for 2.4 people, 17 of 30 exact and none with too many, 6.5% under the wrong person (mostly where the
+detection itself heard two people as one), 4.0% unlabeled, unchanged by that rule. The expected count changed nothing
+on either set, with the true count or one more (someone who did not come): no recording had more than one label too
+many. With a count one to three below the truth it joined only one 24 s fragment, rightly; without the 60 s limit,
+two below, wrong speech rose from 2.1% to 3.5% on AMI. Suggestions and remembered samples use the joined speakers, so they
 match the labels shown.
 
 ## Which speech is used
@@ -182,7 +210,8 @@ clean stretches (times only). They come from the queue: when a digest chooses it
 stretches confirmed for the very transcript it takes in its batch file (`.situation-board/routines/`), and writes them
 to a file of its update (`context-updates/<id>/.meeting-speakers.json`, never `update.md` or `materials/`) before the
 update can be reviewed; no meeting leaves the queue until that file is checked to hold them. That file holds only the
-speaker names (already in `update.md`) and the stretch times, never a voice, consent or score, and it is removed once
+speaker names (already in `update.md`), the stretch times and the suggestions still open (label, stakeholder id,
+score, and the speaker model's hash), never a voice or consent, and it is removed once
 the meeting's folder is written. It is inside the update's folder, so an agent working on the update could read it;
 that is accepted, since it holds nothing biometric. When the folder is written, the stretches are copied into `v1` only
 when the audio, the queued recording and the copied audio have the same hash, every stretch lies within the recording's
@@ -204,6 +233,21 @@ when it is a WAV; for other formats it is the length the transcription measured,
   that happens while the voice is being read.
 - **Meetings reviewed earlier** have no stretches: naming starts once from the names given in the queue (as their
   update saved them); remembering a voice needs Transcribe again while the recording is kept.
+- **Names from the confirmed record** (name each speaker once): a speaker the confirmed record names with a
+  stakeholder (or you) becomes that label's name on the recording's original transcript, so it need not be named
+  again. Only a label with no name yet: a name given in the queue or on the page always stays. Only when the
+  record's saved evidence (`speakers_evidence`) is the very transcript `v1` lists with that hash, the label is in
+  its text, and no other recording shares that transcript file; never a name without a stakeholder, nor someone who
+  is no longer one. It happens when the folder is written, and for a folder that exists already (one written
+  before, or a correction that finished later) under the meeting's lock, which record counts being decided again
+  under that lock. Nothing is taken while anything it needs cannot be read (an update, the stakeholders, a
+  transcript the record names): a later try takes it then. Each record version is taken once
+  (`versions[0].record_fills`), so a name removed afterwards is not given back. A correction counts only once it is
+  finished, never while it is in review. Taking a name never remembers a voice: Remember voice still asks for consent.
+- **Suggestions**: the open ones handed over are kept per recording (`originals[].suggestions`, with the speaker
+  model's hash) for that transcript only. The page shows them only while that model is the one in use; **Use** and
+  **Not them** send the folder source with `recording`, and are refused when the transcript, the suggestion or the
+  model changed.
 
 ## The lifecycle, and what is checked when
 

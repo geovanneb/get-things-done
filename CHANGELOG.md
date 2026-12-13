@@ -24,6 +24,15 @@ minor versions may include breaking changes.
   that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
   be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
   closes the box and returns to the label.
+- **Name each speaker once.** When you confirm who the speakers are in a meeting record, the reviewed meeting's
+  **Names on this transcript** now shows those names too, so you do not name them a second time. It only fills
+  speakers with no name yet (a name you gave or removed there stays as you left it), only from a confirmed record or
+  a finished correction, and never remembers a voice by itself.
+- **Voice suggestions go with the digest.** "Sounds like …" hints from remembered voices that were still open in the
+  queue now travel with the meeting, whether the digest was made automatically or by hand: the analysis sees them as
+  evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**. A
+  hint for a voice you forgot, someone who is no longer a stakeholder, or with Recognize known voices off goes
+  nowhere. Settings and the Remember voice dialog say that a digest's assistant sees these hints.
 
 ### Fixed
 
@@ -32,7 +41,14 @@ minor versions may include breaking changes.
   same person are now joined under one label, and a voice heard only briefly usually gets no label of its own (a guest
   who says very little may be left unlabeled too). On six public four-person test meetings, scoring who spoke when,
   labels went from 25.5 to 4.0 per meeting; speech under the wrong person stayed at 2.1%, speech with no label went
-  from 4.1% to 6.0%. Transcripts made before keep their speakers; **Transcribe again** adds a version with the new ones.
+  from 4.1% to 6.0%. Two parts that overlap but sound the same (one voice heard twice) are now joined too: on the
+  same meetings that gave 3.8 labels, with the same wrong and unlabeled speech (measured by replaying the joining on
+  saved detections). When a meeting lists who was expected, only the count is used, never names: if there are at
+  least two more labels than expected, a speaker heard less than a minute who sounds like someone else is joined into
+  them, so a guest who spoke briefly may share someone else's label; that speech is never used as the voice's sample
+  (suggestions, Remember voice). Nobody with more speech is ever joined this way. On these meetings and
+  on 30 public two- and three-person VoxConverse recordings the count changed nothing: none had more than one label
+  too many. Transcripts made before keep their speakers; **Transcribe again** adds a version with the new ones.
 
 - **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
   never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
@@ -76,6 +92,17 @@ minor versions may include breaking changes.
 - **The Meetings list says what is really still on this computer.** Whether a meeting's transcript is still kept is
   read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
   recording left, never for one with nothing left.
+
+### Added
+
+- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
+  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
+  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
+  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
+  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
+  a browser once notifications are allowed, which the recording banner offers once at the first recording with
+  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
+  menu-bar menu).
 
 ## [1.1.0] - 2026-12-11
 

@@ -9,6 +9,7 @@ import { whisperHelperPath } from './whisperHelper';
 import type { LanguageChange } from './languages';
 import type { SpeakerTurn } from './parts';
 import { cleanIntervals, secondsOf, type Interval } from './voices';
+import { heardTwiceNote } from './speakerJob';
 import type { EngineModel, HeardVoiceReply, WorkerControl, WorkerReply, WorkerRequest } from './protocol';
 
 /**
@@ -29,7 +30,9 @@ export interface TranscribeOptions { model?: string; language?: string; changes?
    */
   onPhase?: (phase: EnginePhase, done?: number, total?: number) => void;
   /** With speakers: also each voice's mean embedding, to compare with remembered voices. */
-  identify?: boolean }
+  identify?: boolean;
+  /** With speakers: how many people the meeting expected, when known (see merge.ts, `EXPECTED_JOIN`). */
+  expected?: number }
 /**
  * A speaker of the transcript as diarization heard it: its label, the stretches where it alone speaks (times only,
  * which is what remembering its voice later reads), and with `identify` the mean embedding of those stretches. The
@@ -268,10 +271,12 @@ export class TranscriptionEngine {
           await this.run({
             type: 'speakers', wav, segmentation: path.join(dir, SPEAKER_MODEL.files[0]!.name), embedding: path.join(dir, SPEAKER_MODEL.files[1]!.name),
             threads: Math.max(1, Math.min(8, os.availableParallelism() - 1)), ...(options.identify ? { identify: true } : {}),
+            ...(options.expected ? { expected: options.expected } : {}),
           }, speakerTimeout(prepared.format.duration), (reply) => {
             if (reply.type === 'progress') options.onPhase?.('speakers', reply.done, reply.total);
             if (reply.type === 'turns') turns = reply.turns;
             if (reply.type === 'voices') heard = reply.voices;
+            if (reply.type === 'heard-twice' && Number.isFinite(reply.similarity) && Number.isFinite(reply.overlap)) console.error(`[transcription] ${heardTwiceNote(reply.similarity, reply.overlap)}`);
           }, options.signal, undefined, true);
         } catch (err) {
           if (options.signal?.aborted || closing) throw err;

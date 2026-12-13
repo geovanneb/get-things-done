@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JOIN_SIMILAR, LEAST_GROUP_SECONDS, MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, talkOver, type Cluster } from '../src/services/transcription/merge';
+import { voicesOfLabels } from '../src/services/transcription/engine';
+import { DUPLICATE_SIMILAR, EXPECTED_JOIN, heardTwice, JOIN_SIMILAR, LEAST_GROUP_SECONDS, MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, talkOver, type Cluster } from '../src/services/transcription/merge';
 import { speakerCuts, speakerTurns, speakerOf } from '../src/services/transcription/parts';
-import { speakersOf } from '../src/services/transcription/speakerJob';
+import { expectedSpeakers, speakersOf } from '../src/services/transcription/speakerJob';
 import { cleanIntervals } from '../src/services/transcription/voices';
 
 // Fictional voices: a direction per person, and samples of it with a little noise, as an embedding model gives them.
@@ -35,27 +36,27 @@ test('fragments of one voice are joined, and different voices stay apart', () =>
   assert.equal(groups(map), 2);
 });
 
-test('two groups that talk over each other are never joined, however alike they sound', () => {
-  // Alike, and speaking at the same time for 10 of their 30 seconds: two people.
-  const over = mergeClusters([cluster(1, [[0, 30]], samplesOf(voice(0))), cluster(2, [[20, 50]], samplesOf(voice(0)))]);
+test('two groups that talk over each other are not joined when they only sound alike', () => {
+  // Alike enough to join (0.7), and speaking at the same time for 10 of their 30 seconds: two people.
+  const over = mergeClusters([cluster(1, [[0, 30]], [voice(0)]), cluster(2, [[20, 50]], [at(0.7)])]);
   assert.notEqual(over.get(1), over.get(2));
   assert.ok(over.get(1)! > 0 && over.get(2)! > 0, 'both keep a label');
   // Without the guard they would be joined: it is the overlap that keeps them apart.
-  const unguarded = mergeClusters([cluster(1, [[0, 30]], samplesOf(voice(0))), cluster(2, [[20, 50]], samplesOf(voice(0)))], { guard: false });
+  const unguarded = mergeClusters([cluster(1, [[0, 30]], [voice(0)]), cluster(2, [[20, 50]], [at(0.7)])], { guard: false });
   assert.equal(unguarded.get(1), unguarded.get(2));
   // The brief overlap where one voice gives way to the next does not count.
-  const brief = mergeClusters([cluster(1, [[0, 30]], samplesOf(voice(0))), cluster(2, [[29, 59]], samplesOf(voice(0)))]);
+  const brief = mergeClusters([cluster(1, [[0, 30]], [voice(0)]), cluster(2, [[29, 59]], [at(0.7)])]);
   assert.equal(brief.get(1), brief.get(2));
   // A joined group is checked as a whole: 3 talks over 1 and over 2 for 3 seconds each, too little alone, but 6 seconds
   // over the group they make once joined (1 and 2 are more alike, so they join first).
   const third = mergeClusters([
     cluster(1, [[0, 30]], samplesOf(voice(0))),
     cluster(2, [[40, 70]], samplesOf(voice(0))),
-    cluster(3, [[27, 33], [67, 73]], samplesOf(at(0.8))),
+    cluster(3, [[27, 33], [67, 73]], [at(0.7)]),
   ]);
   assert.equal(third.get(1), third.get(2));
   assert.notEqual(third.get(3), third.get(1));
-  assert.equal(groups(mergeClusters([cluster(1, [[0, 30]], samplesOf(voice(0))), cluster(3, [[27, 33]], samplesOf(at(0.8)))])), 1, 'one of them alone would join');
+  assert.equal(groups(mergeClusters([cluster(1, [[0, 30]], samplesOf(voice(0))), cluster(3, [[27, 33]], [at(0.7)])])), 1, 'one of them alone would join');
   assert.equal(talkOver(5, 100, 100), false, 'five seconds of a hundred is not talking over each other');
   assert.equal(talkOver(5, 20, 100), true);
   assert.equal(talkOver(3, 10, 10), false, 'nor is less than five seconds');
@@ -167,10 +168,89 @@ test('where two clusters of one voice overlap, the transcript sees one voice and
 test('three clusters: a pair that talks over each other stays apart after either joins a third', () => {
   // A (0-30 s) and B (25-125 s) overlap 5 s, a sixth of A: two people. C (130-230 s) sounds exactly like A, and B is
   // close to A. A joins C first; then 5 s is only 5% of the joined group, but A and B were already found apart.
-  const map = mergeClusters([cluster(1, [[0, 30]], [voice(0)]), cluster(2, [[25, 125]], [at(0.9)]), cluster(3, [[130, 230]], [voice(0)])]);
+  const map = mergeClusters([cluster(1, [[0, 30]], [voice(0)]), cluster(2, [[25, 125]], [at(0.7)]), cluster(3, [[130, 230]], [voice(0)])]);
   assert.equal(map.get(1), map.get(3));
   assert.notEqual(map.get(2), map.get(1));
   assert.ok(map.get(2)! > 0);
+});
+
+test('two groups that overlap but sound the same are one voice the detection heard twice: they are joined', () => {
+  // The detection gave one person two clusters for the same stretch (about 20 s of 80): as alike as one voice gets.
+  const twice = mergeClusters([cluster(1, [[0, 60], [100, 200]], [voice(0)]), cluster(2, [[40, 80], [210, 250]], [at(0.9)])]);
+  assert.equal(twice.get(1), twice.get(2));
+  assert.ok(twice.get(1)! > 0);
+  // At the bound, not below it; and a pair that only sounds alike stays apart (previous test).
+  const near = (c: number) => mergeClusters([cluster(1, [[0, 60], [100, 200]], [voice(0)]), cluster(2, [[40, 80], [210, 250]], [at(c)])]);
+  assert.equal(groups(near(DUPLICATE_SIMILAR + 0.001)), 1);
+  assert.equal(groups(near(DUPLICATE_SIMILAR - 0.01)), 2);
+  assert.equal(heardTwice(0.9), true);
+  assert.equal(heardTwice(0.8), false);
+  // Each such join is told, for the job's log; a join without overlap is not.
+  const told: [number, number][] = [];
+  mergeClusters([cluster(1, [[0, 60], [100, 200]], [voice(0)]), cluster(2, [[40, 80], [210, 250]], [at(0.9)]), cluster(3, [[300, 400]], [voice(0)])], { onHeardTwice: (s, o) => told.push([s, o]) });
+  assert.equal(told.length, 1);
+  assert.ok(told[0]![0] > DUPLICATE_SIMILAR && Math.abs(told[0]![1] - 20) < 1e-9, 'its similarity and 20 s of overlap');
+});
+
+test('with the people expected, more labels than one extra are joined into the voice they sound most like', () => {
+  // Two people with 300 s each; two smaller groups that sound a bit like them (0.52: under the join, over the bound);
+  // one more that sounds like nobody.
+  const tilted = (c: number) => Array.from({ length: DIM }, (_, i) => (i === 2 ? c : i === 3 ? Math.sqrt(1 - c * c) : 0));
+  const clusters = [
+    cluster(1, [[0, 300]], [voice(0)]),
+    cluster(2, [[300, 600]], [voice(2)]),
+    cluster(3, [[600, 640]], [at(0.52)]),
+    cluster(4, [[640, 670]], [tilted(0.52)]),
+    cluster(5, [[670, 695]], [voice(9)]),
+  ];
+  assert.equal(groups(mergeClusters(clusters)), 5, 'without a count, as they are');
+  const two = mergeClusters(clusters, { expected: 2 });
+  assert.equal(groups(two), 3, 'two expected: three labels at most');
+  assert.equal(two.get(3), two.get(1));
+  assert.equal(two.get(4), two.get(2));
+  assert.ok(two.get(5)! > 0 && two.get(5) !== two.get(1) && two.get(5) !== two.get(2), 'the smallest sounds like nobody: kept, the next joins');
+  assert.equal(groups(mergeClusters(clusters, { expected: 3 })), 4, 'three expected: four labels');
+  assert.equal(groups(mergeClusters(clusters, { expected: 4 })), 5);
+  // Never under the bound, and never across the overlap guard.
+  const far = clusters.map((c) => (c.id === 3 ? cluster(3, [[600, 640]], [at(EXPECTED_JOIN - 0.05)]) : c.id === 4 ? cluster(4, [[640, 670]], [tilted(EXPECTED_JOIN - 0.05)]) : c));
+  assert.equal(groups(mergeClusters(far, { expected: 2 })), 5);
+  const talking = clusters.map((c) => (c.id === 3 ? cluster(3, [[200, 240]], [at(0.52)]) : c));
+  const guarded = mergeClusters(talking, { expected: 2 });
+  assert.notEqual(guarded.get(3), guarded.get(1), 'it talks over the voice it sounds like');
+  assert.equal(groups(guarded), 4);
+  assert.equal(groups(mergeClusters(clusters, { expected: 0 })), 5, 'no count, no bound');
+});
+
+test('too few people expected never joins people with real speech', () => {
+  // Four people of 300 s each, 0.52 alike to one another (under the join, over the bound), and only two expected.
+  const alike = (k: number) => Array.from({ length: DIM }, (_, i) => (i === 0 ? Math.sqrt(0.52) : i === k + 1 ? Math.sqrt(0.48) : 0));
+  const four = [0, 1, 2, 3].map((k) => cluster(k + 1, [[k * 300, k * 300 + 300]], [alike(k)]));
+  assert.equal(groups(mergeClusters(four, { expected: 2 })), 4);
+  assert.equal(groups(mergeClusters(four, { expected: 2, expectedSmall: Infinity })), 3, 'it is the fragment limit that keeps them');
+});
+
+test('with the people expected, a fragment is not joined into a group it talks over once that group has grown', () => {
+  // 1 and 2 are one voice and join; 3 (a 40 s fragment, 0.52 like them) talks over each for 3 s, too little alone, but
+  // 6 s over the joined group. 4 is someone else. One expected: two labels at most, but 3 may not join the first voice.
+  const clusters = [
+    cluster(1, [[0, 150]], [voice(0)]),
+    cluster(2, [[200, 350]], [voice(0)]),
+    cluster(3, [[147, 167], [347, 367]], [at(0.52)]),
+    cluster(4, [[400, 700]], [voice(2)]),
+  ];
+  const map = mergeClusters(clusters, { expected: 1 });
+  assert.equal(map.get(1), map.get(2));
+  assert.notEqual(map.get(3), map.get(1));
+  assert.equal(groups(map), 3);
+  assert.equal(groups(mergeClusters(clusters.map((c) => (c.id === 3 ? cluster(3, [[170, 190], [370, 390]], [at(0.52)]) : c)), { expected: 1 })), 2, 'not talking over it, it joins');
+});
+
+test('the people expected: each once, plus the one recording, and unknown when nobody is listed', () => {
+  assert.equal(expectedSpeakers([]), undefined);
+  assert.equal(expectedSpeakers([{ ref: 'me', name: 'Me' }]), undefined);
+  assert.equal(expectedSpeakers([{ name: 'Kim Park', ref: 'STK-0002' }, { name: 'Design team', ref: 'GRP-0001' }]), undefined, 'a group: how many came is unknown');
+  assert.equal(expectedSpeakers([{ name: 'Kim Park', ref: 'STK-0002' }]), 2);
+  assert.equal(expectedSpeakers([{ name: 'Kim Park', ref: 'STK-0002' }, { name: 'Kim', ref: 'STK-0002' }, { name: 'Lee Chan' }, { name: 'lee  chan ' }, { ref: 'me', name: 'Me' }]), 3);
 });
 
 test('a group\'s speech is its time: two of its clusters that overlap count once', () => {
@@ -249,6 +329,73 @@ test('the speakers job joins the detection\'s clusters, its cluster 0 included, 
   const plain = speakersOf(twoPeople, 300, fakeModel(twoPeople, personOf).embed);
   assert.deepEqual(plain.turns, turns, 'without Recognize known voices, joined just the same');
   assert.equal(plain.voices, undefined, 'and no voices');
+});
+
+test('the speakers job takes how many people were expected', () => {
+  // Four clusters of 60, 60, 25 and 60 s: the third sounds a bit like the first (0.52), the fourth like nobody.
+  const raw = [{ start: 0, end: 60, speaker: 0 }, { start: 61, end: 121, speaker: 1 }, { start: 122, end: 147, speaker: 2 }, { start: 148, end: 208, speaker: 3 }];
+  const embed = (i: { start: number; end: number }) => {
+    const c = raw.find((t) => t.start <= i.start && i.end <= t.end)!.speaker;
+    return c === 0 ? voice(0) : c === 2 ? at(0.52) : voice(c + 5);
+  };
+  const labels = (turns: { speaker: number }[]) => new Set(turns.map((t) => t.speaker).filter((s) => s > 0)).size;
+  assert.equal(labels(speakersOf(raw, 210, embed).turns), 4);
+  const two = speakersOf(raw, 210, embed, { expected: 2 }).turns;
+  assert.equal(labels(two), 3);
+  assert.equal(two[2]!.speaker, two[0]!.speaker, 'the small one joined the voice it sounds like');
+});
+
+test('a fragment joined only for the expected count keeps the label but is never a sample of that voice', () => {
+  // Four people of 30, 25, 70 and 70 s; the first two 0.52 alike, the rest unlike anyone; two expected.
+  const raw = [{ start: 0, end: 30, speaker: 0 }, { start: 31, end: 56, speaker: 1 }, { start: 57, end: 127, speaker: 2 }, { start: 128, end: 198, speaker: 3 }];
+  const embed = (i: { start: number; end: number }) => {
+    const c = raw.find((t) => t.start <= i.start && i.end <= t.end)!.speaker;
+    return c === 0 ? voice(0) : c === 1 ? at(0.52) : voice(c + 5);
+  };
+  for (const identify of [false, true]) {
+    const { turns, voices } = speakersOf(raw, 200, embed, { expected: 2, identify });
+    assert.equal(turns[1]!.speaker, turns[0]!.speaker, 'one label in the transcript');
+    assert.equal(turns[1]!.unsure, true);
+    assert.equal(turns[0]!.unsure, undefined);
+    // What is kept for Remember voice later: the label's clean stretches, rebuilt from the turns.
+    const kept = voicesOfLabels(turns, [[turns[0]!.speaker, 1]], []);
+    assert.ok(kept[0]!.intervals.length > 0);
+    assert.ok(kept[0]!.intervals.every((i) => i.end <= 30), 'only the first person\'s speech');
+    if (identify) {
+      const first = voices!.find((v) => v.speaker === turns[0]!.speaker)!;
+      assert.ok(first.seconds > 0 && first.seconds <= 30, 'suggestions compare only the first person\'s speech');
+      assert.ok(first.centroid[0]! > 0.99, 'their voice alone');
+    } else assert.equal(voices, undefined);
+  }
+});
+
+test('a join of one voice heard twice is told through the speakers job', () => {
+  // One person, two clusters overlapping for 20 s: as alike as one voice gets.
+  const raw = [{ start: 0, end: 60, speaker: 0 }, { start: 40, end: 100, speaker: 1 }, { start: 110, end: 200, speaker: 2 }];
+  const embed = (i: { start: number; end: number }) => {
+    const c = raw.find((t) => t.start <= i.start && i.end <= t.end)!.speaker;
+    return c === 0 ? voice(0) : c === 1 ? at(0.95) : voice(4);
+  };
+  const told: [number, number][] = [];
+  const { turns } = speakersOf(raw, 200, embed, { onHeardTwice: (s, o) => told.push([s, o]) });
+  assert.equal(turns[0]!.speaker, turns[1]!.speaker);
+  assert.equal(told.length, 1);
+  assert.ok(Math.abs(told[0]![1] - 20) < 1e-9);
+  const logs: string[] = [];
+  speakersOf(raw, 200, embed, { log: (m) => logs.push(m) });
+  assert.deepEqual(logs, ['Joining speakers: one voice heard twice (similarity 0.95, overlap 20.0 s)'], 'without a listener, in the log');
+});
+
+test('a grown group that talks over a third is kept apart from it, also after it grows again', () => {
+  // A and B are one voice; C talks over each for 3 s (too little alone), 6 s of 40 over both, 0.77 alike. D sounds
+  // like A and B and joins them next: then 6 s would be only 6% of C, but A+B and C were already found apart.
+  const angle = (deg: number) => Array.from({ length: DIM }, (_, i) => (i === 0 ? Math.cos(deg * Math.PI / 180) : i === 1 ? Math.sin(deg * Math.PI / 180) : 0));
+  const abc = [cluster(1, [[0, 20]], [angle(0)]), cluster(2, [[30, 50]], [angle(0)]), cluster(3, [[17, 27], [47, 137]], [angle(40)])];
+  assert.equal(groups(mergeClusters(abc)), 2);
+  const map = mergeClusters([...abc, cluster(4, [[140, 240]], [angle(-10)])]);
+  assert.equal(map.get(1), map.get(4));
+  assert.notEqual(map.get(3), map.get(1));
+  assert.equal(groups(map), 2);
 });
 
 test('the speakers job keeps the detection\'s speakers when joining fails or has nothing to go on', () => {

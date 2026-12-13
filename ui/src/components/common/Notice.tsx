@@ -46,6 +46,7 @@ export default function Notice({
   children,
   action,
   style,
+  announce = true,
 }: {
   tone?: NoticeTone;
   title?: React.ReactNode;
@@ -53,9 +54,11 @@ export default function Notice({
   /** A recovery action, such as "Try again". */
   action?: React.ReactNode;
   style?: React.CSSProperties;
+  /** False when the page announces it itself, from a live region kept mounted (so the first message is not missed). */
+  announce?: boolean;
 }) {
   return (
-    <div role={tone === 'critical' ? 'alert' : 'status'} className={`gtd-notice gtd-notice--${tone}`} style={style}>
+    <div role={!announce ? undefined : tone === 'critical' ? 'alert' : 'status'} className={`gtd-notice gtd-notice--${tone}`} style={style}>
       <span className="gtd-notice__icon" aria-hidden="true">{ICONS[tone]}</span>
       <div className="gtd-notice__body">
         {title && <div className="gtd-notice__title">{title}</div>}

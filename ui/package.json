@@ -49,6 +49,7 @@
     "test:live-transcript": "tsx src/utils/liveTranscript.test.ts",
     "test:live-events": "tsx src/utils/liveEvents.test.ts",
     "test:run-notices": "tsx src/utils/runNotices.test.ts",
+    "test:quiet-reminder": "tsx src/utils/quietReminder.test.ts",
     "test:run-steps": "tsx src/utils/runSteps.test.ts",
     "test:transcript-reading": "tsx src/utils/transcriptReading.test.ts",
     "test:meeting-queue": "tsx src/utils/meetingQueue.test.ts",
@@ -66,7 +67,7 @@
     "test:dom": "tsx src/components/common/dialogs.dom.test.tsx && tsx src/components/common/Tabs.dom.test.tsx && tsx src/components/meetings/SpeakerLabel.dom.test.tsx"
   },
   "dependencies": {
-    "date-fns": "^3.6.0",
+    "date-fns": "^4.4.0",
     "qrcode-generator": "^2.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
