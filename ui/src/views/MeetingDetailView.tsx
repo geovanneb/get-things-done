@@ -35,6 +35,7 @@ import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
 import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
+import { canFindSpeakersAgain, findSpeakersBlocked, findSpeakersBody, stopToasts, stopTranscriptionUrl } from '@/utils/meetingVersions';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers, VoiceSource } from '@/types';
@@ -348,16 +349,16 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
   // Stop or Dismiss only the request this page shows: one stopped and asked for again in another window meanwhile is
   // left alone, and the page looks again.
   const stopTranscription = async () => {
-    const shownRequest = data.transcription?.request;
-    const said = data.transcription?.status === 'failed' ? t('meetingVersions.dismissed') : t('meetingVersions.stoppedNothingKept');
+    const said = stopToasts(t, data.transcription);
     setBusy(true);
     try {
-      await apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions${shownRequest ? `?request=${encodeURIComponent(shownRequest)}` : ''}`);
-      notify.success(said);
+      // It names the request the page showed: a newer one is never stopped in its place.
+      await apiDelete(stopTranscriptionUrl(h.id, data.transcription));
+      notify.success(said.done);
       changed();
     } catch (err) {
       if ((err as { code?: string }).code === 'stale_request') notify.warning(t('meetingVersions.changedInAnotherWindow'));
-      else notify.error(err, t('meetingVersions.couldNotStop'));
+      else notify.error(err, said.failed);
       // Whatever changed meanwhile (another window stopped it, or it ended), the page looks again.
       if ((err as { status?: number }).status === 409) changed();
     } finally { setBusy(false); }
@@ -392,6 +393,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     } catch (err) { notify.error(err, t('meetingDetail.couldNotStartACorrection')); changed(); } finally { setBusy(false); }
   };
   const recordOwner = h.record_owner?.update_id ?? h.update_id;
+  // Find speakers again (#481): the same words, new speaker labels, as a new version the user chooses.
+  const findSpeakers = async (file: string) => {
+    const ok = await confirm({ title: t('meetingVersions.findSpeakersAgain'), message: t('meetingVersions.findSpeakersAgainConfirmMessage'), confirmLabel: t('meetingVersions.findSpeakersAgainConfirm') });
+    // Names the version shown, so a version chosen in another window meanwhile is refused instead of relabelled.
+    if (ok) void run(() => apiPost(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`, findSpeakersBody(file, data.versions)).then(() => undefined), t('meetingVersions.waitingToFindSpeakersAgain'), t('meetingVersions.speakersWereNotFoundAgain'));
+  };
   const createTask = async (r: MeetingRecord, item: number) => {
     const ownerRef = r.action_items[item]?.owner;
     let owner: Stakeholder | undefined;
@@ -577,6 +584,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
               {s.playable && <Button size="sm" variant="secondary" onClick={() => { setPicked(s.file); setTab('transcript'); }}>{t('meetingDetail.play')}</Button>}
               {s.retranscribable && data.versions.length > 0 && !h.deleted && (
                 <Button size="sm" variant="ghost" disabled={busy || Boolean(transcribing)} onClick={() => setAgain(s.file)}>{t('meetingDetail.transcribeAgain')}</Button>
+              )}
+              {canFindSpeakersAgain(s, data, Boolean(h.deleted)) && (
+                <Button size="sm" variant="ghost" disabled={busy || Boolean(transcribing) || Boolean(findSpeakersBlocked(t, s))} onClick={() => void findSpeakers(s.file)}>{t('meetingVersions.findSpeakersAgain')}</Button>
+              )}
+              {canFindSpeakersAgain(s, data, Boolean(h.deleted)) && findSpeakersBlocked(t, s) && (
+                <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{findSpeakersBlocked(t, s)}</em>
               )}
               {s.playable && !s.retranscribable && !h.deleted && (
                 <em style={{ flexBasis: '100%', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('meetingDetail.playsFromItsUpdate')}</em>

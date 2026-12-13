@@ -73,7 +73,8 @@ router.get('/:id/files/:file', async (req: Request, res: Response) => {
   sendFile(res, await service.file(meetingId(req), param(req, 'file')), req.query['download'] === '1');
 });
 
-// POST /api/meetings/:id/transcriptions  { file, model }  transcribes a kept recording again; the result is a new version
+// POST /api/meetings/:id/transcriptions  { file, model } | { file, only: 'speakers' }  transcribes a kept recording again,
+// or only finds its speakers again (#481); the result is a new version
 router.post('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
   await service.transcribeAgain(id, req.body);
@@ -85,8 +86,11 @@ router.post('/:id/transcriptions', async (req: Request, res: Response) => {
 // that failed. With `request` (the detail's transcription.request), only that very one: a stale one is refused (409).
 router.delete('/:id/transcriptions', async (req: Request, res: Response) => {
   const id = meetingId(req);
+  // The request the page showed: a newer one is never stopped or dismissed in its place.
+  // Absent: whatever is there (older pages). Present, it must be one plain id: anything else is refused, never taken
+  // as absent, so a stale page cannot stop a newer request by sending it malformed.
   const request = req.query['request'];
-  if (request !== undefined && typeof request !== 'string') { res.status(400).json({ error: 'Bad Request', message: 'Invalid request: use the one the meeting shows' }); return; }
+  if (request !== undefined && (typeof request !== 'string' || !request)) { res.status(400).json({ error: 'Bad Request', message: 'Invalid request: use the one the meeting shows' }); return; }
   await service.detail(id);
   await transcription.stopFolder(id, request);
   res.status(204).send();
