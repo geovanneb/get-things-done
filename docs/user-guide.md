@@ -1026,6 +1026,17 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   they are not); the meeting record is still confirmed on its own. **Remember voice**
   works there too while the update keeps the recording (**Keep recordings**); otherwise only
   names can be given.
+  When speaker detection got just one line wrong, open that line's speaker box and use
+  **Only this line: move to…**: choose another speaker, or **New speaker** for someone it
+  did not tell apart, then **Move**. Only that line moves; it shows a small "moved" mark with
+  **Restore original speaker**, which gives it back to the speaker the transcript labels it
+  with. A speaker none of whose lines is theirs any more is not listed (their name is kept, in
+  case you restore a line). **Copy original transcript** copies the file as it was. The
+  transcript file stays as it was: the move is kept with the names, carried
+  into the reviewed meeting, and counted for who spoke and for remembered voices (the moved
+  line is never used as the old speaker's voice).
+  While a digest waits for its review, lines moved in the queue still count, but no line can be
+  moved there.
 - **Recognize known voices** (optional, off by default; needs Tell speakers apart): once you
   name a speaker with a stakeholder, **Remember voice** next to the name asks for that
   person's consent, then remembers their voice on this computer, outside the workspace.

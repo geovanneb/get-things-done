@@ -162,6 +162,9 @@ export function sampleKey(s: SampleSource): string {
 }
 export const SAMPLE_KEY = /^[0-9a-f]{16}$/;
 
+/** A sample by its person, its source and when it was taken: exactly one sample, even after it was replaced. */
+export interface HeldSample { ref: string; key: string; at: string }
+
 const sameSource = (a: SampleSource, b: SampleSource) =>
   a.kind === b.kind && a.meeting === b.meeting && a.file === b.file && a.version === b.version && a.audio_sha256 === b.audio_sha256 && a.transcript_sha256 === b.transcript_sha256 && a.label === b.label;
 
@@ -282,6 +285,32 @@ export class VoiceprintStore {
         else await writePrivate(file, { ...p, samples, revision: p.revision + 1, updated_at: new Date().toISOString() });
       }
       return dropped;
+    });
+  }
+
+  /**
+   * Replaces or removes exactly the samples `held` names (by person, sample and the time it was taken), under the lock.
+   * A sample no longer there (removed by the user, or already replaced) is left alone: nothing is put back, and a newer
+   * sample of the same speech is never removed. `replacement` goes into its person's print in place of the one held
+   * there; any other held sample goes. A print left with no samples goes, as when samples are dropped.
+   */
+  async swapSamples(workspace: string, held: readonly HeldSample[], replacement: { ref: string; sample: VoiceSample; aliases?: SampleSource[] } | null): Promise<number> {
+    if (!held.length || !await fsp.stat(this.dir(workspace)).then(() => true, () => false)) return 0;
+    return this.locked(workspace, async (dir) => {
+      let changed = 0;
+      for (const p of await this.list(workspace)) {
+        if ('damaged' in p) continue;
+        const isHeld = (s: VoiceSample) => held.some((h) => h.ref === p.ref && h.key === sampleKey(s.source) && h.at === s.at);
+        const kept = p.samples.filter((s) => !isHeld(s));
+        if (kept.length === p.samples.length) continue;
+        changed++;
+        const same = replacement ? [replacement.sample.source, ...(replacement.aliases ?? [])] : [];
+        const samples = replacement && replacement.ref === p.ref ? [...kept.filter((s) => !same.some((x) => sameSource(s.source, x))), replacement.sample].slice(-MAX_PRINT_SAMPLES) : kept;
+        const file = printFile(dir, p.ref);
+        if (samples.length === 0) await fsp.rm(file, { force: true });
+        else await writePrivate(file, { ...p, samples, revision: p.revision + 1, updated_at: new Date().toISOString() });
+      }
+      return changed;
     });
   }
 

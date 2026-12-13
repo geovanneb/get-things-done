@@ -155,6 +155,17 @@ router.put('/:id/recordings/:file/speakers', async (req: Request, res: Response)
   }
 });
 
+// PUT /api/meeting-queue/:id/recordings/:file/lines  { transcript_sha256, part: { index, start, text_hash }, to: "Speaker 3" | "new" }
+// moves one line of the transcript to another speaker, or back to its own one (which takes the move back)
+router.put('/:id/recordings/:file/lines', async (req: Request, res: Response) => {
+  const id = queueId(param(req, 'id'));
+  const file = topLevelName(param(req, 'file'));
+  const moved = await transcription.moveLine(id, file, req.body);
+  res.json(moved.meeting);
+  // A voice sample the old speaker gave may hold the moved line's time: it goes, and is taken again without it.
+  if (moved.left) void voiceprints.afterLineMove({ kind: 'queue', meeting: id, file, transcript_sha256: moved.transcript_sha256 }, moved);
+});
+
 // DELETE /api/meeting-queue/:id  remove a meeting and its files from the queue
 router.delete('/:id', async (req: Request, res: Response) => {
   const id = queueId(param(req, 'id'));

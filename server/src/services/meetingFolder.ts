@@ -7,7 +7,7 @@ import { atomicWrite } from '../utils/atomicWrite';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
 import { moveToTrash } from './trash';
-import { confirmedNames, fillNames, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, transcriptSpeakers, type ConfirmedSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
+import { confirmedNames, fillNames, labelsWithMoves, liveMoves, parseLineMoves, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, writtenParts, type ConfirmedSpeakers, type LineMove, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
 import { readHandoff, type Handoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
 import type { OriginalSeed } from './meetingVersions';
 import { decodeText } from '../utils/transcript';
@@ -111,6 +111,8 @@ export interface OriginalSpeakers {
    * for this transcript and made with that speaker model. Hints only; Use names the speaker, Not them removes one.
    */
   suggestions?: { model_sha256: string; items: SpeakerSuggestion[] };
+  /** Lines the user moved to another speaker in this transcript (see LineMove in speakerData.ts). */
+  moves?: LineMove[];
 }
 
 const MAX_ORIGINALS = 20;
@@ -132,6 +134,7 @@ export function originalSeeds(u: ContextUpdate, m: HeldMeeting): OriginalSeed[] 
   const recordings = m.origin === 'digest' ? u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? [] : [];
   return recordings.filter((r) => SHA256.test(r.source_sha256) && SHA256.test(r.transcript_sha256)).map((r) => ({
     source: { name: r.source, sha256: r.source_sha256 }, audio: r.file, transcript: r.transcript, transcript_sha256: r.transcript_sha256, names: r.speaker_names ?? [],
+    ...(r.speaker_moves?.length ? { moves: r.speaker_moves } : {}),
   }));
 }
 
@@ -163,9 +166,11 @@ function parseOriginals(raw: unknown, files: { name: string; sha256: string }[],
     const names = parseSpeakerNames(o['names']);
     const hints = o['suggestions'] && typeof o['suggestions'] === 'object'
       ? parseSpeakerSuggestions({ ...(o['suggestions'] as Record<string, unknown>), transcript_sha256: o['transcript_sha256'] }) : undefined;
+    const moves = parseLineMoves(o['moves']);
     return [{
       source, from, transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: kept ? voices.voices : [], ...(names.length ? { names } : {}),
       ...(hints?.items.length ? { suggestions: { model_sha256: hints.model_sha256, items: hints.items } } : {}),
+      ...(moves.length ? { moves } : {}),
     }];
   });
 }
@@ -182,6 +187,8 @@ export interface VersionSpeakers {
   voices: SpeakerVoices['voices'];
   suggestions?: { model_sha256: string; items: SpeakerSuggestion[] };
   names?: SpeakerName[];
+  /** Lines the user moved to another speaker in this transcript (see LineMove in speakerData.ts). */
+  moves?: LineMove[];
 }
 
 /** A version's speakers as stored, only for a transcript the version lists with that hash; anything else is left out. */
@@ -194,10 +201,12 @@ function parseVersionSpeakers(raw: unknown, files: { name: string; sha256: strin
   const suggestions = o['suggestions'] && typeof o['suggestions'] === 'object'
     ? parseSpeakerSuggestions({ ...(o['suggestions'] as Record<string, unknown>), transcript_sha256: o['transcript_sha256'] }) : undefined;
   const names = parseSpeakerNames(o['names']);
+  const moves = parseLineMoves(o['moves']);
   return {
     transcript: o['transcript'], transcript_sha256: o['transcript_sha256'], voices: voices.voices,
     ...(suggestions ? { suggestions: { model_sha256: suggestions.model_sha256, items: suggestions.items } } : {}),
     ...(names.length ? { names } : {}),
+    ...(moves.length ? { moves } : {}),
   };
 }
 
@@ -944,7 +953,9 @@ export async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: Ha
     const from = r.file ? audio.find((a) => a.name === r.file && a.sha256 === r.source_sha256) ?? null : null;
     // A copy that cannot be read now fails the folder (written again on the next cleanup), never a v1 without speakers.
     const text = decodeText(await fsp.readFile(path.join(textDir, r.transcript))) ?? '';
-    const labels = transcriptSpeakers(text);
+    // Lines moved in the queue, only those that still fit the copied text; a line moved to a new speaker makes a label.
+    const moves = liveMoves(writtenParts(text), parseLineMoves(handed?.moves ?? r.speaker_moves ?? []));
+    const labels = labelsWithMoves(text, moves);
     const given = parseSpeakerNames(handed?.names ?? r.speaker_names ?? []).filter((n) => labels.has(n.label));
     const names = shared.has(r.transcript) ? given : fillNames(given, confirmedNames(confirmed, r.transcript, r.transcript_sha256, labels)).names;
     const hints = handed?.suggestions ? handed.suggestions.items.filter((i) => labels.has(i.label)) : [];
@@ -959,6 +970,7 @@ export async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: Ha
     out.push({
       source: { name: r.source, sha256: r.source_sha256 }, from, transcript: r.transcript, transcript_sha256: r.transcript_sha256, voices, ...(names.length ? { names } : {}),
       ...(hints.length ? { suggestions: { model_sha256: handed!.suggestions!.model_sha256, items: hints } } : {}),
+      ...(moves.length ? { moves } : {}),
     });
   }
   return out;

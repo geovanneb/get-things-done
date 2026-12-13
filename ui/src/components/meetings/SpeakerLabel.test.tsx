@@ -5,7 +5,10 @@
  */
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MeetingText } from './MeetingText';
-import { SpeakerLabel, SpeakerLabelView, SpeakerNamingPanel, SpeakerRowControls, type SpeakerRowProps } from './SpeakerNaming';
+import React from 'react';
+import { en } from '../../../../server/src/i18n/en';
+import { translator } from '../../../../server/src/i18n/messages';
+import { MoveLineControl, MoveLineControlView, MovedLineMarkView, SpeakerLabel, SpeakerLabelView, SpeakerNamingPanel, SpeakerRowControls, type SpeakerRowProps } from './SpeakerNaming';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -66,6 +69,43 @@ const adding = renderToStaticMarkup(<SpeakerRowControls {...namedRow} row={{ ...
 check('a short voice offers adding this meeting, with the seconds it still needs, and no consent step', adding.includes('Add this meeting to Kim Park&#x27;s voice') && adding.includes('About 9 more seconds') && !adding.includes('Remember voice'), adding);
 const inListNamed = renderToStaticMarkup(<SpeakerRowControls {...namedRow} />);
 check('the panel row keeps the speaker number for Listen', inListNamed.includes('aria-label="Listen to Speaker 3"'), inListNamed);
+
+// ---- Only this line ---------------------------------------------------------------------------------------------------
+const lineOf = { index: 2, time: '00:00:10', speaker: 'Speaker 1', text: 'Fictional again.' };
+const move = renderToStaticMarkup(<MoveLineControl line={lineOf} labels={['Speaker 1', 'Speaker 2']} names={[{ label: 'Speaker 2', name: 'Kim Park' }]} busy={false} onMove={() => {}} />);
+check('"Only this line" is a labelled picker', move.includes('<select') && move.includes('Only this line: move to…'), move);
+check('it offers the other speakers by name, then a new speaker, never the line\'s own', move.includes('>Kim Park (Speaker 2)<') && move.includes('value="new"') && !move.includes('value="Speaker 1"'), move);
+const describedBy = /<select[^>]*aria-describedby="([^"]+)"/.exec(move)?.[1];
+check('the hint is read with the picker', Boolean(describedBy) && move.includes(`id="${describedBy}"`) && move.includes('The transcript itself stays as it is.'), move);
+check('nothing moves until Move is pressed, and Move waits for a choice', /<button[^>]*disabled=""[^>]*>Move<\/button>/.test(move), move);
+const movedLine = { ...lineOf, speaker: 'Speaker 2', moved: 'Speaker 1' };
+const moveOn = renderToStaticMarkup(<MoveLineControl line={movedLine} labels={['Speaker 1', 'Speaker 2', 'Speaker 3']} names={[]} busy={false} onMove={() => {}} />);
+check('a moved line is offered neither where it is nor where it came from (that is Restore original speaker)', !moveOn.includes('value="Speaker 1"') && !moveOn.includes('value="Speaker 2"') && moveOn.includes('value="Speaker 3"'), moveOn);
+const mark = renderToStaticMarkup(<MovedLineMarkView from="Speaker 1" fromName="Kim Park" canUndo />);
+check('a moved line says so, and screen readers hear what it was moved from', mark.includes('>moved<') && mark.includes('class="sr-only">Moved from Kim Park (Speaker 1)<'), mark);
+check('Restore original speaker names the person it goes back to', mark.includes('aria-label="Move this line back to Kim Park (Speaker 1)"') && mark.includes('>Restore original speaker<'), mark);
+const markRead = renderToStaticMarkup(<MovedLineMarkView from="Speaker 1" canUndo={false} />);
+check('where lines cannot be moved, the mark has no button', !markRead.includes('<button') && markRead.includes('>moved<'), markRead);
+
+// Choosing a speaker sends nothing; Move sends exactly one move, to what was chosen. The view is a plain function: its
+// picker and button are pressed here as a keyboard or a click would.
+type Element = React.ReactElement<{ children?: React.ReactNode; onChange?: (v: string) => void; onClick?: () => void; disabled?: boolean }>;
+const find = (node: React.ReactNode, test: (e: Element) => boolean): Element | null => {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) { for (const n of node) { const f = find(n, test); if (f) return f; } return null; }
+  const e = node as Element;
+  return test(e) ? e : find(e.props?.children, test);
+};
+const sent: string[] = [];
+let chosen = '';
+const view = (value: string) => MoveLineControlView({ t: translator(en), line: lineOf, labels: ['Speaker 1', 'Speaker 2'], names: [], busy: false, value, onChoose: (v) => { chosen = v; }, onMove: (to) => sent.push(to) });
+const picker = find(view(''), (e) => typeof e.props?.onChange === 'function');
+picker?.props.onChange?.('Speaker 2');
+check('choosing a speaker (an arrow key on a closed picker) sends nothing', chosen === 'Speaker 2' && sent.length === 0, JSON.stringify(sent));
+const button = (value: string) => find(view(value), (e) => typeof e.props?.onClick === 'function');
+check('Move is off until a speaker is chosen', button('')?.props.disabled === true);
+button(chosen)?.props.onClick?.();
+check('Move sends exactly one move, to the chosen speaker', JSON.stringify(sent) === JSON.stringify(['Speaker 2']), JSON.stringify(sent));
 
 if (failures) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log('\nAll speaker label checks passed');

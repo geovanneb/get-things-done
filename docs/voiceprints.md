@@ -231,6 +231,35 @@ Between the queue and the meeting's own folder, a digest meeting is held by its 
   A sample is stored as the recording as queued (`kind: 'queue'`, its name there and its hash), so it is the same speech
   as one taken in the queue or later on the reviewed original, and retracting a name during review takes it back.
 - **No suggestions** are carried into review yet: "Sounds like" stays with the queue and Transcribe again.
+- **Lines moved in the queue** still count during review (the handoff entry keeps its `moves`); no line can be moved there.
+
+### Lines moved to another speaker
+
+A user can move one line of a transcript to another speaker (`…/lines`, see docs/api.md). The move is kept next to
+that source's names, bound to its transcript hash (`speaker_moves` in the queue, `moves` in a version's speakers or a
+reviewed original, and in the handoff), and never edits the transcript. Every reader of clean stretches applies it
+(`voicesWithMoves` in `speakerData.ts`): the moved line's time, one second wider on each side because the transcript
+clock is in whole seconds, is cut out of the old label's stretches, and pieces shorter than a sample are dropped;
+nothing is added to the new label, since nobody knows that time is one voice alone. A queued transcript is read only
+when its bytes still have the hash the moves are bound to.
+
+When a line first leaves a label, `afterLineMove` looks for samples that label gave from this very source (for a
+reviewed original, also the sample taken while it was queued). None: nothing happens, and nothing is added. When the
+label's clean stretches are known and the line's time does not touch them, nothing happens either. Otherwise (they
+touch, or the coverage is unknown: no stretches kept, a transcript that is not its bytes) the sample is taken again
+from what is left for the person the label is named with now and replaces exactly the sample it was made from, or,
+when that cannot be done, exactly that sample goes. The samples are named by person, source and the time they were
+taken (`swapSamples` in `store.ts`), so a sample removed meanwhile is never put back and a newer one is never removed.
+
+Every save of a sample (Remember voice and these retakes) happens under the source's lock, then the store's, and
+checks that the label's stretches are still the ones the voice was read from: a line moved during the extraction makes
+it save nothing (or take it again). "Sounds like" suggestions are not made again; one for a label a moved line touches
+is not offered, and Use refuses it.
+
+Moves belong to one transcript of one version. **Find speakers again** makes a new version: the base version's words
+with new labels from speaker detection, so the old labels and their moves mean nothing there. It starts with no names
+and no moved lines (a line still wrong is moved again on it), and the base version keeps its own moves and names as
+they were.
 
 ### A reviewed meeting's original transcripts
 
