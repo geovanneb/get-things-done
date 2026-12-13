@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { ContextUpdateService } from '../src/services/contextUpdateService';
+import { inEnglish } from '../src/i18n/said';
 import { SystemCleanupService, parseSettings } from '../src/services/systemCleanupService';
 import { MAX_FILE_BYTES, MAX_TASKS_PER_REVIEW } from '../src/services/acceptedTasks';
 import { parseMarkdown, stringifyMarkdown } from '../src/utils/markdown';
@@ -135,6 +136,9 @@ test('a run gathers the tasks accepted since the switch was turned on, with copi
   const run = await service.runNow(at('2026-11-09T09:00:00.000Z'));
   assert.equal(run.status, 'ok', run.message);
   assert.match(run.message, /Gathered 2 accepted tasks; left out 2 marked confidential or restricted\./);
+  // Said by catalog parts too, for the interface language; the English is made from them.
+  assert.equal(inEnglish(run.said!), run.message);
+  assert.ok(run.said!.some((p) => p.key === 'server.cleanup.gatheredLeftOut' && p.values?.['count'] === 2 && p.values?.['left'] === 2));
   const id = run.context_update!;
   const files = (await fsp.readdir(materials(ws, id))).sort();
   assert.deepEqual(files, [

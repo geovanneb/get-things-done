@@ -20,3 +20,14 @@ test('the share pack, Request changes and Waiting for still send the English tex
     assert.ok(quoted.some((q) => source.includes(q)), `${key}: "${text}" is not sent by the server any more`);
   }
 });
+
+test('transcription errors the dashboard translates are still sent word for word', () => {
+  const source = ['services/meetingTranscription.ts', 'services/meetingVersions.ts']
+    .map((f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf-8')).join('\n');
+  for (const key of ['server.noSpeechMinute', 'server.noSpeechRecording', 'server.recordingChangedKept', 'server.recordingChangedTranscribing', 'server.modelNotDownloaded'] as const) {
+    const text = en[key];
+    assert.ok([`'${text.replace(/'/g, "\\'")}'`, `"${text}"`].some((q) => source.includes(q)), `${key}: "${text}" is not sent by the server any more`);
+  }
+  // Read back by pattern (serverText): the model's name is the only part that changes.
+  assert.ok(source.includes("`No words were found in more than a minute of speech. ${name} may not know the meeting's language: choose another model or the language in Settings > Transcription, then try again.`"));
+});

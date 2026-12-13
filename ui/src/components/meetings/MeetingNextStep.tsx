@@ -1,3 +1,4 @@
+import { saidText, type SaidPart } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import React from 'react';
 import { Link } from 'react-router-dom';
@@ -36,9 +37,10 @@ export function MeetingNextStep({ step, row, meetingId, tasks, onFiles, onChange
     try {
       const result = await apiPost<unknown>(url);
       // Make digest now answers 201 even when it could not make one, with what happened.
-      const run = digest ? result as { status: 'ok' | 'error'; message: string } : null;
-      if (run?.status === 'error') notify.error(null, run.message || t('meetingNextStep.failed'));
-      else notify.success(run?.message || t('meetingNextStep.done'));
+      const run = digest ? result as { status: 'ok' | 'error'; message: string; said?: SaidPart[] } : null;
+      const text = run?.message ? saidText(run.said, run.message) : '';
+      if (run?.status === 'error') notify.error(null, text || t('meetingNextStep.failed'));
+      else notify.success(text || t('meetingNextStep.done'));
     } catch (err) {
       notify.error(err, t('meetingNextStep.failed'));
     } finally {

@@ -118,6 +118,32 @@ export interface MeetingSource {
   missing: string | null;
   /** The same as a code the page words in its language, where there is one: not kept for lack of room to keep it for voices. */
   missing_code?: 'no_room';
+  /** The same reason by code, for the interface language: `missing` stays the English text for older pages. */
+  missing_reason: MissingReason | null;
+}
+
+/** Why a file of a meeting is not here (see `MeetingSource.missing`). */
+export type MissingReason =
+  | { code: 'in_trash' | 'deleted' | 'not_in_update' | 'not_kept_recording' | 'not_kept_no_room' }
+  | { code: 'removed_when_done'; update_id: string; at: string | null; before_kept: boolean }
+  | { code: 'removed_for_voices'; at: string };
+
+const MISSING_TEXT: Record<Exclude<MissingReason['code'], 'removed_when_done' | 'removed_for_voices'>, string> = {
+  in_trash: 'Deleted: it is in the trash.',
+  deleted: 'Deleted for good.',
+  not_in_update: 'It is not in the update any more.',
+  not_kept_recording: 'Removed when it went into the digest (Keep recordings is off).',
+  not_kept_no_room: 'Removed when it went into the digest: there was not enough room to keep it for remembering voices.',
+};
+
+/** The English text of a reason, as `missing` has always said it. */
+function missingText(r: MissingReason): string {
+  const day = (at: string) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  if (r.code === 'removed_for_voices') return `Kept for a while to remember voices; removed on ${day(r.at)}.`;
+  if (r.code !== 'removed_when_done') return MISSING_TEXT[r.code];
+  return r.at
+    ? `Removed when ${r.update_id} was done, on ${day(r.at)}${r.before_kept ? ', before Meetings kept transcripts' : ''}.`
+    : `Removed when ${r.update_id} was done.`;
 }
 
 export interface MeetingDetail {
@@ -519,14 +545,12 @@ export class MeetingHistoryService {
     for (const v of voiceRecordings) if (v.why === 'no_room') v.removed_at = null;
     for (const v of voiceRecordings) if (v.name.startsWith(prefix)) v.name = v.name.slice(prefix.length);
     const removedForVoices = new Map(voiceRecordings.filter((v) => v.removed_at).map((v) => [v.file, v.removed_at!]));
-    const why = (names: string[]): string => {
-      if (deleted && movedWith(names)) return deleted.trash ? 'Deleted: it is in the trash.' : 'Deleted for good.';
+    const why = (names: string[]): MissingReason => {
+      if (deleted && movedWith(names)) return { code: deleted.trash ? 'in_trash' : 'deleted' };
       const removed = names.map((n) => removedForVoices.get(n)).find(Boolean);
-      if (removed) return `Kept for a while to remember voices; removed on ${new Date(removed).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.`;
-      if (update.status !== 'done') return 'It is not in the update any more.';
-      return update.applied_at
-        ? `Removed when ${update.id} was done, on ${new Date(update.applied_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${update.keep_meeting_text ? '' : ', before Meetings kept transcripts'}.`
-        : `Removed when ${update.id} was done.`;
+      if (removed) return { code: 'removed_for_voices', at: removed };
+      if (update.status !== 'done') return { code: 'not_in_update' };
+      return { code: 'removed_when_done', update_id: update.id, at: update.applied_at ?? null, before_kept: Boolean(update.applied_at) && !update.keep_meeting_text };
     };
     const sources: MeetingSource[] = meeting.files
       // A readable copy is how its original is read, not a file of its own; one whose original is gone stands alone.
@@ -549,17 +573,18 @@ export class MeetingHistoryService {
           retranscribable: kind === 'recording' && !deleted && present.has(file) && Boolean(folder?.manifest.audio.some((a) => a.name === file)),
           speakers_again: false,
           speakers_again_blocked: null,
-          missing: isPresent ? null : why(names),
+          ...(isPresent ? { missing: null, missing_reason: null } : (() => { const r = why(names); return { missing: missingText(r), missing_reason: r }; })()),
         };
       });
     // A recording whose audio left the queue without going into the digest (Keep recordings off).
     const digest = meeting.origin === 'digest' ? update.digest_meetings.find((m) => m.id === meeting.id) : undefined;
     for (const r of digest?.recordings ?? []) {
       if (r.file === null) {
+        const reason: MissingReason = { code: r.audio_not_kept === 'no_room' ? 'not_kept_no_room' : 'not_kept_recording' };
         sources.push({
           file: r.source, name: r.source, kind: 'recording', present: false, state: 'missing', sha256: r.source_sha256 || null, readable: false, playable: false, retranscribable: false,
           speakers_again: false, speakers_again_blocked: null,
-          missing: r.audio_not_kept === 'no_room' ? 'Removed when it went into the digest: there was not enough room to keep it for remembering voices.' : 'Removed when it went into the digest (Keep recordings is off).',
+          missing: missingText(reason), missing_reason: reason,
           ...(r.audio_not_kept === 'no_room' ? { missing_code: 'no_room' as const } : {}),
         });
       }
