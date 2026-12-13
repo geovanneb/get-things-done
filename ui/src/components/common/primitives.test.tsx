@@ -1,7 +1,7 @@
 /**
  * Behaviour and accessibility of the shared primitives (docs/design-system.md).
  * Rendered to static HTML, so it runs in plain Node. Run with `npm run test:primitives --workspace=ui`.
- * Dialog focus and keyboard behaviour need a browser: see scripts/visual-check.mjs.
+ * Dialog focus and keyboard behaviour need a DOM: see the *.dom.test.tsx files and scripts/visual-check.mjs.
  */
 import { renderToStaticMarkup } from 'react-dom/server';
 import Button from './Button';
