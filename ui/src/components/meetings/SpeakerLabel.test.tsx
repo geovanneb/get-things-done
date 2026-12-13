@@ -54,6 +54,18 @@ const inList = renderToStaticMarkup(<SpeakerRowControls {...row} />);
 check('in the list the row says which speaker and who it is', inList.includes('gtd-chip">Speaker 3<') && inList.includes('Not named yet'), inList);
 const readRow = renderToStaticMarkup(<SpeakerRowControls {...row} editable={false} />);
 check('a read-only row has no picker and no suggestion actions', !readRow.includes('<select') && !readRow.includes('Not them'), readRow);
+const namedRow = { ...row, row: { ...row.row, named: { label: 'Speaker 3', name: 'Kim Park', ref: 'STK-0001' }, suggestion: { label: 'Speaker 3', ref: 'STK-0002', score: 0.9, name: 'Jo Lin' }, canRemember: true } };
+const compact = renderToStaticMarkup(<SpeakerRowControls {...namedRow} invitee={{ name: 'Jo Lin', ref: 'STK-0002' }} layout="compact" />);
+check('a compact row (Voices to learn) names Listen and Remember voice after the person shown', compact.includes('aria-label="Listen to Kim Park"') && compact.includes('aria-label="Remember the voice of Kim Park"') && !compact.includes('Speaker 3'), compact);
+check('a compact row never renames: no picker, no suggestion, no expected person, no label chip', !compact.includes('<select') && !compact.includes('Use name') && !compact.includes('Sounds like') && !compact.includes('gtd-chip'), compact);
+const playing = renderToStaticMarkup(<SpeakerRowControls {...namedRow} listening layout="compact" />);
+check('its Stop is named after the person too', playing.includes('aria-label="Stop listening to Kim Park"'), playing);
+const jo = renderToStaticMarkup(<SpeakerRowControls {...namedRow} row={{ ...namedRow.row, named: { label: 'Speaker 3', name: 'Jo Lin', ref: 'STK-0002' } }} layout="compact" />);
+check('two people with the same speaker number are told apart', jo.includes('aria-label="Listen to Jo Lin"'), jo);
+const adding = renderToStaticMarkup(<SpeakerRowControls {...namedRow} row={{ ...namedRow.row, canRemember: false, remembered: true }} add={{ seconds: 8.3, onAdd: noop }} layout="compact" />);
+check('a short voice offers adding this meeting, with the seconds it still needs, and no consent step', adding.includes('Add this meeting to Kim Park&#x27;s voice') && adding.includes('About 9 more seconds') && !adding.includes('Remember voice'), adding);
+const inListNamed = renderToStaticMarkup(<SpeakerRowControls {...namedRow} />);
+check('the panel row keeps the speaker number for Listen', inListNamed.includes('aria-label="Listen to Speaker 3"'), inListNamed);
 
 if (failures) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log('\nAll speaker label checks passed');
