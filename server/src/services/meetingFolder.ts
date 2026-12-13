@@ -34,6 +34,14 @@ import { diskOf, lapsed, lapsedFiles, parseTemporary, readRetention, roomFor, vo
 
 export const MEETINGS_DIR = 'meetings';
 const MANIFEST = 'meeting.json';
+/**
+ * An upgrade's receipt, kept also beside meeting.json: a dashboard from before upgrades rewrites meeting.json without
+ * the `migration` field it does not know, and this copy keeps the receipt anyway. Never trusted alone: every entry is
+ * checked against the update's own records before it counts (contextUpdateService).
+ */
+const RECEIPT = '.upgrade-receipt.json';
+/** Recordings being added to an upgraded folder, named before they move in, so a stop half way leaves no unknown file. */
+const PENDING = '.pending-audio.json';
 const FIRST_VERSION = 'v1';
 const VERSION_ID = /^v\d{1,4}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -271,6 +279,30 @@ export interface FolderManifest {
   audio_removed?: RemovedAudio[];
   /** A Transcribe again under way or failed; absent otherwise. */
   transcribe?: TranscribeRequest;
+  /** A meeting kept before meeting folders, upgraded later: what was copied into this folder, and what was not. */
+  migration?: MigrationReceipt;
+}
+
+/**
+ * Why a file of a meeting kept before meeting folders was not copied into its folder when the meeting was upgraded:
+ * `changed` its bytes differ from what the review recorded; `unverified` no hash was recorded for it, or two that differ;
+ * `shared` it belongs to another meeting too; `unsafe` it is a link or not an ordinary file; `no_room` a recording, and
+ * the disk had too little free space for a copy of it (copied later, once there is room); `stopped` a recording
+ * waiting for room whose copy kept failing, or whose folder lost its receipt: it is not tried again.
+ */
+export type UpgradeSkip = 'changed' | 'unverified' | 'shared' | 'unsafe' | 'no_room' | 'stopped';
+export const UPGRADE_SKIPS: readonly UpgradeSkip[] = ['changed', 'unverified', 'shared', 'unsafe', 'no_room', 'stopped'];
+
+/**
+ * The receipt of an upgrade, written in meeting.json with the first version: which meeting of which update, and the
+ * files copied from its materials with the hashes they were checked against. The materials are never changed by it.
+ */
+export interface MigrationReceipt {
+  update_id: string;
+  meeting: string;
+  at: string;
+  sources: { name: string; sha256: string }[];
+  skipped: { name: string; reason: UpgradeSkip }[];
 }
 
 export type FolderState =
@@ -346,7 +378,23 @@ export function parseManifest(raw: string, id: string, retention: Pick<Retention
   if (new Set(versions.map((v) => v.id)).size !== versions.length) return 'meeting.json lists a version twice';
   if (typeof m['current'] !== 'string' || !versions.some((v) => v.id === m['current'])) return 'meeting.json names no current version it lists';
   const transcribe = parseRequest(m['transcribe'], audio);
-  return { schema: 1, id, update_id: m['update_id'], current: m['current'], versions, audio, ...(removed.length ? { audio_removed: removed } : {}), ...(transcribe ? { transcribe } : {}) };
+  const migration = parseMigration(m['migration']);
+  return { schema: 1, id, update_id: m['update_id'], current: m['current'], versions, audio, ...(removed.length ? { audio_removed: removed } : {}), ...(transcribe ? { transcribe } : {}), ...(migration ? { migration } : {}) };
+}
+
+/** A receipt that cannot be read is left out: the folder is then not one an upgrade made, and is never taken for one. */
+function parseMigration(raw: unknown): MigrationReceipt | null {
+  const o = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null) as Record<string, unknown> | null;
+  if (!o || typeof o['update_id'] !== 'string' || !/^CU-\d{4}-\d{4}$/.test(o['update_id']) || !isMeetingId(o['meeting']) || typeof o['at'] !== 'string') return null;
+  const sources = fileList(o['sources']);
+  if (!sources || !Array.isArray(o['skipped'])) return null;
+  const skipped = (o['skipped'] as unknown[]).flatMap((entry) => {
+    const e = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const name = e['name'];
+    const reason = UPGRADE_SKIPS.find((r) => r === e['reason']);
+    return typeof name === 'string' && name && path.basename(name) === name && reason ? [{ name, reason }] : [];
+  });
+  return { update_id: o['update_id'], meeting: o['meeting'], at: o['at'], sources, skipped };
 }
 
 /**
@@ -403,6 +451,7 @@ function parseRequest(raw: unknown, audio: { name: string }[]): TranscribeReques
 
 /** Writes meeting.json whole, as one file: readers see the old or the new one. */
 export async function writeManifest(folder: Extract<FolderState, { state: 'ok' }>, manifest: FolderManifest): Promise<void> {
+  if (manifest.migration) await atomicWrite(path.join(folder.dir, RECEIPT), `${JSON.stringify(manifest.migration, null, 2)}\n`);
   await atomicWrite(path.join(folder.dir, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -435,6 +484,14 @@ export async function readFolder(ws: string, id: string): Promise<FolderState> {
   if (raw === null) return { state: 'damaged', reason: 'meeting.json is missing' };
   const manifest = parseManifest(raw, id, await readRetention(ws));
   if (typeof manifest === 'string') return { state: 'damaged', reason: manifest };
+  if (!manifest.migration) {
+    // Rewritten by an older dashboard that drops the receipt: its copy beside meeting.json still says what was installed.
+    const kept = await fsp.lstat(path.join(dir, RECEIPT)).then((st) => (st.isFile() ? fsp.readFile(path.join(dir, RECEIPT), 'utf-8') : null), () => null);
+    let parsed: unknown;
+    try { parsed = kept === null ? null : JSON.parse(kept); } catch { parsed = null; }
+    const migration = parseMigration(parsed);
+    if (migration) manifest.migration = migration;
+  }
   // Every folder it lists is checked, not only the meeting's own: a version or audio folder that is a link (to anywhere,
   // inside the workspace or out) would have its files read as this meeting's, wherever the link points.
   for (const sub of [...manifest.versions.map((v) => v.id), 'audio']) {
@@ -501,9 +558,12 @@ export interface MeetingFiles {
   relative(name: string): string;
 }
 
-export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { material_files?: { name: string }[]; digest_meetings?: ContextUpdate['digest_meetings'] }, m: Pick<HeldMeeting, 'id' | 'files'>, materialNames?: Set<string>): Promise<MeetingFiles> {
+export async function meetingFiles(ws: string, u: Pick<ContextUpdate, 'id'> & { material_files?: { name: string }[]; digest_meetings?: ContextUpdate['digest_meetings']; meeting_upgrades?: { meeting: string; result: string }[] }, m: Pick<HeldMeeting, 'id' | 'files'> & { key?: string }, materialNames?: Set<string>): Promise<MeetingFiles> {
   const materials = path.join(ws, 'context-updates', u.id, 'materials');
-  const found = await folderOf(ws, u, m);
+  // An older meeting whose folder did not match what its upgrade checked: read from its update, where the reviewed
+  // copies still are; the folder is left as it is.
+  const blocked = m.key !== undefined && (u.meeting_upgrades ?? []).some((x) => x.meeting === m.key && x.result === 'blocked');
+  const found = blocked ? { state: 'damaged' as const, reason: 'its folder does not match what was reviewed' } : await folderOf(ws, u, m);
   const folder = found && found.state === 'ok' ? found : null;
   const problem = found && found.state !== 'ok' ? found.reason : null;
   const inFolder = folder ? await folderFiles(folder) : new Set<string>();
@@ -586,13 +646,8 @@ export async function moveMeetingText(ws: string, u: ContextUpdate, meetings: He
 
 /** Writes one meeting's folder whole, or nothing. Returns the files it holds, or null when the folder was not made. */
 async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: string[], materials: string, now: Date, recorded: (name: string) => string | null, speakers: HandoffMeeting | null, audioMode: 'copy' | 'link', confirmed: ConfirmedSpeakers | null): Promise<string[] | null> {
-  const root = meetingsRoot(ws);
-  await fsp.mkdir(root, { recursive: true });
-  await removeStaleDrafts(root, m.id, now);
-  const draft = path.join(root, `.${m.id}.${randomUUID()}.draft`);
+  const draft = await newDraft(ws, m.id, now);
   try {
-    await fsp.mkdir(path.join(draft, FIRST_VERSION), { recursive: true });
-    await fsp.mkdir(path.join(draft, 'audio'), { recursive: true });
     const listed: FolderVersion['files'] = [];
     const audio: FolderManifest['audio'] = [];
     const noRoom: RemovedAudio[] = [];
@@ -615,7 +670,7 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
       const deadline = text ? undefined : deadlines.get(name);
       if (deadline && audioMode === 'copy') {
         const size = (await fsp.stat(from)).size;
-        if (!roomFor(size, { used: 0, ...await diskOf(root) }, 1)) {
+        if (!roomFor(size, { used: 0, ...await diskOf(meetingsRoot(ws)) }, 1)) {
           const hash = recorded(name);
           if (hash) noRoom.push({ name, sha256: hash, at: now.toISOString(), why: 'no_room' });
           continue;
@@ -627,15 +682,7 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
       else audio.push({ name, sha256, ...deadlines.get(name) });
     }
     if (!listed.length && !audio.length) return null;
-    const originals = await originalsOf(u, m, speakers, listed, audio, path.join(draft, FIRST_VERSION), path.join(draft, 'audio'), confirmed);
-    const manifest: FolderManifest = {
-      schema: 1, id: m.id, update_id: u.id, current: FIRST_VERSION,
-      versions: [{
-        id: FIRST_VERSION, at: now.toISOString(), made_from: 'review', files: listed, ...(originals.length ? { originals } : {}),
-        ...(confirmed ? { record_fills: [confirmed.key] } : {}),
-      }], audio, ...(noRoom.length ? { audio_removed: noRoom } : {}),
-    };
-    await atomicWrite(path.join(draft, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
+    await finishDraft(draft, u, m, speakers, listed, audio, now, undefined, confirmed, noRoom);
     // Fails when a folder of that name appeared meanwhile: that one is left as it is, and nothing is removed.
     await fsp.rename(draft, folderPath(ws, m.id));
     // One not installed for lack of room counts as settled here: the folder says so, and its copy in materials/ may go.
@@ -645,6 +692,223 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
   } finally {
     await fsp.rm(draft, { recursive: true, force: true });
   }
+}
+
+/** A new private draft of a meeting's folder, with its first version and audio folders; drafts a crash left go first. */
+async function newDraft(ws: string, id: string, now: Date): Promise<string> {
+  const root = meetingsRoot(ws);
+  await fsp.mkdir(root, { recursive: true });
+  await removeStaleDrafts(root, id, now);
+  const draft = path.join(root, `.${id}.${randomUUID()}.draft`);
+  await fsp.mkdir(path.join(draft, FIRST_VERSION), { recursive: true });
+  await fsp.mkdir(path.join(draft, 'audio'), { recursive: true });
+  return draft;
+}
+
+/** Writes the draft's meeting.json: its reviewed version with the speakers of each recording, and a receipt if given. */
+async function finishDraft(draft: string, u: ContextUpdate, m: HeldMeeting, speakers: HandoffMeeting | null, listed: FolderVersion['files'], audio: FolderManifest['audio'], now: Date, migration?: MigrationReceipt,
+  confirmed: ConfirmedSpeakers | null = null, noRoom: RemovedAudio[] = []): Promise<FolderManifest> {
+  const originals = await originalsOf(u, m, speakers, listed, audio, path.join(draft, FIRST_VERSION), path.join(draft, 'audio'), confirmed);
+  const manifest: FolderManifest = {
+    schema: 1, id: m.id, update_id: u.id, current: FIRST_VERSION,
+    versions: [{
+      id: FIRST_VERSION, at: now.toISOString(), made_from: 'review', files: listed, ...(originals.length ? { originals } : {}),
+      ...(confirmed ? { record_fills: [confirmed.key] } : {}),
+    }], audio, ...(noRoom.length ? { audio_removed: noRoom } : {}),
+    ...(migration ? { migration } : {}),
+  };
+  if (migration) await atomicWrite(path.join(draft, RECEIPT), `${JSON.stringify(migration, null, 2)}\n`);
+  await atomicWrite(path.join(draft, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+/** A file of a meeting kept before meeting folders, chosen for its folder: owned by it alone, with the hash its review recorded. */
+export interface LegacyFile { name: string; sha256: string; kind: 'text' | 'audio' }
+
+/** A complete private draft of an upgraded meeting's folder, waiting to be renamed into place (see publishDraft). */
+export interface LegacyDraft { dir: string; manifest: FolderManifest }
+
+/**
+ * Copies the chosen files of a meeting kept before meeting folders from its update's materials into a private draft:
+ * text into v1/, recordings into audio/, always as copies (never a link: the materials stay the update's own and keep
+ * every path a task pinned). Each copy is checked against the hash the review recorded; one whose bytes differ is left
+ * out and said so in the receipt. `draft` is null when nothing is left to install (never an empty meeting), with every
+ * file left and why. `stamps` say which file each copy came from, so the caller can check it is still that file before
+ * publishing. Throws when a file disappears or cannot be copied, so the upgrade is tried again later. Nothing is published.
+ */
+export async function draftLegacyFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: LegacyFile[], skipped: MigrationReceipt['skipped'], speakers: HandoffMeeting | null, now: Date): Promise<{ draft: LegacyDraft | null; skipped: MigrationReceipt['skipped']; stamps: { name: string; ino: number; size: number; mtimeMs: number }[] }> {
+  // The update's own materials folder, with no link on the way: checked again here, as the copy starts.
+  const materials = await workspaceEntry(ws, path.join(ws, 'context-updates', u.id, 'materials'));
+  const draft = await newDraft(ws, m.id, now);
+  try {
+    const listed: FolderVersion['files'] = [];
+    const audio: FolderManifest['audio'] = [];
+    const left = [...skipped];
+    const stamps: { name: string; ino: number; size: number; mtimeMs: number }[] = [];
+    for (const f of files) {
+      // One plain name, joined only to these two folders: never a path from the update's records.
+      if (!plainName(f.name)) throw new Error('Invalid file name');
+      const from = path.join(materials, f.name);
+      const into = path.join(draft, f.kind === 'text' ? FIRST_VERSION : 'audio');
+      const to = path.join(into, f.name);
+      if (path.dirname(from) !== materials || path.dirname(to) !== into) throw new Error('Invalid path traversal');
+      const st = await fsp.lstat(from);
+      if (!st.isFile()) throw new Error(`${f.name} is no longer an ordinary file of its update`);
+      stamps.push({ name: f.name, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
+      const sha256 = await place(from, to, f.sha256, 'copy');
+      if (!sha256) {
+        await fsp.rm(to, { force: true });
+        left.push({ name: f.name, reason: 'changed' });
+        continue;
+      }
+      (f.kind === 'text' ? listed : audio).push({ name: f.name, sha256 });
+    }
+    if (!listed.length && !audio.length) {
+      await fsp.rm(draft, { recursive: true, force: true });
+      return { draft: null, skipped: left, stamps: [] };
+    }
+    const migration: MigrationReceipt = { update_id: u.id, meeting: m.id, at: now.toISOString(), sources: [...listed, ...audio], skipped: left };
+    const manifest = await finishDraft(draft, u, m, speakers, listed, audio, now, migration);
+    return { draft: { dir: draft, manifest }, skipped: left, stamps: stamps.filter((x) => migration.sources.some((s) => s.name === x.name)) };
+  } catch (err) {
+    await fsp.rm(draft, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/** One plain file name, as meeting.json lists them: no folder, no dot first, nothing a path could be made of. */
+function plainName(name: string): boolean {
+  return typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 200 && path.basename(name) === name && !name.startsWith('.')
+    && !name.includes('\0') && !name.includes('/') && !name.includes('\\') && name !== '..';
+}
+
+/**
+ * A recording an upgrade left out for lack of disk room, copied later into a private draft (its audio/ only), checked
+ * against the hash the review recorded. Returns what was copied, what differed (left out), and which file each copy
+ * came from, for the caller to check before installing it. Throws when a file cannot be read now; nothing is installed.
+ */
+export async function draftRecordings(ws: string, u: ContextUpdate, m: HeldMeeting, files: LegacyFile[], now: Date): Promise<{ dir: string; copied: { name: string; sha256: string }[]; changed: string[]; stamps: { name: string; ino: number; size: number; mtimeMs: number }[] }> {
+  const materials = await workspaceEntry(ws, path.join(ws, 'context-updates', u.id, 'materials'));
+  const dir = await newDraft(ws, m.id, now);
+  try {
+    const copied: { name: string; sha256: string }[] = [];
+    const changed: string[] = [];
+    const stamps: { name: string; ino: number; size: number; mtimeMs: number }[] = [];
+    const into = path.join(dir, 'audio');
+    for (const f of files) {
+      if (f.kind !== 'audio' || !plainName(f.name)) throw new Error('Invalid file name');
+      const from = path.join(materials, f.name);
+      const to = path.join(into, f.name);
+      if (path.dirname(from) !== materials || path.dirname(to) !== into) throw new Error('Invalid path traversal');
+      const st = await fsp.lstat(from);
+      if (!st.isFile()) throw new Error(`${f.name} is no longer an ordinary file of its update`);
+      const sha256 = await place(from, to, f.sha256, 'copy');
+      if (!sha256) { await fsp.rm(to, { force: true }); changed.push(f.name); continue; }
+      stamps.push({ name: f.name, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
+      copied.push({ name: f.name, sha256 });
+    }
+    return { dir, copied, changed, stamps };
+  } catch (err) {
+    await fsp.rm(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/** Whether an earlier addition of recordings to this meeting's folder stopped half way (its journal is still there). */
+export async function hasPendingRecordings(ws: string, id: string): Promise<boolean> {
+  if (!isMeetingId(id)) return false;
+  return fsp.lstat(path.join(folderPath(ws, id), PENDING)).then((st) => st.isFile(), () => false);
+}
+
+/**
+ * Settles recordings an earlier addition named before it stopped (the folder's lock held): one meeting.json lists is
+ * done; one it does not list, still with the very bytes named, was this worker's and goes; anything else is left.
+ * Only a missing file counts as absent; any other read error throws, so it is tried again later.
+ */
+export async function settlePendingRecordings(folder: Extract<FolderState, { state: 'ok' }>): Promise<void> {
+  const journal = path.join(folder.dir, PENDING);
+  const raw = await fsp.readFile(journal, 'utf-8').catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+  if (raw === null) return;
+  let named: { name: string; sha256: string }[];
+  try { named = fileList((JSON.parse(raw) as { files?: unknown }).files) ?? []; } catch { named = []; }
+  for (const f of named) {
+    if (folder.manifest.audio.some((a) => a.name === f.name)) continue;
+    const at = path.join(folder.audioDir, f.name);
+    if (path.dirname(at) !== folder.audioDir) continue;
+    const st = await fsp.lstat(at).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+    if (st?.isFile() && (await hashFile(at)).sha256 === f.sha256) await fsp.rm(at);
+  }
+  await fsp.rm(journal, { force: true });
+}
+
+/**
+ * Adds recordings copied by draftRecordings to an upgraded meeting's folder, under the folder's lock (the caller holds
+ * it). They are named in a journal first, then each is linked in without replacing anything (a file of that name
+ * already there counts only with the same bytes), then meeting.json lists them, ties each to its recording's original
+ * transcript in v1 with what `rebuild` makes of its speakers (the names already there stay), and extends the receipt.
+ * Returns the names added.
+ */
+export async function installRecordings(folder: Extract<FolderState, { state: 'ok' }>, dir: string, copied: { name: string; sha256: string }[], rebuild: (audio: FolderManifest['audio'], v1Dir: string, audioDir: string) => Promise<OriginalSpeakers[]>): Promise<string[]> {
+  await settlePendingRecordings(folder);
+  const manifest = folder.manifest;
+  const receipt = manifest.migration;
+  if (!receipt) throw new Error('This meeting was not upgraded');
+  const adding = copied.filter((f) => !manifest.audio.some((a) => a.name === f.name) && !manifest.versions.some((v) => v.files.some((x) => x.name === f.name)));
+  if (!adding.length) return [];
+  await fsp.mkdir(folder.audioDir, { recursive: true });
+  await atomicWrite(path.join(folder.dir, PENDING), `${JSON.stringify({ files: adding })}\n`);
+  for (const f of adding) {
+    const to = path.join(folder.audioDir, f.name);
+    if (path.dirname(to) !== folder.audioDir) throw new Error('Invalid path traversal');
+    // A link never replaces a file: one already there must be these very bytes.
+    const linked = await fsp.link(path.join(dir, 'audio', f.name), to).then(() => true, (err: NodeJS.ErrnoException) => { if (err.code === 'EEXIST') return false; throw err; });
+    if (!linked && (await hashFile(to)).sha256 !== f.sha256) throw new Error(`${f.name} is already in the meeting's folder with other bytes`);
+  }
+  const audio = [...manifest.audio, ...adding];
+  const first = manifest.versions.find((v) => v.id === FIRST_VERSION);
+  const rebuilt = await rebuild(audio, path.join(folder.dir, FIRST_VERSION), folder.audioDir);
+  const originals = (first?.originals ?? []).map((o) => {
+    const c = rebuilt.find((x) => x.source.name === o.source.name && x.source.sha256 === o.source.sha256);
+    // The recording and its checked stretches, never the names: those given since stay as they are.
+    return o.from === null && c?.from && adding.some((a) => a.name === c.from!.name) ? { ...o, from: c.from, voices: c.voices } : o;
+  });
+  const names = new Set(adding.map((a) => a.name));
+  const next: FolderManifest = {
+    ...manifest,
+    versions: manifest.versions.map((v) => (v === first && first.originals ? { ...v, originals } : v)),
+    audio,
+    migration: { ...receipt, sources: [...receipt.sources, ...adding], skipped: receipt.skipped.filter((x) => !(names.has(x.name) && x.reason === 'no_room')) },
+  };
+  await writeManifest(folder, next);
+  await fsp.rm(path.join(folder.dir, PENDING), { force: true });
+  return [...names];
+}
+
+/** Renames a complete draft into place. Throws when a folder of that meeting appeared meanwhile: that one is left as it is. */
+export async function publishDraft(ws: string, id: string, draft: LegacyDraft): Promise<void> {
+  await fsp.rename(draft.dir, folderPath(ws, id));
+}
+
+/** Removes a draft that was not published. */
+export async function discardDraft(draft: LegacyDraft): Promise<void> {
+  await fsp.rm(draft.dir, { recursive: true, force: true });
+}
+
+/**
+ * The files an upgraded folder holds as its receipt lists them, or null when the receipt does not cover exactly its
+ * reviewed first version and its recordings (each name once). Reads nothing but meeting.json: the caller checks each
+ * entry against the update's records and the bytes on disk.
+ */
+export function receiptFiles(folder: Extract<FolderState, { state: 'ok' }>): { name: string; sha256: string; at: string }[] | null {
+  const receipt = folder.manifest.migration;
+  const first = folder.manifest.versions.find((v) => v.id === FIRST_VERSION);
+  if (!receipt || !first || first.made_from !== 'review' || !receipt.sources.length) return null;
+  const installed = [...first.files.map((f) => ({ ...f, at: path.join(folder.dir, FIRST_VERSION, f.name) })), ...folder.manifest.audio.map((f) => ({ ...f, at: path.join(folder.dir, 'audio', f.name) }))];
+  const key = (f: { name: string; sha256: string }) => `${f.name}\0${f.sha256}`;
+  const listed = new Set(receipt.sources.map(key));
+  const names = new Set(installed.map((f) => f.name));
+  if (listed.size !== receipt.sources.length || names.size !== installed.length || installed.length !== listed.size || !installed.every((f) => listed.has(key(f)))) return null;
+  return installed;
 }
 
 /**
@@ -668,7 +932,7 @@ export function handedRecording(speakers: HandoffMeeting | null | undefined, r: 
  * (`confirmed`), only when the record's evidence is this very transcript and no other recording shares it.
  * Suggestions: the open ones handed over for this very recording and transcript, only for labels the transcript has.
  */
-async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMeeting | null, listed: FolderVersion['files'], audio: FolderManifest['audio'], textDir: string, audioDir: string,
+export async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMeeting | null, listed: FolderVersion['files'], audio: FolderManifest['audio'], textDir: string, audioDir: string,
   confirmed: ConfirmedSpeakers | null = null): Promise<OriginalSpeakers[]> {
   const recordings = m.origin === 'digest' ? u.digest_meetings.find((d) => d.id === m.id)?.recordings ?? [] : [];
   const shared = sharedTranscripts(u);

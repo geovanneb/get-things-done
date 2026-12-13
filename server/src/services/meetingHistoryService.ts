@@ -1,12 +1,13 @@
 import * as path from 'path';
 import * as fsp from 'fs/promises';
-import { ContextUpdateService, readableText, AUDIO_EXTENSIONS, CORRECTION_KIND, type ContextUpdate, type MeetingRecord, type UpdateStatus } from './contextUpdateService';
+import { ContextUpdateService, keepsAudio, keptBeforeFolders, readableText, AUDIO_EXTENSIONS, CORRECTION_KIND, type ContextUpdate, type MeetingRecord, type UpdateStatus } from './contextUpdateService';
+import { nudgeLegacyUpgrade } from './legacyMeetingUpgrade';
 import { MeetingDigestService } from './meetingDigestService';
 import { heldMeetings, importedParts, isMeetingId, isMeetingText, QUEUED_MEETING_ID, recordedHash, retentionStart, reviewState, type HeldMeeting, type RecordLink, type ReviewState } from './meetingLibrary';
 import { fileInside, topLevelName, workspaceEntry } from '../utils/files';
 import { correctionChain, type ChainState, type CorrectionChain } from './meetingCorrections';
 import { MAX_CONVERT_BYTES, sha256 } from '../utils/transcript';
-import { meetingFiles, originalSeeds, plainFilesIn, type FolderState, type OriginalSpeakers, type SpeakersFailure } from './meetingFolder';
+import { meetingFiles, originalSeeds, plainFilesIn, type FolderState, type OriginalSpeakers, type SpeakersFailure, type UpgradeSkip } from './meetingFolder';
 import { chooseVersion, dismissOriginalSuggestion, nameOriginalSpeakers, openOriginalSuggestions, openSuggestions, readVersionFile, requestIdentity, requestTranscription, speakersAgainCheck } from './meetingVersions';
 import type { FolderVersion } from './meetingFolder';
 import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './speakerData';
@@ -147,6 +148,13 @@ export interface MeetingDetail {
    */
   voice_recordings: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   voice_recordings_removable: boolean;
+  /**
+   * A meeting kept before meeting folders: `pending` while the background job is still to give it its own folder (the
+   * old reader works meanwhile), `done` once it tried, with each file it left in the update and why, and `problem` when
+   * the meeting as a whole stayed as it was (`blocked`: a folder of it is there already and was left alone; `failed`:
+   * copying kept failing). `file` is the row of the Files tab it belongs to. Null for every other meeting.
+   */
+  upgrade: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; kind: UpgradeFileKind; reason: UpgradeSkip }[] } | null;
 }
 
 /**
@@ -398,6 +406,34 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 /** How many meetings' files the list checks at once. */
 const LIST_FILE_CHECKS = 8;
 
+/** What a file left by an upgrade is itself (not the row it is shown on): a readable copy is a transcript. */
+type UpgradeFileKind = 'transcript' | 'notes' | 'recording';
+function upgradeFileKind(u: ContextUpdate, file: string): UpgradeFileKind {
+  if (AUDIO_EXTENSIONS.has(path.extname(file).toLowerCase())) return 'recording';
+  if (path.extname(file).toLowerCase() === '.vtt' || u.transcripts.some((t) => t.file === file || t.source === file)) return 'transcript';
+  return 'notes';
+}
+
+/**
+ * Where the upgrade of a meeting kept before meeting folders stands (see MeetingDetail.upgrade). Opening a meeting that
+ * waits only asks the background job to do it next: the page never waits for a copy.
+ */
+function upgradeView(u: ContextUpdate, m: HeldMeeting, folder: Extract<FolderState, { state: 'ok' }> | null, deleted: boolean, rowOf: (file: string) => string): MeetingDetail['upgrade'] {
+  if (!keptBeforeFolders(u)) return null;
+  const receipt = folder?.manifest.migration;
+  const recorded = u.meeting_upgrades.find((x) => x.meeting === m.key);
+  if (receipt || recorded) {
+    // A recording waiting for room that the update no longer keeps will never come: not promised.
+    const skipped = (recorded?.skipped ?? receipt?.skipped ?? []).filter((x) => x.reason !== 'no_room' || keepsAudio(u)).map((x) => ({ file: rowOf(x.name), kind: upgradeFileKind(u, x.name), reason: x.reason }))
+      .filter((x, i, all) => all.findIndex((y) => y.file === x.file && y.kind === x.kind && y.reason === x.reason) === i);
+    const problem = recorded?.result === 'blocked' || recorded?.result === 'failed' ? recorded.result : null;
+    return { state: 'done', problem, skipped };
+  }
+  if (folder || deleted) return null;
+  nudgeLegacyUpgrade(m.id);
+  return { state: 'pending' };
+}
+
 export class MeetingHistoryService {
   /**
    * Every meeting held by a context update, newest first. Updates that cannot be read are left out, as in Context.
@@ -569,6 +605,8 @@ export class MeetingHistoryService {
         : update.status !== 'done' ? await reviewOriginals(workspace.getWorkspacePath(), update, meeting.id, { digestMoving: await contextUpdates.digestMovingIn(update.id) }) : [],
       voice_recordings: deleted ? [] : voiceRecordings,
       voice_recordings_removable: Boolean(folder && !deleted && voiceRecordings.some((v) => v.until)),
+      // A readable copy left out is shown on its original's row, as the Files tab lists it.
+      upgrade: upgradeView(update, meeting, folder, Boolean(deleted), (file) => (sources.some((s) => s.file === file) ? file : copies.get(file)?.source ?? file)),
     };
   }
 
