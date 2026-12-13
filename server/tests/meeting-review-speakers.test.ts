@@ -37,7 +37,7 @@ async function workspace(t: T, keepRecordings: boolean): Promise<string> {
     if (previous.models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = previous.models;
     await fsp.rm(dir, { recursive: true, force: true });
   });
-  for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models']) {
+  for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models', 'stakeholders/people']) {
     await fsp.mkdir(path.join(dir, d), { recursive: true });
   }
   await fsp.writeFile(path.join(dir, '.models', 'settings.json'), JSON.stringify({ keep_recordings: keepRecordings }));
