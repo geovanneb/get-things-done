@@ -99,7 +99,7 @@ async function queued(t: { after: (fn: () => Promise<void>) => void }) {
     if (previous.models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = previous.models;
     await fsp.rm(ws, { recursive: true, force: true });
   });
-  for (const d of ['tasks/active', 'context-updates', '.situation-board/routines']) await fsp.mkdir(path.join(ws, d), { recursive: true });
+  for (const d of ['tasks/active', 'context-updates', '.situation-board/routines', 'stakeholders/people']) await fsp.mkdir(path.join(ws, d), { recursive: true });
   const queue = new MeetingDigestService();
   const m = await queue.createMeeting({ title: 'Fictional weekly sync', meeting_date: '2026-11-02' });
   await queue.addFile(m.id, 'call.wav', silentWav(15));
@@ -226,7 +226,7 @@ async function reviewed(t: { after: (fn: () => Promise<void> | void) => void }, 
     if (previous.models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = previous.models;
     await fsp.rm(ws, { recursive: true, force: true });
   });
-  for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models']) await fsp.mkdir(path.join(ws, d), { recursive: true });
+  for (const d of ['tasks/active', 'tasks/archive', 'context-updates', '.situation-board/routines', '.situation-board/trash', '.models', 'stakeholders/people']) await fsp.mkdir(path.join(ws, d), { recursive: true });
   await fsp.writeFile(path.join(ws, '.models', 'settings.json'), JSON.stringify({ keep_recordings: options.keep ?? true }));
   await new SystemCleanupService().update({ meetings: { keep_text: true } });
   const queue = new MeetingDigestService();
