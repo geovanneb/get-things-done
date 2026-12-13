@@ -23,8 +23,9 @@ export type WorkerRequest =
   /**
    * Who spoke when in a whole recording. A job of its own: if it fails, the transcript does not. `identify`: also the
    * mean embedding of each voice's clean speech, to compare with remembered voices (Recognize known voices).
+   * `expected`: how many people the meeting expected (a count, never who), so joining may keep at most one more label.
    */
-  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean }
+  | { type: 'speakers'; wav: string; segmentation: string; embedding: string; threads: number; identify?: boolean; expected?: number }
   /** One embedding per stretch of a recording, to remember a voice the user named. Light: no transcription model. */
   | { type: 'embed'; wav: string; embedding: string; threads: number; intervals: Interval[] }
   /**
@@ -64,6 +65,8 @@ export type WorkerReply =
   /** A follow job's decoded part, with or without words: its own speech and the language it sounded like. */
   | { type: 'part'; start: number; end: number; detected: string | null }
   | { type: 'turns'; turns: SpeakerTurn[] }
+  /** A `speakers` job joined one voice heard twice (merge.ts, `heardTwice`): numbers only, logged by the dashboard. */
+  | { type: 'heard-twice'; similarity: number; overlap: number }
   /** A `speakers` job with `identify`: per diarized voice (as in `turns`), the mean embedding of its clean speech. */
   | { type: 'voices'; voices: HeardVoiceReply[] }
   /** A transcription with turns: which diarized voice became which `Speaker N` of the transcript, as [voice, N]. */

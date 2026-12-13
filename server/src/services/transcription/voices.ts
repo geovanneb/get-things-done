@@ -28,7 +28,8 @@ const EDGE_SECONDS = 0.2;
 export function cleanIntervals(turns: readonly SpeakerTurn[], voice: number, limits: { samples: number; seconds: number } = { samples: MAX_VOICE_SAMPLES, seconds: MAX_VOICE_SECONDS }): Interval[] {
   if (voice <= 0) return [];
   const pieces: Interval[] = [];
-  for (const turn of turns.filter((t) => t.speaker === voice)) {
+  // A turn joined to the voice only for the expected count is not a sample of it, but is still a sound beside it.
+  for (const turn of turns.filter((t) => t.speaker === voice && !t.unsure)) {
     let free: Interval[] = [{ start: turn.start + EDGE_SECONDS, end: turn.end - EDGE_SECONDS }];
     // Every other turn, also another of the same voice: two parts of one voice that were joined (merge.ts) and overlap
     // are still two sounds at once there.

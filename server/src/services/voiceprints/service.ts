@@ -421,23 +421,43 @@ export class VoiceprintService {
       const folder = await readFolder(this.workspace(), meetingId);
       if (folder.state !== 'ok') return [];
       const refs = new Set<string>(folder.manifest.versions.flatMap((v) => [...v.speakers?.names ?? [], ...(v.originals ?? []).flatMap((o) => o.names ?? [])].map((n) => n.ref).filter((r): r is string => Boolean(r))));
-      const all = await new ContextUpdateService().list();
-      const update = all.find((u) => u.id === folder.manifest.update_id);
-      const held = update ? heldMeetings(update).find((m) => m.id === meetingId) : undefined;
-      const original = held?.record ?? null;
+      const { update, held, record } = await this.folderRecord(folder.manifest.update_id, meetingId);
       // The reviewed version's names as the meeting page shows them: stored ones, and for an older version without
       // them, the names its update recorded for that very transcript (checked by hash and speaker labels).
       if (update && held) {
         for (const o of await originalsView(this.workspace(), folder, update, held).catch(() => [])) for (const n of o.names) if (n.ref) refs.add(n.ref);
       }
-      const chain = update && original ? correctionChain(meetingId, { update_id: update.id, record_id: original.id }, all) : null;
-      const record = chain?.head && chain.head.update_id !== update!.id ? chain.head_record : original;
       for (const p of record?.attendees ?? []) if (p.ref) refs.add(p.ref);
       for (const s of record?.speakers ?? []) if (s.person?.ref) refs.add(s.person.ref);
       return [...refs];
     } catch {
       return [];
     }
+  }
+
+  /** Who the record of a kept meeting lists as attendees, for how many speakers a Transcribe again expects. Empty when unknown. */
+  async attendeesForFolder(meetingId: string): Promise<{ ref: string | null; name: string }[]> {
+    try {
+      const folder = await readFolder(this.workspace(), meetingId);
+      if (folder.state !== 'ok') return [];
+      return (await this.folderRecord(folder.manifest.update_id, meetingId)).record?.attendees ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * A kept meeting's update, the meeting it holds, and its current record: a finished, confirmed correction's once one
+   * counts (as the meeting page shows it); a correction still open changes nothing.
+   */
+  private async folderRecord(updateId: string, meetingId: string) {
+    const all = await new ContextUpdateService().list();
+    const update = all.find((u) => u.id === updateId);
+    const held = update ? heldMeetings(update).find((m) => m.id === meetingId) : undefined;
+    const original = held?.record ?? null;
+    const chain = update && original ? correctionChain(meetingId, { update_id: update.id, record_id: original.id }, all) : null;
+    const record = chain?.head && chain.head.update_id !== update!.id ? chain.head_record : original;
+    return { update, held, record };
   }
 
   /** The stretches to keep for a transcript: times only, rounded, as the recording stores them. */
