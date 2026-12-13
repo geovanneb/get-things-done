@@ -12,6 +12,10 @@ import {
 import { CleanupRunResult, CleanupView, SYSTEM_CLEANUP_ID, SYSTEM_CLEANUP_TITLE, SystemCleanupService, parseSettings } from './systemCleanupService';
 import { DigestRunResult, DigestView, MEETING_DIGEST_ID, MEETING_DIGEST_TITLE, MeetingDigestService, type OneMeetingRun } from './meetingDigestService';
 import { MeetingTranscriptionService } from './meetingTranscription';
+import { sweepVoiceRecordings } from './voiceRecordings';
+
+/** How often recordings kept for voices are checked for their deadline, after the check at start. */
+const VOICE_SWEEP_MS = 10 * 60 * 1000;
 
 const workspaceService = new WorkspaceService();
 const taskService = new TaskService();
@@ -760,6 +764,10 @@ export class RoutineService {
     } catch (err) {
       if (trigger !== 'timer') console.error(`[routines] Meeting digest: ${(err as Error).message}`);
     }
+    // Recordings kept for a while to remember voices go once their time is up: at start, then every few minutes.
+    await sweepVoiceRecordings(new WorkspaceService().getWorkspacePath(), trigger === 'startup' ? 0 : VOICE_SWEEP_MS).catch((err: Error) => {
+      if (trigger !== 'timer') console.error(`[routines] Recordings kept for voices: ${err.message}`);
+    });
     // Recordings in the queue are transcribed whether or not the digest is switched on. The job runs in the
     // background: this only starts it (or puts back one left by a dashboard that is gone).
     await meetingTranscription.tick().catch((err: Error) => {

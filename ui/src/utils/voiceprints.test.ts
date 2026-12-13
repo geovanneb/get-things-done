@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { consentFor, speakerRows, speechLength, suggestedName, voiceTag } from './voiceprints';
+import { asksToKeepForVoices, consentFor, speakerRows, speechLength, suggestedName, voiceRecordingLine, voiceTag } from './voiceprints';
 import { translator } from '../../../server/src/i18n/messages';
 import { en } from '../../../server/src/i18n/en';
 import ja from '../../../server/src/i18n/ja';
@@ -155,3 +155,41 @@ for (const [catalog, locale, you] of [[en, 'en', 'you'], [catalogOf(ja), 'ja', '
   assert.equal(suggestedName(row.suggestion!, t('speakerNaming.you')), you, locale);
   assert.equal(suggestedName({ ref: 'STK-0002', name: 'Kim Park' }, t('speakerNaming.you')), 'Kim Park');
 }
+
+// Recordings kept for a while to remember voices: the earliest deadline while one is kept, else the last removal.
+assert.equal(voiceRecordingLine([]), null);
+assert.equal(voiceRecordingLine(undefined), null);
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: '2026-11-17T00:00:00.000Z', removed_at: null }]), { kind: 'kept', until: '2026-11-17T00:00:00.000Z', count: 2 });
+assert.deepEqual(voiceRecordingLine([{ until: '2026-11-20T00:00:00.000Z', removed_at: null }, { until: null, removed_at: '2026-11-10T00:00:00.000Z' }]), { kind: 'kept', until: '2026-11-20T00:00:00.000Z', count: 1 }, 'one still kept: the line says so');
+// Not kept for lack of room: said, rather than nothing.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: null, why: 'no_room' }]), { kind: 'no_room' });
+// Stopped (revoked) before its date: the server reports it removed, and the line never promises the date.
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-05T00:00:00.000Z', why: 'revoked' }]), { kind: 'removed', at: '2026-11-05T00:00:00.000Z' });
+assert.deepEqual(voiceRecordingLine([{ until: null, removed_at: '2026-11-10T00:00:00.000Z' }, { until: null, removed_at: '2026-11-12T00:00:00.000Z' }]), { kind: 'removed', at: '2026-11-12T00:00:00.000Z' });
+// Asked once: recognition on, Keep recordings off, not answered. A no (0) or a yes is an answer; older settings ask too.
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: null }), true);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 0 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: 14 }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: true, keep_recordings_for_voices: null }), false, 'kept for good already');
+assert.equal(asksToKeepForVoices({ recognize_voices: false, keep_recordings: false, keep_recordings_for_voices: null }), false);
+assert.equal(asksToKeepForVoices({ recognize_voices: true, keep_recordings: false }), false, 'a dashboard that does not know the choice never asks');
+console.log('recordings kept for voices: ok');
+
+// Days kept for voices are plural messages: one day and many read right in every language.
+for (const [catalog, locale, one, many] of [
+  [en, 'en', 'for 1 day ', 'for 30 days '],
+  [catalogOf(ja), 'ja', '1日間', '30日間'],
+  [catalogOf(es419), 'es-419', '1 día ', '30 días '],
+  [catalogOf(ptBR), 'pt-BR', '1 dia ', '30 dias '],
+] as const) {
+  const t = translator(catalog, locale);
+  for (const key of ['keepForVoices.question', 'keepForVoices.label'] as const) {
+    assert.ok(t(key, { count: 1 }).includes(one), `${locale}: ${key} for one day: ${t(key, { count: 1 })}`);
+    assert.ok(t(key, { count: 30 }).includes(many), `${locale}: ${key} for 30 days: ${t(key, { count: 30 })}`);
+  }
+  for (const key of ['keepForVoices.yes', 'keepForVoices.stayOnThisComputer', 'keepForVoices.onShort'] as const) {
+    assert.ok(t(key, { count: 1 }).includes('1') && !t(key, { count: 1 }).includes('{'), `${locale}: ${key}`);
+    if (locale !== 'ja') assert.notEqual(t(key, { count: 1 }).replace('1', 'N'), t(key, { count: 2 }).replace('2', 'N'), `${locale}: ${key} one and many differ`);
+  }
+}
+console.log('days kept for voices are plural: ok');

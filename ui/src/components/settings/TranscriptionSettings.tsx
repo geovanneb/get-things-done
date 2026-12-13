@@ -11,6 +11,7 @@ import { apiDelete, apiPost, apiPut } from '@/utils/api';
 import { useApi } from '@/hooks/useApi';
 import { useAppState } from '@/store';
 import type { Transcription, TranscriptionLanguage, TranscriptionModel } from '@/types';
+import { KeepForVoices } from './KeepForVoices';
 import { VoicesMovedPointer } from './VoiceSettings';
 
 const hintStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', margin: '4px 0 0' };
@@ -350,6 +351,8 @@ export default function TranscriptionSettings() {
         onToggle={(on) => void save({ speakers: on })} onAction={(action) => void act(data.speakers, action)} />
       {/* Recognize known voices and the remembered voices have their own part of Settings now. */}
       <VoicesMovedPointer />
+      {/* Keeping recordings a while for voices is a recordings choice, so it stays here beside Keep recordings. */}
+      <KeepForVoices settings={data.settings} onChanged={refetch} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <input type="checkbox" checked={data.settings.keep_recordings} disabled={saving}
