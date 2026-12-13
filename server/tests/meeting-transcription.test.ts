@@ -581,6 +581,28 @@ test('the page can read the transcript the server writes', () => {
   ], 'speakers too');
 });
 
+test('finding speakers is told how many people the queued meeting expected, a count only', async (t) => {
+  await workspace(t);
+  const queue = new MeetingDigestService();
+  const asked: (number | undefined)[] = [];
+  const settings = { model: 'whisper-large-v3-turbo', language: 'auto', speakers: true };
+  const models = { readSettings: async () => settings, installedPath: async () => '/fictional/model' } as unknown as TranscriptionModelService;
+  const engine = {
+    transcribeWithSpeakers: async (_wav: string, o: { expected?: number }) => { asked.push(o.expected); return { segments: [], seconds: 1, load_ms: 1, speaker_note: null, voices: [] }; },
+    transcribe: async () => { asked.push(-1); return { segments: [], seconds: 1, load_ms: 1 }; },
+  } as unknown as TranscriptionEngine;
+  const queued = async (participants?: { name: string; ref?: string }[]) => {
+    const m = await queue.createMeeting({ title: 'Workshop', meeting_date: '2026-10-30', ...(participants ? { participants } : {}) });
+    await queue.addFile(m.id, 'workshop.wav', silentWav());
+    await queue.queue(m.id);
+    await new MeetingTranscriptionService(queue, models, engine).tick();
+    await MeetingTranscriptionService.settled();
+  };
+  await queued([{ name: 'Kim Park', ref: 'STK-0002' }, { name: 'Lee Chan' }]);
+  await queued();
+  assert.deepEqual(asked, [3, undefined], 'two listed and the one recording; nobody listed: unknown');
+});
+
 test('speakers are marked in the transcript, and when finding them fails the transcript is still made', async (t) => {
   const ws = await workspace(t);
   const queue = new MeetingDigestService();

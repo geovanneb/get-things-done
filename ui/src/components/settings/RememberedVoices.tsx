@@ -75,6 +75,7 @@ export function RememberedVoices({ data, error, refetch }: { data: Voiceprints |
       <p style={hintStyle}>{t('rememberedVoices.short')}</p>
       <MoreInfo summary={t('rememberedVoices.more')}>
         <p>{t('rememberedVoices.suggestsASpeakerSName')}</p>
+        <p>{t('rememberedVoices.suggestionsGoWithTheDigest')}</p>
       </MoreInfo>
       {blocked && <p role="note" style={hintStyle}>{blocked} <Link to={settingsPath('speakers')} className="gtd-link">{t('rememberedVoices.openTranscription')}</Link></p>}
       {notice && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{notice}</Notice>}

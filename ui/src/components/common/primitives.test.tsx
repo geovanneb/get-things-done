@@ -1,7 +1,7 @@
 /**
  * Behaviour and accessibility of the shared primitives (docs/design-system.md).
  * Rendered to static HTML, so it runs in plain Node. Run with `npm run test:primitives --workspace=ui`.
- * Dialog focus and keyboard behaviour need a browser: see scripts/visual-check.mjs.
+ * Dialog focus and keyboard behaviour need a DOM: see the *.dom.test.tsx files and scripts/visual-check.mjs.
  */
 import { renderToStaticMarkup } from 'react-dom/server';
 import Button from './Button';
@@ -74,6 +74,7 @@ check('a field row uses the responsive row layout', row.includes('gtd-field-row'
 const critical = html(<Notice tone="critical" title="Could not save.">The server did not answer.</Notice>);
 check('a critical notice is announced at once', attr(critical, 'role') === 'alert');
 check('other notices are announced politely', attr(html(<Notice tone="info">Tip</Notice>), 'role') === 'status');
+check('a notice the page announces itself has no live role of its own', attr(html(<Notice tone="warning" announce={false}>Quiet</Notice>), 'role') === undefined);
 check('a notice has an icon, so tone is not shown by colour alone', /gtd-notice__icon" aria-hidden="true"><svg/.test(critical));
 
 // ---- Card, Page, Section ---------------------------------------------------

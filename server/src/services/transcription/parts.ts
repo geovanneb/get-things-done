@@ -53,7 +53,11 @@ export function splitAtChanges(part: Part, seconds: readonly number[], shortest 
  * Who spoke when, in seconds. `speaker` is 1 for the first voice of the recording, 2 for the next; 0 for a voice heard
  * too little to name. Its turns still mark where the voice changes, so its words are never put under someone else.
  */
-export interface SpeakerTurn { start: number; end: number; speaker: number }
+/**
+ * A turn of one voice. `unsure`: joined to its label only for the number of people expected (merge.ts): it keeps the
+ * label in the transcript, but is never a sample of that voice (voices.ts, `cleanIntervals`).
+ */
+export interface SpeakerTurn { start: number; end: number; speaker: number; unsure?: true }
 
 /** A voice heard for less than this in the whole recording is a sound, a cough or a click: it gets no label. */
 const LEAST_SPEECH = 2;
