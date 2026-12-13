@@ -1,4 +1,4 @@
-import type { QueuedMeeting, SpeakerName, SpeakerSuggestion } from '@/types';
+import type { QueuedMeeting, RecordingState, SpeakerName, SpeakerSuggestion } from '@/types';
 
 /** `speaker`: `Speaker 2`, a label for one recording, when the part is clearly one voice. */
 export interface TranscriptPart { time: string; speaker?: string; text: string }
@@ -14,6 +14,70 @@ export interface Readable {
   modelSha?: string | null;
   /** The labels with speech of their own, whose voice can be remembered. */
   rememberable?: string[];
+}
+
+/**
+ * One text that can be read of a meeting in the queue, named by its own file (`key`): a recording's final transcript,
+ * its live draft, or a transcript or notes added as a file. A recording whose accurate pass stopped part way keeps both
+ * its partial transcript and its live draft, each its own source, so the user can read both before choosing.
+ */
+export interface QueuedSource {
+  key: string; kind: 'final' | 'draft' | 'file'; recording: string | null;
+  /** Where its reader loads it from: that very file. */
+  url: string;
+}
+
+const TEXT_FILE = /\.(vtt|txt|md|docx)$/i;
+
+/** What can be read of a meeting in the queue, in order: each recording's final transcript, then its live draft. */
+export function queuedSources(meeting: QueuedMeeting): QueuedSource[] {
+  const transcriptUrl = (file: string) => `/api/meeting-queue/${meeting.id}/transcripts/${encodeURIComponent(file)}`;
+  return meeting.files.flatMap((f): QueuedSource[] => {
+    const r = f.recording;
+    if (r) {
+      return [
+        ...(r.transcript && r.transcript_sha256 ? [{ key: r.transcript, kind: 'final' as const, recording: f.name, url: transcriptUrl(r.transcript) }] : []),
+        ...(r.draft ? [{ key: r.draft.transcript, kind: 'draft' as const, recording: f.name, url: transcriptUrl(r.draft.transcript) }] : []),
+      ];
+    }
+    const transcriptOfRecording = meeting.files.some((o) => o.recording?.transcript === f.name || o.recording?.draft?.transcript === f.name);
+    return TEXT_FILE.test(f.name) && !transcriptOfRecording
+      ? [{ key: f.name, kind: 'file', recording: null, url: `/api/meetings/${meeting.id}/text/${encodeURIComponent(f.name)}` }] : [];
+  });
+}
+
+/**
+ * The source to open for `file` (a search hit's or a Read it button's): that very transcript, or else the first one
+ * of a recording named so (a link from before sources were named by their file).
+ */
+export function queuedSourceFor<S extends QueuedSource>(sources: S[], file: string | null | undefined): S | undefined {
+  if (!file) return undefined;
+  return sources.find((s) => s.key === file) ?? sources.find((s) => s.recording === file);
+}
+
+/**
+ * What a Read it button of recording `file` opens: its final (or partial) transcript, or its live draft, by the
+ * transcript's own file; the recording's name when that text is not there (the reader then opens its first text).
+ */
+export function readKey(file: string, r: Pick<RecordingState, 'transcript' | 'draft'> | undefined, kind: 'final' | 'draft'): string {
+  return (kind === 'draft' ? r?.draft?.transcript : r?.transcript) ?? file;
+}
+
+/** The source the reader is on: its file, and its recording, so it stays on that recording when the file goes. */
+export interface PickedSource { key: string; recording: string | null }
+
+/** What the reader picks for `file` (a search hit's ?file=, or what a Read it button passes). */
+export function pickSource(sources: QueuedSource[], file: string | null | undefined): PickedSource | null {
+  const s = queuedSourceFor(sources, file);
+  return s ? { key: s.key, recording: s.recording } : null;
+}
+
+/**
+ * The source to show for what was picked: that very file; when it is gone (the live draft dropped once the accurate
+ * transcript was made or chosen), the same recording's text; else the first.
+ */
+export function shownSource<S extends QueuedSource>(sources: S[], picked: PickedSource | null): S | undefined {
+  return (picked && (sources.find((s) => s.key === picked.key) ?? (picked.recording ? sources.find((s) => s.recording === picked.recording) : undefined))) ?? sources[0];
 }
 
 /** What can be read of a meeting: of `file`, or of its first recording with something to read. */

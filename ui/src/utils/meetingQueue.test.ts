@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { RECORDING_ELSEWHERE_MS, hasOpenRecording, matching, meetingPeriod, newestFirst, recheckIn, recordingElsewhere, visibleMeetings } from './meetingQueue';
+import { RECORDING_ELSEWHERE_MS, hasOpenRecording, matching, meetingPeriod, newestFirst, recheckIn, recordingElsewhere, switchModel, visibleMeetings } from './meetingQueue';
 import type { QueuedMeeting } from '@/types';
 
 const meeting = (id: string, date: string, extra: Partial<QueuedMeeting> = {}) =>
@@ -78,4 +78,23 @@ assert.equal(recheckIn([at('2026-10-31T10:00:00.000Z')], t0 + 30_000), null, 'ex
 assert.equal(recheckIn([meeting('none', '2026-10-31')], t0), null);
 assert.equal(hasOpenRecording([meeting('none', '2026-10-31')]), false);
 assert.equal(hasOpenRecording([at('2026-12-01T10:00:00.000Z')]), true, 'an interrupted recording is still open: the queue keeps being asked');
+
+// "Use <model>" is offered only where the server's retry takes it: the chosen model downloaded, running as itself here,
+// and not what the recording waits for already.
+{
+  const GPU = 'whisper-large-v3-turbo-gpu';
+  const CPU = 'whisper-large-v3-turbo';
+  const SV = 'sensevoice-2024-07-17';
+  const fixedToGpu = { status: 'pending', target: { model: GPU, language: 'ja' } } as const;
+  const unverified = { [GPU]: CPU };
+  assert.equal(switchModel(fixedToGpu, [GPU, SV], unverified, SV), SV, 'a GPU target waiting for its missing CPU counterpart can switch');
+  assert.equal(switchModel(fixedToGpu, [GPU, SV], unverified, GPU), null, 'never to a GPU model that runs as its missing CPU counterpart (the server refuses it)');
+  assert.equal(switchModel({ status: 'pending' }, [GPU], unverified, GPU), null, 'an upload waiting for the chosen GPU model: nothing else to offer');
+  assert.equal(switchModel(fixedToGpu, [GPU], unverified, SV), null, 'not a model that is not downloaded');
+  assert.equal(switchModel(fixedToGpu, [GPU, SV], {}, SV), null, 'a verified GPU model is downloaded: nothing waits');
+  assert.equal(switchModel({ status: 'failed', target: { model: CPU, language: 'auto' } }, [SV], {}, SV), null, 'only a recording that waits');
+  assert.equal(switchModel({ status: 'pending', target: { model: CPU, language: 'auto' } }, [SV, GPU], { [GPU]: GPU }, GPU), GPU, 'a GPU model verified here runs as itself');
+  assert.equal(switchModel(fixedToGpu, null, unverified, SV), null, 'the downloaded models not known yet');
+}
+
 console.log('meeting queue: ok');
