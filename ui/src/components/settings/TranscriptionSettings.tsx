@@ -11,7 +11,7 @@ import { apiDelete, apiPost, apiPut } from '@/utils/api';
 import { useApi } from '@/hooks/useApi';
 import { useAppState } from '@/store';
 import type { Transcription, TranscriptionLanguage, TranscriptionModel } from '@/types';
-import { RememberedVoices } from './RememberedVoices';
+import { VoicesMovedPointer } from './VoiceSettings';
 
 const hintStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', margin: '4px 0 0' };
 
@@ -166,7 +166,8 @@ function SpeakerDetection({ speakers, enabled, saving, downloading, onToggle, on
   const d = speakers.download;
   const running = d?.status === 'downloading' || d?.status === 'verifying' || d?.status === 'queued';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
+    // A link target (/settings/speakers): what Recognize known voices in Settings > Voices needs first.
+    <div id="speakers" tabIndex={-1} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
       {speakers.installed
         ? (
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
@@ -347,7 +348,8 @@ export default function TranscriptionSettings() {
       })()}
       <SpeakerDetection speakers={data.speakers} enabled={data.settings.speakers} saving={saving} downloading={downloading}
         onToggle={(on) => void save({ speakers: on })} onAction={(action) => void act(data.speakers, action)} />
-      <RememberedVoices on={data.settings.recognize_voices === true} speakersOn={data.settings.speakers} saving={saving} onToggle={(on) => void save({ recognize_voices: on })} />
+      {/* Recognize known voices and the remembered voices have their own part of Settings now. */}
+      <VoicesMovedPointer />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <input type="checkbox" checked={data.settings.keep_recordings} disabled={saving}
