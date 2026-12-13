@@ -318,7 +318,7 @@ async function transcribedMeeting(t: { after: (fn: () => Promise<void>) => void 
     if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH; else process.env.ESB_WORKSPACE_PATH = previous;
     if (models === undefined) delete process.env.ESB_MODELS_PATH; else process.env.ESB_MODELS_PATH = models;
   });
-  for (const d of ['tasks/active', 'context-updates', '.situation-board/routines']) await fsp.mkdir(path.join(ws, d), { recursive: true });
+  for (const d of ['tasks/active', 'context-updates', '.situation-board/routines', 'stakeholders/people']) await fsp.mkdir(path.join(ws, d), { recursive: true });
   const queue = new MeetingDigestService();
   const m = await queue.createMeeting({ title: 'Fictional weekly sync', meeting_date: '2026-11-02', participants: [{ name: 'Kim Park', ref: 'STK-0002' }] });
   await queue.addFile(m.id, 'call.wav', silentWav());
@@ -531,6 +531,7 @@ test('a Transcribe again version keeps its own speakers, named through the meeti
   const ws = await tmp(t, 'gtd-ws-');
   const id = 'MQ-2026-0042';
   const dir = path.join(ws, 'meetings', id);
+  await fsp.mkdir(path.join(ws, 'stakeholders', 'people'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'v1'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
   const { createHash } = await import('node:crypto');
@@ -596,6 +597,7 @@ async function reviewedOriginals(t: { after: (fn: () => Promise<void>) => void }
   const ws = await tmp(t, 'gtd-ws-');
   const id = 'MQ-2026-0051';
   const dir = path.join(ws, 'meetings', id);
+  await fsp.mkdir(path.join(ws, 'stakeholders', 'people'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'v1'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
   const { createHash } = await import('node:crypto');
@@ -739,6 +741,7 @@ test('clearing a recording without kept audio never takes the voice its twin rec
   const ws = await tmp(t, 'gtd-ws-');
   const id = 'MQ-2026-0052';
   const dir = path.join(ws, 'meetings', id);
+  await fsp.mkdir(path.join(ws, 'stakeholders', 'people'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'v1'), { recursive: true });
   await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
   const { createHash } = await import('node:crypto');
@@ -940,4 +943,171 @@ test('real model: a remembered voice is suggested again, and a voice never remem
   const found = suggestSpeakers(heard, [{ ref: 'STK-0001', centroid: print, seconds: 30 }], new Set(['STK-0001']));
   assert.deepEqual(found.map((s) => [s.label, s.ref]), [[english.label, 'STK-0001']], 'the English voice, and only it');
   console.log(`[real model] remembered voice ${found[0]!.score}; voice never remembered ${cosine(print, japanese.centroid!).toFixed(2)}`);
+});
+
+// ---- voices to learn -------------------------------------------------------------------------------------------
+
+/** One more queued, transcribed recording whose Speaker 1 speaks alone, named as `names` says. */
+async function queuedRecording(queue: MeetingDigestService, title: string, date: string, names: Record<string, { name: string; ref?: string }>) {
+  const m = await queue.createMeeting({ title, meeting_date: date });
+  await queue.addFile(m.id, 'call.wav', silentWav(1));
+  await queue.addFile(m.id, 'call.transcript.md', Buffer.from(`[00:00:00 → 00:00:05] Speaker 1\n  Words of ${title}.\n\n[00:00:05 → 00:00:09] Speaker 2\n  More words.\n`));
+  const sha = (await queue.loadMeeting(m.id)).files.find((f) => f.name === 'call.transcript.md')!.sha256;
+  await queue.withQueue(async () => {
+    const meeting = await queue.loadMeeting(m.id);
+    meeting.files.find((f) => f.name === 'call.wav')!.recording = {
+      status: 'done', transcript: 'call.transcript.md', transcript_sha256: sha, seconds: 9,
+      speaker_voices: { transcript_sha256: sha, voices: [{ label: 'Speaker 1', intervals: [[0.2, 1.9]], seconds: 1.7 }, { label: 'Speaker 2', intervals: [[5.2, 6.9]], seconds: 1.7 }] },
+      speaker_names: { transcript_sha256: sha, names: Object.entries(names).map(([label, n]) => ({ label, ...n })) },
+    };
+    await queue.saveMeeting(meeting);
+  });
+  return { id: m.id, sha, src: { kind: 'queue' as const, meeting: m.id, file: 'call.wav', transcript_sha256: sha } };
+}
+
+test('voices to learn: a person named on a recording with clean speech, until their voice is remembered', async (t) => {
+  const { ws, queue, id, sha } = await transcribedMeeting(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws, async () => []);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  const src = { kind: 'queue' as const, meeting: id, file: 'call.wav', transcript_sha256: sha };
+  const listed = async () => (await service.toLearn()).items.map((i) => [i.ref, i.label]);
+
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [] }, 'nobody named yet');
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Sam Rot' } } });
+  assert.deepEqual(await listed(), [], 'a typed name is not a person whose voice can be remembered');
+
+  // Kim speaks alone in Speaker 1; Jo's Speaker 2 has no clean speech: only Kim, bound to this very source.
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' }, 'Speaker 2': { name: 'Jo Lin', ref: 'STK-0003' } } });
+  const view = await service.toLearn();
+  assert.equal(view.items.length, 1);
+  assert.deepEqual(view.items[0], {
+    ref: 'STK-0002', name: 'Kim Park', meeting: id, title: 'Fictional weekly sync', meeting_date: '2026-11-02',
+    source: src, label: 'Speaker 1', seconds: 1.7, audio_file: 'call.wav', transcript_file: 'call.transcript.md', others: 0, adding: false, seconds_needed: null,
+  });
+  assert.equal(f.calls.length, 0, 'no recording was read');
+
+  // Recognition off: nothing to learn.
+  const off = fakes(ws, { enabled: false });
+  assert.deepEqual(await new VoiceprintService(store, off.engine, off.models, queue, f.stakeholders, () => ws, async () => []).toLearn(), { enabled: false, items: [] });
+
+  // The recording is gone: nothing could be remembered from it, so it is not offered.
+  const folder = await queue.meetingFolder(id);
+  await fsp.rename(path.join(folder, 'call.wav'), path.join(folder, 'call.wav.away'));
+  assert.deepEqual(await listed(), []);
+  await fsp.rename(path.join(folder, 'call.wav.away'), path.join(folder, 'call.wav'));
+  // Nor when the transcript named is gone, or another text took its name: its first words and Listen would not be its own.
+  const text = path.join(folder, 'call.transcript.md');
+  const original = await fsp.readFile(text);
+  await fsp.rm(text);
+  assert.deepEqual(await listed(), [], 'transcript missing');
+  await fsp.writeFile(text, '[00:00:00 → 00:00:05] Speaker 1\n  Other words.\n');
+  assert.deepEqual(await listed(), [], 'another text under the same name');
+  await fsp.writeFile(text, original);
+  assert.deepEqual(await listed(), [['STK-0002', 'Speaker 1']]);
+
+  // Held by a digest being made: not listed, and a row still open is refused, saving nothing.
+  const reserved = Object.assign(Object.create(queue) as MeetingDigestService, { reserved: async () => [id] });
+  const held = new VoiceprintService(store, f.engine, f.models, reserved, f.stakeholders, () => ws, async () => []);
+  assert.deepEqual((await held.toLearn()).items, []);
+  await assert.rejects(held.remember({ source: src, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /digest is being made/);
+  assert.deepEqual(await store.list(ws), []);
+  // Reserved while the voice was being read: the save is refused under the store's lock.
+  let hold = false;
+  const late = Object.assign(Object.create(queue) as MeetingDigestService, { reserved: async () => (hold ? [id] : []) });
+  const racing = new VoiceprintService(store, { embed: async (_w: string, intervals: unknown[]) => { hold = true; return intervals.map(() => voice(1)); } } as unknown as TranscriptionEngine, f.models, late, f.stakeholders, () => ws, async () => []);
+  await assert.rejects(racing.remember({ source: src, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' }), /name changed/);
+  assert.deepEqual(await store.list(ws), [], 'nothing saved');
+
+  // Remembered with the same request the row sends: this recording taught the voice, so the pair is gone.
+  const item = (await service.toLearn()).items[0]!;
+  await service.remember({ source: item.source, label: item.label, consent: true, consent_ref: item.ref });
+  assert.deepEqual(await listed(), []);
+});
+
+test('voices to learn: a short voice is finished from meetings named before it, until it is ready', async (t) => {
+  const { ws, queue, id, sha } = await transcribedMeeting(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws, async () => []);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } } });
+  const older = await queuedRecording(queue, 'Fictional kickoff', '2026-10-20', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+
+  const first = (await service.toLearn()).items;
+  assert.deepEqual(first.map((i) => [i.meeting, i.others, i.adding]), [[id, 1, false]], 'the newest meeting, and one more');
+  await service.remember({ source: first[0]!.source, label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+
+  // 1.7 s is too little to suggest Kim: the older meeting, named before, finishes the voice, without asking again.
+  const next = (await service.toLearn()).items;
+  assert.deepEqual(next.map((i) => [i.meeting, i.others, i.adding, i.seconds_needed]), [[older.id, 0, true, 8.3]]);
+  await service.remember({ source: next[0]!.source, label: 'Speaker 1' });
+  assert.deepEqual((await service.toLearn()).items, [], 'both recordings taught the voice');
+
+  // A third recording named before: offered while the voice is short, not once it is ready.
+  const third = await queuedRecording(queue, 'Fictional retro', '2026-10-10', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  assert.deepEqual((await service.toLearn()).items.map((i) => i.meeting), [third.id]);
+  await store.addSample(ws, { ref: 'STK-0002', name: 'Kim Park', model: VOICE_MODEL, consent: null, expect: await store.snapshot(ws, 'STK-0002'), stillConfirmed: async () => true, sample: sample('MQ-2026-0090') });
+  assert.deepEqual((await service.toLearn()).items, [], 'ready: later namings teach it by themselves');
+});
+
+test('voices to learn: one person\'s many recordings never crowd out the others, and counts are whole', async (t) => {
+  const { ws, queue } = await transcribedMeeting(t);
+  const f = fakes(ws);
+  const service = new VoiceprintService(new VoiceprintStore(() => path.join(ws, '.private-voices')), f.engine, f.models, queue, f.stakeholders, () => ws, async () => []);
+  for (let i = 1; i <= 21; i++) await queuedRecording(queue, `Fictional standup ${i}`, `2026-11-${String(i + 5).padStart(2, '0')}`, { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await queuedRecording(queue, 'Fictional planning', '2026-11-01', { 'Speaker 2': { name: 'Jo Lin', ref: 'STK-0003' } });
+  const items = (await service.toLearn()).items;
+  assert.deepEqual(items.map((i) => [i.ref, i.title, i.others]), [['STK-0002', 'Fictional standup 21', 20], ['STK-0003', 'Fictional planning', 0]]);
+});
+
+test('voices to learn: a kept meeting\'s recordings, one item per person, never a deleted meeting', async (t) => {
+  const { ws, id, dir, src, name } = await reviewedOriginals(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes(ws);
+  let deleted: { at: string; by: 'user'; in_trash: boolean } | null = null;
+  const held = async () => [{ id, title: 'Fictional review', meeting_date: '2026-11-01', linkable: true, deleted }];
+  const empty = { readQueue: async () => ({ meetings: [], problems: [] }), reserved: async () => [] } as unknown as MeetingDigestService;
+  const service = new VoiceprintService(store, f.engine, f.models, empty, f.stakeholders, () => ws, held);
+
+  assert.deepEqual((await service.toLearn()).items, []);
+  await name('a', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  await name('b', { 'Speaker 1': { name: 'Jo Lin', ref: 'STK-0003' } });
+  const items = (await service.toLearn()).items;
+  assert.deepEqual(items.map((i) => [i.ref, i.source]), [['STK-0002', src('a')], ['STK-0003', src('b')]]);
+  assert.deepEqual(items.map((i) => [i.audio_file, i.transcript_file]), [[`${id}-a.wav`, null], [`${id}-b.wav`, null]]);
+
+  // Recording b's audio is not kept any more: only a is left.
+  await fsp.rm(path.join(dir, 'audio', `${id}-b.wav`));
+  assert.deepEqual((await service.toLearn()).items.map((i) => i.ref), ['STK-0002']);
+
+  // Remembered from a: gone. A meeting in the trash names nothing.
+  await service.remember({ source: src('a'), label: 'Speaker 1', consent: true, consent_ref: 'STK-0002' });
+  assert.deepEqual((await service.toLearn()).items, []);
+  await store.forget(ws, 'STK-0002');
+  assert.equal((await service.toLearn()).items.length, 1);
+  deleted = { at: '2026-11-03T00:00:00.000Z', by: 'user', in_trash: true };
+  assert.deepEqual((await service.toLearn()).items, []);
+});
+
+test('voices to learn is read only: a workspace without a people folder gets none made', async (t) => {
+  const ws = await tmp(t, 'gtd-ws-');
+  const previous = process.env.ESB_WORKSPACE_PATH;
+  process.env.ESB_WORKSPACE_PATH = ws;
+  t.after(() => { if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH; else process.env.ESB_WORKSPACE_PATH = previous; });
+  const f = fakes(ws);
+  const empty = { readQueue: async () => ({ meetings: [], problems: [] }), reserved: async () => [] } as unknown as MeetingDigestService;
+  const before = await fsp.readdir(ws, { recursive: true });
+  const service = new VoiceprintService(new VoiceprintStore(() => path.join(ws, '.private-voices')), f.engine, f.models, empty, undefined, () => ws, async () => []);
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [] });
+  assert.deepEqual(await fsp.readdir(ws, { recursive: true }), before, 'nothing was made in the workspace');
+});
+
+test('the consent the dashboard shows in every language is the wording the server records', async () => {
+  const { en } = await import('../src/i18n/en');
+  const { CONSENT_VERSION, consentText } = await import('../src/services/voiceprints/store');
+  // The dashboard translates version 1 (LOCALIZED_CONSENT_VERSION in ui/src/utils/voiceprints.ts); a new wording needs new translations.
+  assert.equal(CONSENT_VERSION, 1);
+  assert.equal(en['speakerNaming.personAgreed'], consentText('{person}'));
 });

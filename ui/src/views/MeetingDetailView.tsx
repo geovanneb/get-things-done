@@ -28,13 +28,13 @@ import { useApi } from '@/hooks/useApi';
 import { useNotify } from '@/hooks/useNotify';
 import { useAppDispatch, useDataVersion } from '@/store';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/utils/api';
-import { historyProcessing, historyReview, meetingRows, queueProcessing, transcribeLine, type QueueFacts, type RowStatus, type StatusTone } from '@/utils/meetingHistory';
+import { historyProcessing, historyReview, meetingCleanup, meetingRows, queueProcessing, transcribeLine, type QueueFacts, type RowStatus, type StatusTone } from '@/utils/meetingHistory';
 import { meetingNextStep, tasksFromMeeting, type DigestFacts } from '@/utils/meetingNextStep';
 import { MeetingNextStep } from '@/components/meetings/MeetingNextStep';
 import { meetingActionDraft } from '@/utils/meetingAction';
 import { joinNames } from '@/utils/meetingParticipants';
 import { meetingPeriod } from '@/utils/meetingQueue';
-import { transcriptOnItsWay } from '@/utils/transcriptReading';
+import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
 import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
@@ -48,7 +48,6 @@ export interface MeetingsOutlet {
 
 type MeetingTab = 'transcript' | 'record' | 'tasks' | 'files';
 const BADGE: Record<StatusTone, string> = { critical: 'error', info: 'info', warning: 'warning', accent: 'accent-subtle', muted: 'muted', success: 'success' };
-const TEXT = /\.(vtt|txt|md|docx)$/i;
 /** A recording of a meeting, to play: the server sends only audio files of that meeting. */
 const audioUrl = (meeting: string, file: string) => `/api/meetings/${encodeURIComponent(meeting)}/audio/${encodeURIComponent(file)}`;
 /** A file of the meeting as it is, wherever it is kept now: in its own folder or still in its update. */
@@ -204,26 +203,27 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
   };
   const processing = queueProcessing(m, facts);
   const next = meetingNextStep({ queued: m }, { ...facts, digest: digestFacts(job), queue: job.queue });
-  // What can be read: each recording's transcript (or its live draft), and transcripts or notes added as files.
-  const sources = m.files.flatMap((f): { key: string; label: string; url: string; text: string; names: Record<string, string>; audio?: { url: string; label: string } }[] => {
+  // What can be read: each recording's transcript and its live draft (both, when the accurate one stopped part way),
+  // and transcripts or notes added as files. Each is named by its own file, so a search hit or Read it opens that one.
+  const sources = queuedSources(m).map((s): QueuedSource & { label: string; names: Record<string, string>; audio?: { url: string; label: string } } => {
+    const f = m.files.find((x) => x.name === (s.recording ?? s.key))!;
     const r = f.recording;
+    if (!s.recording || !r) return { ...s, label: s.key, names: {} };
     // The recording is in the queue until its digest takes it, so it can always be played with its transcript.
     const audio = { url: audioUrl(m.id, f.name), label: t('meetingDetail.recording', { name: f.name }) };
-    if (r?.transcript && r.transcript_sha256) {
-      const names = r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
-      return [{ key: f.name, label: t('meetingDetail.transcript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.transcript)}`, text: r.transcript, names: Object.fromEntries(names.map((n) => [n.label, n.name])), audio }];
-    }
-    if (r?.draft) return [{ key: f.name, label: t('meetingDetail.liveTranscript', { name: f.name }), url: `/api/meeting-queue/${m.id}/transcripts/${encodeURIComponent(r.draft.transcript)}`, text: r.draft.transcript, names: {}, audio }];
-    if (!r && TEXT.test(f.name) && !m.files.some((o) => o.recording?.transcript === f.name || o.recording?.draft?.transcript === f.name)) {
-      return [{ key: f.name, label: f.name, url: `/api/meetings/${m.id}/text/${encodeURIComponent(f.name)}`, text: f.name, names: {} }];
-    }
-    return [];
+    const named = s.kind === 'final' && r.speaker_names && r.speaker_names.transcript_sha256 === r.transcript_sha256 ? r.speaker_names.names : [];
+    return {
+      ...s, audio, names: Object.fromEntries(named.map((n) => [n.label, n.name])),
+      // A final transcript that stopped part way says so: it is what the user compares with the live one.
+      label: s.kind === 'draft' ? t('meetingDetail.liveTranscript', { name: f.name })
+        : r.status === 'partial' ? t('meetingDetail.partialTranscript', { name: f.name }) : t('meetingDetail.transcript', { name: f.name }),
+    };
   });
   // Found by a search: open the file it was found in, with the words to find.
   const [params] = useSearchParams();
   const found = params.get('find') ?? '';
-  const [picked, setPicked] = useState<string>(() => sources.find((s) => s.text === params.get('file'))?.key ?? '');
-  const shown = sources.find((s) => s.key === picked) ?? sources[0];
+  const [picked, setPicked] = useState<PickedSource | null>(() => pickSource(sources, params.get('file')));
+  const shown = shownSource(sources, picked);
   const recorded = m.files.some((f) => f.recording);
   const transcribed = m.files.filter((f) => f.recording).every((f) => f.recording!.status === 'done' || (f.recording!.status === 'partial' && f.recording!.accepted));
   const period = meetingPeriod(m);
@@ -231,12 +231,12 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
   // The speakers of the recording's final transcript: named here, in the panel or on a line of the transcript, with
   // suggestions from remembered voices. Its labels are those of the transcript text once verified (its hash); the
   // voices only say which can be remembered. A live draft, notes and added files are only read.
-  const naming = shown ? queueNaming(m, shown.key) : null;
+  const naming = shown?.kind === 'final' && shown.recording ? queueNaming(m, shown.recording) : null;
   const text = shown ? <MeetingText key={shown.url} url={shown.url} names={shown.names} initialFind={found} {...(shown.audio ? { audio: shown.audio } : {})} /> : null;
 
   const main = tab === 'transcript' ? (
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
-      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={setPicked} />
+      <SourcePicker sources={sources} value={shown?.key ?? ''} onChange={(key) => setPicked(pickSource(sources, key))} />
       {naming && text ? (
         <SpeakerNamingProvider key={namingSourceKey(naming.source)} source={naming.source}
           transcriptUrl={shown?.url} {...(shown?.audio ? { audioUrl: shown.audio.url } : {})}
@@ -260,7 +260,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
     </div>
   ) : (
     <QueuedMeetingActions meeting={m} job={job} onChanged={onChanged} onRemoved={() => { onChanged(); onClose(); }}
-      onRead={(file) => { setPicked(file); setTab('transcript'); }} />
+      onRead={(file) => { setPicked(pickSource(sources, file)); setTab('transcript'); }} />
   );
 
   const aside = (
@@ -345,6 +345,23 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     setBusy(true);
     try { await fn(); notify.success(done); changed(); } catch (err) { notify.error(err, failed); } finally { setBusy(false); }
   };
+  // Stop or Dismiss only the request this page shows: one stopped and asked for again in another window meanwhile is
+  // left alone, and the page looks again.
+  const stopTranscription = async () => {
+    const shownRequest = data.transcription?.request;
+    const said = data.transcription?.status === 'failed' ? t('meetingVersions.dismissed') : t('meetingVersions.stoppedNothingKept');
+    setBusy(true);
+    try {
+      await apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions${shownRequest ? `?request=${encodeURIComponent(shownRequest)}` : ''}`);
+      notify.success(said);
+      changed();
+    } catch (err) {
+      if ((err as { code?: string }).code === 'stale_request') notify.warning(t('meetingVersions.changedInAnotherWindow'));
+      else notify.error(err, t('meetingVersions.couldNotStop'));
+      // Whatever changed meanwhile (another window stopped it, or it ended), the page looks again.
+      if ((err as { status?: number }).status === 409) changed();
+    } finally { setBusy(false); }
+  };
   const done = h.update.status === 'done';
   const canDelete = done && h.has_text && !h.deleted;
   const readable = sources.filter((s) => s.readable && s.present);
@@ -382,11 +399,12 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     // The same conversion as in Context > Updates: a draft task the user checks before creating it.
     dispatch({ type: 'OPEN_NEW_TASK_DRAFT', payload: meetingActionDraft({ id: recordOwner }, r, item, owner) });
   };
+  // No date while something keeps it: its update's kept files, or this meeting's own Keep.
+  const cleanupFacts = meetingCleanup(h, outlet.retention);
   const keptUntil = (() => {
-    const r = outlet.retention;
-    if (!done || !h.has_text || h.kept || !r?.keep_text || !r.enabled || !h.retention_start) return null;
-    const [y, m, d] = h.retention_start.split('-').map(Number);
-    return new Date(y!, m! - 1, d! + r.days).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    if (!cleanupFacts.until) return null;
+    const [y, m, d] = cleanupFacts.until.split('-').map(Number);
+    return new Date(y!, m! - 1, d!).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
   })();
 
   const remove = async () => {
@@ -434,7 +452,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
     <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
       {trashNotice}
       <TranscriptionNotice detail={data} names={modelNames} busy={busy}
-        onStop={() => void run(() => apiDelete(`/api/meetings/${encodeURIComponent(h.id)}/transcriptions`), data.transcription?.status === 'failed' ? 'Dismissed.' : 'Stopped. Nothing of it was kept.', 'Could not stop it. Try again.')} />
+        onStop={() => void stopTranscription()} />
       {tab === 'transcript' && (shown ? (
         <>
           <SourcePicker sources={readable.map((s) => ({ key: s.file, label: s.kind === 'recording' ? t('meetingDetail.transcript', { name: s.name }) : s.name }))} value={shown.file} onChange={setPicked} />
@@ -594,10 +612,10 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
       ]} />
       <VersionsSection detail={data} names={modelNames} busy={busy}
         onChoose={(version) => void run(() => apiPut(`/api/meetings/${encodeURIComponent(h.id)}/version`, { version }).then(() => undefined), version === 'v1' ? 'The reviewed transcript is in use again.' : `Version ${version.slice(1)} is in use.`, 'Could not change the version. Try again.')} />
-      {done && h.has_text && !h.deleted && (
+      {done && h.has_files && !h.deleted && (
         <section aria-label={t('meetingDetail.keep')} style={{ marginBottom: 'var(--space-5)' }}>
-          <Checkbox checked={h.kept} disabled={busy} label={t('meetingDetail.keepThisMeeting')}
-            description={t('meetingDetail.systemCleanupNeverMovesIt')}
+          <Checkbox checked={h.kept} disabled={busy || cleanupFacts.protectedBy === 'update_files'} label={t('meetingDetail.keepThisMeeting')}
+            description={cleanupFacts.protectedBy === 'update_files' ? t('meetingDetail.itsUpdateKeepsAllIts', { update_id: h.update_id }) : t('meetingDetail.systemCleanupNeverMovesIt')}
             onChange={(keep) => void run(() => apiPut(`/api/meetings/${h.id}/keep`, { keep }).then(() => undefined), keep ? 'System cleanup will keep this meeting.' : 'System cleanup may remove this meeting again.', 'Could not change this. Try again.')} />
         </section>
       )}
@@ -618,7 +636,7 @@ function HeldMeetingBody({ id, outlet, onClose, frame }: { id: string; outlet: M
           row={meetingRows([], [h], heldFacts)[0]!} meetingId={h.id} tasks={tasksFromMeeting(h.id, record, tasks)}
           onFiles={() => setTab('files')} onChanged={changed} />}
         actions={<>
-          {h.has_text && !h.deleted && <OpenMeetingFolder id={h.id} />}
+          {h.has_files && !h.deleted && <OpenMeetingFolder id={h.id} />}
           {canDelete && <IconButton label={t('meetingDetail.deleteMeeting')} icon={icons.trash} tone="danger" outline disabled={busy} onClick={() => void remove()} />}
           <IconButton label={t('meetingDetail.closeMeeting')} icon={icons.close} onClick={onClose} />
         </>} />

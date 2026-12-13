@@ -31,6 +31,41 @@ name is worse than none, because it would land quietly in records, tasks and del
 
 Stakeholders with a remembered voice carry a **Voice remembered** tag in the list and on their page.
 
+### Voices to learn
+
+While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, and in Settings right under
+Recognize known voices) lists people named in recent meetings whose voice can be learned there: one row per person,
+from their newest such meeting ("also in 2 other meetings"), with **Listen** and **Remember voice** (the same consent
+dialog), or **Add this meeting to their voice** for a voice remembered with too little speech (no consent asked again,
+with the seconds it still needs). The row acts only once its transcript was read and verified, so the voice can be
+checked first; otherwise it points to the meeting. A voice learned leaves the list. **Not now** hides a person, per
+workspace and in this browser, until a newer meeting of theirs comes in (the same recording moved, transcribed again,
+or an older one coming first never brings them back). The rows share one read of the people and voices, and one clip
+plays at a time. The card shows nothing when there is nothing to learn.
+
+`GET /api/voiceprints/to-learn` lists one item per person (at most 20, those with the newest meetings first), from
+their newest recording where all of these hold, so that Remember voice would be accepted there, and counts the other
+meetings that qualify too:
+
+- the person is a stakeholder (or `me`) named on that transcript; a typed name never counts;
+- the transcript can still be named: a queued recording's final transcript (present on disk with the hash its names
+  were given on) of a meeting no digest holds, or, for a kept meeting that is not deleted, the current Transcribe again
+  version's speakers or a recording's original transcript that the current version shows (the source is the same one
+  the meeting page's naming sends);
+- the recording is still there (listed and present; never read), and the speaker has clean speech of their own;
+- no sample of the person's voice came from that meeting's same recording;
+- the person has no remembered voice yet (a first voice, with their consent), or one with too little speech to suggest
+  their name (`adding: true`, with `seconds_needed`): the row then reads **Add this meeting to Kim Park's voice** and
+  asks no consent again, as for any later confirmation. A ready voice learns from each later naming by itself, and a
+  damaged voice or one made with another speaker model is never listed.
+
+Remember voice from a queued recording is refused while a digest is being made from its meeting, also when the digest
+starts while the voice is being read (checked again under the store's lock, before saving).
+
+It reads the queue, the meetings list and each meeting's folder manifest (and an original's transcript, to check its
+labels, as Remember does), and changes nothing. Each row reuses that meeting's own naming row, bound to its source,
+so the stale-write checks and consent are the same path as on the meeting page.
+
 ## Where voices are kept
 
 ```

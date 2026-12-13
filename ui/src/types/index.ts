@@ -1001,6 +1001,34 @@ export interface Voiceprints {
   moved: { key: string; workspace: string; prints: { ref: string; name: string }[] }[];
 }
 
+/**
+ * A person named in recent meetings whose voice can be learned there, from their newest such recording
+ * (GET /api/voiceprints/to-learn). `source` and `label` are exactly what that transcript's naming sends.
+ */
+export interface VoiceToLearn {
+  ref: string;
+  name: string;
+  meeting: string;
+  title: string;
+  meeting_date: string;
+  source: VoiceSource;
+  label: string;
+  seconds: number;
+  /** The recording, to listen to; a kept meeting's text is read through it too. */
+  audio_file: string;
+  /** A queued recording's transcript file; null for a kept meeting. */
+  transcript_file: string | null;
+  /** Other meetings the same voice could be learned from. */
+  others: number;
+  /** Adds to a voice remembered with too little speech (no consent asked again); false: a first voice. */
+  adding: boolean;
+  /** For an addition: seconds of clear speech still needed before the name is suggested. */
+  seconds_needed: number | null;
+}
+
+/** GET /api/voiceprints/to-learn */
+export interface VoicesToLearn { enabled: boolean; items: VoiceToLearn[] }
+
 /** The transcription this dashboard is running; `done` and `total` are seconds of audio. */
 /** The step a transcription is in; only `transcribing` has `done` and `total`, seconds of audio. */
 export type TranscriptionPhase = 'converting' | 'speakers' | 'loading' | 'transcribing';
@@ -1196,9 +1224,14 @@ export interface HistoryMeeting {
   /** The versions of the record, once a correction exists; null while there is only the original. */
   correction?: { state: 'original' | 'corrected' | 'conflict' | 'broken'; head_at: string | null; original: { update_id: string; record_id: string }; open: string[]; head_changed?: boolean } | null;
   kept: boolean;
+  /** Its update keeps all its original files (Keep the original files): System cleanup leaves the meeting alone. */
+  update_keeps_files: boolean;
   deleted: { at: string; by: 'user' | 'system-cleanup'; in_trash: boolean } | null;
   retention_start: string;
+  /** A transcript or notes of it is on this computer now. */
   has_text: boolean;
+  /** Any file of it is on this computer now, a recording alone included: Open folder has something to show. */
+  has_files: boolean;
 }
 
 export interface MeetingSource {
@@ -1231,7 +1264,7 @@ export interface MeetingDetail {
   /** The versions of its text, when it has a folder of its own: the reviewed one (`v1`) and any made by Transcribe again. */
   versions: { id: string; at: string; made_from: 'review' | 'transcription' | 'correction'; model: string | null; correction: string | null; current: boolean; speakers?: VersionSpeakers | null }[];
   /** Transcribe again: waiting, running or failed; null when none. */
-  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null } | null;
+  transcription: { file: string; model: string; status: 'pending' | 'running' | 'failed'; error: string | null; started_at: string | null; request: string } | null;
   /** The speakers of each recording's original transcript in the reviewed version. Absent from older dashboards. */
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */

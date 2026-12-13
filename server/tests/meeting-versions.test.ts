@@ -471,3 +471,102 @@ test('a confirmation left open for a Transcribe again that ended never stops the
   await MeetingTranscriptionService.settled();
   assert.deepEqual(calls, ['again', a, b], 'A ran once, to the end');
 });
+
+test('a stale Dismiss from another window never clears the replacement Transcribe again', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, engine(speaks([])).engine).tick();
+  await MeetingTranscriptionService.settled();
+  // Window A shows the failed request, with the identity it sends back on Dismiss.
+  const shown = (await history.detail('MQ-2026-0003')).transcription;
+  assert.equal(shown?.status, 'failed');
+  assert.equal(shown?.request, requestIdentity((await manifest(ws)).transcribe!));
+  // Window B dismisses it and asks again.
+  await cancelTranscription(ws, 'MQ-2026-0003', shown!.request);
+  await ask(ws, 'sense-voice');
+  // Window A's old Dismiss arrives: refused as stale, and the new request still waits.
+  await assert.rejects(cancelTranscription(ws, 'MQ-2026-0003', shown!.request),
+    (err: { statusCode?: number; details?: { code?: string } }) => err.statusCode === 409 && err.details?.code === 'stale_request');
+  const m = await manifest(ws);
+  assert.deepEqual([m.transcribe?.status, m.transcribe?.model], ['pending', 'sense-voice']);
+  // Stopping the request the page now shows still works.
+  await cancelTranscription(ws, 'MQ-2026-0003', (await history.detail('MQ-2026-0003')).transcription!.request);
+  assert.equal((await manifest(ws)).transcribe, undefined);
+});
+
+test('a Dismiss of a request already dismissed in another window is refused as stale, so the page looks again', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, engine(speaks([])).engine).tick();
+  await MeetingTranscriptionService.settled();
+  const shown = (await history.detail('MQ-2026-0003')).transcription!;
+  await cancelTranscription(ws, 'MQ-2026-0003', shown.request);
+  await assert.rejects(cancelTranscription(ws, 'MQ-2026-0003', shown.request),
+    (err: { statusCode?: number; details?: { code?: string } }) => err.statusCode === 409 && err.details?.code === 'stale_request');
+  // Without a request (an older page), the plain answer as before.
+  await assert.rejects(cancelTranscription(ws, 'MQ-2026-0003'), (err: { statusCode?: number; details?: unknown }) => err.statusCode === 409 && err.details === undefined);
+});
+
+test('a stale Stop never aborts the replacement running in this dashboard, which still becomes a version', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  await new MeetingTranscriptionService(new MeetingDigestService(), models, engine(speaks([])).engine).tick();
+  await MeetingTranscriptionService.settled();
+  const old = (await history.detail('MQ-2026-0003')).transcription!.request;
+  await cancelTranscription(ws, 'MQ-2026-0003', old);
+  await ask(ws);
+  // The replacement runs here, held until released.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => { started = resolve; });
+  let aborted = false;
+  const service = new MeetingTranscriptionService(new MeetingDigestService(), models, engine(async (_wav, o) => {
+    o.signal?.addEventListener('abort', () => { aborted = true; });
+    started();
+    await held;
+    const s = { start: 0, end: 1.5, text: 'Fictional replacement words.' };
+    o.onSegment?.(s);
+    return { segments: [s], seconds: 10, load_ms: 5 };
+  }).engine);
+  await service.tick();
+  await running;
+  try {
+    assert.equal((await manifest(ws)).transcribe?.status, 'running');
+    await assert.rejects(service.stopFolder('MQ-2026-0003', old),
+      (err: { statusCode?: number; details?: { code?: string } }) => err.statusCode === 409 && err.details?.code === 'stale_request');
+    assert.equal(aborted, false, 'the running job goes on');
+  } finally { release(); }
+  await MeetingTranscriptionService.settled();
+  const m = await manifest(ws);
+  assert.equal(m.transcribe, undefined);
+  assert.deepEqual(m.versions.map((v) => v.id), ['v1', 'v2'], 'the replacement became a version');
+});
+
+test('Stop and Dismiss over HTTP: one request identity only, a stale one is a 409 stale_request', async (t) => {
+  const ws = await workspace(t);
+  await reviewed(ws);
+  await ask(ws);
+  const { default: meetingsRouter } = await import('../src/routes/meetings');
+  const { errorHandler } = await import('../src/middleware/errorHandler');
+  const express = (await import('express')).default;
+  const app = express();
+  app.use(express.json());
+  app.use('/api/meetings', meetingsRouter);
+  app.use(errorHandler);
+  const listener = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => listener.once('listening', resolve));
+  t.after(() => listener.close());
+  const base = `http://127.0.0.1:${(listener.address() as import('node:net').AddressInfo).port}/api/meetings/MQ-2026-0003/transcriptions`;
+  const current = requestIdentity((await manifest(ws)).transcribe!);
+  assert.equal((await fetch(`${base}?request=a&request=b`, { method: 'DELETE' })).status, 400, 'a repeated request is refused');
+  const stale = await fetch(`${base}?request=not-this-one`, { method: 'DELETE' });
+  assert.equal(stale.status, 409);
+  assert.equal(((await stale.json()) as { details?: { code?: string } }).details?.code, 'stale_request');
+  assert.equal((await manifest(ws)).transcribe?.status, 'pending', 'nothing stopped');
+  assert.equal((await fetch(`${base}?request=${encodeURIComponent(current)}`, { method: 'DELETE' })).status, 204);
+  assert.equal((await manifest(ws)).transcribe, undefined);
+});

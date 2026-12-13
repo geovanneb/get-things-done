@@ -10,6 +10,13 @@ minor versions may include breaking changes.
 
 ### Added
 
+- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and in Settings under Recognize
+  known voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
+  their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
+  voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
+  little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
+  consent asked again), with the seconds still needed. Only meetings whose recording and transcript are still here and
+  where the person spoke on their own are listed. New `GET /api/voiceprints/to-learn`.
 - **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
   is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
   (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same
@@ -42,6 +49,26 @@ minor versions may include breaking changes.
 - Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
   replaced, when it suggests remembered voices. A correction still open changes nothing. Everyone named in the
   reviewed transcript still counts, also in an older one whose names were kept only with its update.
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
+  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
+- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart.** When a GPU model is not
+  verified on this computer, the recording waits for its CPU counterpart; switching to the downloaded model offered
+  for it was refused. It now waits with the new model and keeps its spoken language, and the switch is offered only
+  for a model that can really be used here.
+- **A live transcript can be read beside a partial one.** When the accurate transcript stopped part way and the live
+  one was kept, the meeting's Transcript tab now lists both, the partial one named as such. Each has its own **Read
+  it** button, and a search hit opens that very text, so you can compare them before choosing.
+- **A meeting in the trash stays restorable until System cleanup deletes it for good.** With the Trash rule on, System
+  cleanup no longer deletes a deleted meeting's files behind its back while Meetings still offers **Restore**: a
+  meeting's files leave the trash only through the meeting, never before its 30 days in the trash, and the cleanup
+  preview lists such a meeting once, not twice.
+- **Meetings protected by their update's kept files no longer show a cleanup date.** A meeting whose update keeps its
+  original files shows no **Kept until** date, and its **Keep this meeting** option says that the update's kept files
+  protect it until they are released.
+- **The Meetings list says what is really still on this computer.** Whether a meeting's transcript is still kept is
+  read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
+  recording left, never for one with nothing left.
 
 ## [1.1.0] - 2026-12-11
 

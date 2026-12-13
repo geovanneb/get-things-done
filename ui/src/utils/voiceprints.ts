@@ -1,4 +1,5 @@
 import { tr } from '@/i18n/current';
+import type { MessageKey, Translate } from '../../../server/src/i18n/messages';
 import type { OriginalSpeakers, RememberedVoice, SpeakerName, SpeakerSuggestion, Stakeholder } from '@/types';
 
 /**
@@ -49,6 +50,37 @@ export function voiceTag(v: Pick<RememberedVoice, 'damaged' | 'stakeholder' | 's
 
 /** The consent wording for one person (the server sends it with `{person}` for the name). */
 export const consentFor = (text: string, person: string): string => text.split('{person}').join(person);
+
+/** The consent wording this dashboard has in every language; the server's own text is shown for any other version. */
+export const LOCALIZED_CONSENT_VERSION = 1;
+
+/**
+ * What the consent box says: the person agreeing, in the viewer's language, for the wording the server asks
+ * (`consentVersion`), so its meaning is the one recorded; a newer wording than this dashboard knows is shown as sent.
+ */
+export function consentWording({ me, person, consentText, consentVersion, t }: {
+  me: boolean; person: string; consentText: string; consentVersion: number;
+  t: (key: 'speakerNaming.iAgreeThatMyVoice' | 'speakerNaming.personAgreed', vars?: { person: string }) => string;
+}): string {
+  if (me) return t('speakerNaming.iAgreeThatMyVoice');
+  return consentVersion === LOCALIZED_CONSENT_VERSION ? t('speakerNaming.personAgreed', { person }) : consentFor(consentText, person);
+}
+
+/**
+ * The words for controls and checks about one named person. The viewer's own row has its own sentences ("your
+ * voice", "Check this is you"): a localized "You" in a name slot reads "You's voice" or "comprueba que es Tú".
+ */
+export function personWords(t: Translate, who: { me: boolean; name: string }) {
+  return {
+    addToVoice: who.me ? t('voicesToLearn.addToYourVoice') : t('voicesToLearn.addToVoice', { name: who.name }),
+    notNowFor: who.me ? t('voicesToLearn.notNowForYou') : t('voicesToLearn.notNowFor', { name: who.name }),
+    rememberTheVoiceOf: who.me ? t('speakerNaming.rememberTheVoiceOfYou') : t('speakerNaming.rememberTheVoiceOf', { name: who.name }),
+    /** The check before remembering a voice, for `rich` (`{strong}`, `{words}`, and `{person}` when not yours). */
+    checkKey: (said: boolean): MessageKey => who.me
+      ? (said ? 'speakerNaming.checkFromSaidYou' : 'speakerNaming.checkFromYou')
+      : (said ? 'speakerNaming.checkFromSaid' : 'speakerNaming.checkFrom'),
+  };
+}
 
 /** How much speech, for people: "45 s", "2 min 5 s". */
 export function speechLength(seconds: number): string {
