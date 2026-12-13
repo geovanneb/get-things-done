@@ -196,7 +196,7 @@ export class VoiceprintService {
     const meetings = new Map<string, { title: string; meeting_date: string }>();
     if (print?.samples.length) {
       for (const m of (await this.queue.readQueue().catch(() => ({ meetings: [] as QueuedMeeting[] }))).meetings) meetings.set(m.id, { title: m.title, meeting_date: m.meeting_date });
-      for (const m of await new MeetingHistoryService().list().catch(() => [])) if (m.linkable) meetings.set(m.id, { title: m.title, meeting_date: m.meeting_date });
+      for (const m of await new MeetingHistoryService().list({ files: false }).catch(() => [])) if (m.linkable) meetings.set(m.id, { title: m.title, meeting_date: m.meeting_date });
     }
     const samples = (print?.samples ?? []).map((s): SampleView => ({
       key: sampleKey(s.source), meeting: s.source.meeting, title: meetings.get(s.source.meeting)?.title ?? null, meeting_date: meetings.get(s.source.meeting)?.meeting_date ?? null,
