@@ -17,7 +17,7 @@ every shared component with its variants and states, in the current theme.
 | Showcase | `ui/src/views/DesignSystemView.tsx` (`/design-system`) |
 | Static checks and their exceptions | `scripts/check-design.mjs`, `scripts/design-baseline.json` |
 | Browser checks and screenshot baselines | `scripts/visual-check.mjs`, `ui/visual-baselines/<platform>/` |
-| Component tests | `ui/src/components/common/primitives.test.tsx` |
+| Component tests | `ui/src/components/common/primitives.test.tsx` (static HTML), `ui/src/**/*.dom.test.tsx` (in a DOM) |
 
 Components are styled inline with tokens, as in the rest of the app. The primitives use classes
 from `primitives.css` only where inline styles cannot work: hover, active, focus and disabled
@@ -211,6 +211,7 @@ from code, the Setup flow (outside the app shell), the Context split view and th
 | --- | --- | --- |
 | `npm run test:design` | Static rules over `ui/src`: no literal colours, font sizes or z-index; only the four weights; no browser `alert`/`confirm`; no `<style>` tags; no extra `h1`; no hand-built modal; no removed focus outline; every view inside `<Page>`. Ratchet rules: JavaScript hover handlers, numeric radii, hand-made banners, raw buttons and hand-made card surfaces may not grow past `scripts/design-baseline.json`. | `npm test`, CI |
 | `npm run test:primitives --workspace=ui` | Behaviour and accessibility of the primitives (names, labels, roles, busy and invalid states, heading levels). | `npm test`, CI |
+| `npm run test:dom --workspace=ui` | In a DOM in plain Node (happy-dom): dialogs and popovers take focus, close on Escape and give focus back; tab arrow keys; a speaker label opens its popover. | `npm test`, CI |
 | `npm run test:visual` | In a browser, on a seeded demo workspace: every page at 390, 768 and 1280px in both themes has no sideways scroll, one `h1`, labelled fields and named buttons, and no page errors; dialog focus and Escape, tab arrow keys; screenshots of stable screens (showcase, templates, stakeholders, profile) in light and dark against `ui/visual-baselines/<platform>/`. | CI job "Design (browser)" |
 | `npm run design:baseline` | Records the ratchet counts after you remove legacy patterns. Never run it to make room for new ones. | by hand |
 
@@ -223,6 +224,36 @@ comparison after the full behavior suite passes; combine it with `--update` only
 Screenshots differ by operating system, so baselines are per platform; where none exist yet (CI on
 Linux, until a maintainer records them with `--update` on that platform), the screenshots are kept
 as a CI artifact for review and only the behaviour checks decide.
+
+### Testing behaviour in a DOM
+
+Static HTML (`renderToStaticMarkup`) shows names, roles and states, but nothing happens in it: no
+clicks, focus or keys. For that, a test renders into a DOM in plain Node with `ui/src/test/dom.ts`
+(happy-dom; no browser, no build). Name the file `<Thing>.dom.test.tsx` next to the component and
+add it to `test:dom` in `ui/package.json`.
+
+```tsx
+import { allByRole, byLabel, cleanup, click, press, render } from '@/test/dom'; // first import
+import Thing from './Thing';
+
+await render(<Thing />);
+await click(byLabel('Name speaker'));       // pointer down, focus, click
+check('it opens a dialog', allByRole('dialog').length === 1);
+await press('Escape');                      // on whatever has focus
+check('focus goes back', document.activeElement === byLabel('Name speaker'));
+await cleanup();
+```
+
+- Import `@/test/dom` before any component: it sets up the DOM before React DOM loads.
+- Find elements by what a person or screen reader meets, not by class names: `byLabel` (an
+  `aria-label`, or the text of a button, link or tab without one) and `allByRole` (a `role`
+  attribute). They do not compute full accessible names, so also check the element's kind when it
+  matters (`picker instanceof HTMLSelectElement`).
+- `cleanup()` unmounts, empties the page and puts the real `fetch` back after `fakeFetch`.
+- Fake the server with `fakeFetch({ '/api/path': json })`; use fictional data only.
+- Check that the test fails when the behaviour breaks: break it once by hand before you commit.
+- Layout is not computed in a DOM (sizes and positions are 0): placement, scrolling and
+  visibility stay with `test:visual`.
 
 **Still manual**: colour contrast of new token values, screen-reader wording, zoom to 200%, and
 judging whether a new screen reads well. The pull-request checklist asks for these.
