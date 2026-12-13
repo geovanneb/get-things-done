@@ -737,6 +737,8 @@ export interface ContextUpdate {
   keep_meeting_text?: boolean;
   /** Set by the dashboard: once done, its meetings' kept text (and recordings) live in their folders under meetings/. */
   meeting_folders?: boolean;
+  /** Set by the dashboard: meetings kept before meeting folders that got their own folder later, in the background. */
+  meeting_upgrades?: { meeting: string; at: string; result: 'installed' | 'nothing' | 'blocked' | 'failed'; skipped: { name: string; reason: MeetingUpgradeSkip }[] }[];
   /** Set by the dashboard on a digest made with Keep recordings on. */
   keep_recordings?: boolean;
   /** Who opened it: 'system-cleanup' for the weekly memory review, null for an import. */
@@ -1313,7 +1315,15 @@ export interface MeetingDetail {
   voice_recordings?: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   /** Remove now can remove the ones still kept. */
   voice_recordings_removable?: boolean;
+  /**
+   * A meeting kept before meeting folders: `pending` while the dashboard gives it its own folder in the background,
+   * `done` once it tried, with the Files rows it left as they were and why. Null (or absent) for every other meeting.
+   */
+  upgrade?: { state: 'pending' } | { state: 'done'; problem: 'blocked' | 'failed' | null; skipped: { file: string; kind?: 'transcript' | 'notes' | 'recording'; reason: MeetingUpgradeSkip }[] } | null;
 }
+
+/** Why a file was left in its update when an older meeting got its own folder. */
+export type MeetingUpgradeSkip = 'changed' | 'unverified' | 'shared' | 'unsafe' | 'no_room' | 'stopped';
 
 /** For a task made from a meeting action item: what the record says about it now, versus when the task was made. */
 export interface ActionNotice {

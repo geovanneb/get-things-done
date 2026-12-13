@@ -42,6 +42,32 @@ A meeting's files live in one of two places, and every reader asks `meetingFiles
   and checked against the hash the update recorded) and renamed into place only when complete; the files leave
   `materials/` only after that, so a crash leaves a copy in one place or both, never in neither.
   A folder of another update, or one whose `meeting.json` cannot be read, is never used.
+- Every update this version finishes or approves gets `meeting_layout: folders`, kept text or not. Only an update
+  without it and without `meeting_folders`, with meeting text kept, counts as kept before meeting folders; one that kept
+  only its files is left as it is (no copy that releasing its files would leave behind). Recordings are copied only while
+  the update keeps recordings (its files or Keep recordings), checked when planning and again when publishing.
+- Meetings kept before meeting folders get theirs in the background (`legacyMeetingUpgrade.ts`, on the routine
+  scheduler's tick, one meeting at a time; opening such a meeting only asks for it to be next). Only files the meeting
+  owns alone, that are ordinary files of `materials/` and match the one hash the update recorded for them, are
+  **copied** (never linked or moved) through the same draft-and-rename writer; recordings only while the disk keeps
+  room to spare (`utils/diskSpace.ts`), else the text alone. `meeting.json` carries a `migration` receipt (meeting,
+  update, copied files and hashes, files left and why), and `meeting_upgrades` in `update.md` records each outcome
+  once. The update keeps `meeting_folders` unset and its `materials/` exactly as they were, so pinned paths keep
+  working; a meeting in the trash or deleted for good is left alone. Copying runs with no lock held; the rename
+  happens under the corrections lock and the update's queue (the order trash, restore, purge and release use) only
+  after the same choice, made afresh, matches what was copied from the very same files. A folder counts as upgraded
+  only with a receipt that covers exactly its first version and recordings; any other folder there is `blocked`, left
+  as it is, and the meeting is read from its update. A failed attempt is retried no sooner than five minutes later,
+  three times at most, counted in `.situation-board/legacy-meeting-upgrades.json` so a restart neither forgets nor
+  repeats them. A recording left out for lack of room is copied later, at the lowest priority, once there is room,
+  with the same checks (the choice made again under the locks, the copy added under the folder's lock, the receipt
+  extended; the recording is named in `.pending-audio.json` before it is linked in without replacing anything, so a
+  stop half way is settled, and a copy never listed is removed). Recovery checks every receipt entry against the update's
+  own ownership and recorded hash, never the receipt alone; the receipt is also kept in `.upgrade-receipt.json`, which
+  older dashboards do not rewrite. Speakers handed over by the digest are kept while a recording waits, and their
+  stretches are checked again when it is added. A copy that keeps failing is `stopped`. While an upgraded meeting is in
+  the trash, what of it stayed in its update goes to the trash inside its folder (`update-files/`) and comes back with
+  it. The retry ledger is changed under a short lock, key by key.
 
 `meetings/` is private: git-ignored, never task input unless a task's pinned sources name a file
 in it, and never part of anything shared. "Task input" is what the dashboard packages and what the
