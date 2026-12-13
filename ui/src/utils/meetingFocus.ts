@@ -11,6 +11,21 @@ export function meetingReviewHref(updateId: string, meetingId: string): string {
 }
 
 /**
+ * Where a meeting record's "Names on the transcript" opens: the page of the queued meeting the record is certainly
+ * about, where its recordings' speakers are named for reading and remembering voices (while the update waits for review
+ * too). Null when the record's meeting is not certain, not from the meeting queue, has no recording, its id is not
+ * final, or its update is done and the meeting got no folder (its page has nothing to name then).
+ */
+export function nameSpeakersHref(meetings: readonly HeldMeetingView[], recordIndex: number, status: string): string | null {
+  const held = meetings.filter((m) => m.record_index === recordIndex);
+  if (held.length !== 1) return null;
+  const m = held[0]!;
+  if (!m.linkable || !m.recorded || !/^MQ-\d{4}-\d{4}$/.test(m.id)) return null;
+  if (status === 'done' && !m.has_folder) return null;
+  return `/meetings/${encodeURIComponent(m.id)}`;
+}
+
+/**
  * The meeting a link asks for, by its place in the update's own order; null for a missing, malformed or unknown id, and
  * for a meeting whose id is not final (`linkable: false`: a record-only meeting while its update is in review, whose
  * record id a new analysis may give to another meeting). Those links open the whole review instead.

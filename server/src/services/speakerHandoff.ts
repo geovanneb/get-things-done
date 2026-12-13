@@ -23,6 +23,9 @@ import { parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, type Sp
  * - Written by the digest from the copy it pinned when it chose the meetings, before they leave the queue: a retry
  *   keeps what matches that copy and replaces only what differs from it or is missing.
  * - Read when a meeting's folder is written, and checked there against the files actually copied (meetingFolder.ts).
+ * - Changed by the user during the review (reviewSpeakers.ts): the names of one recording, under the update's lock,
+ *   while the update is not done and the digest has finished moving its meetings in. Those names win at installation
+ *   as the queue's names do; a recording named only then is added with no stretches.
  * - Retired once every meeting in it has its folder, or will never get one; it goes with the update when that is deleted.
  * - Bounded: a digest holds at most 20 meetings of at most 10 files each; the stretches are capped as the queue caps them.
  */
@@ -183,4 +186,31 @@ export async function retireHandoff(ws: string, updateId: string, settled: (meet
   if (left.length === handoff.meetings.length) return;
   if (!left.length) await fsp.rm(file, { force: true });
   else await atomicWrite(file, `${JSON.stringify({ ...handoff, meetings: left })}\n`);
+}
+
+/**
+ * Puts one recording of one meeting in the handoff as given, replacing the entry for the same recording (by its name as
+ * queued) and keeping everything else. Unlike writeHandoff, a recording with no names stays: a name taken back during
+ * the review must not come back from the queue's names at installation. The caller holds the update's lock. A handoff
+ * that cannot be trusted is refused, never written over: it may be repaired.
+ */
+export async function putHandoffRecording(ws: string, updateId: string, meeting: string, recording: HandoffRecording): Promise<void> {
+  const found = await handoffState(ws, updateId);
+  if (found.state === 'damaged') throw new Error(`The speakers file of ${updateId} cannot be read`);
+  const have = found.state === 'ok' ? found.handoff.meetings : [];
+  const entry = have.find((m) => m.meeting === meeting);
+  if (!entry && have.length >= MAX_MEETINGS) throw new Error('The speakers of this digest are too many to hand over');
+  const recordings = entry ? entry.recordings.filter((r) => r.source.name !== recording.source.name) : [];
+  if (recordings.length >= MAX_RECORDINGS) throw new Error('This meeting has too many recordings to hand over');
+  const at = entry ? entry.recordings.findIndex((r) => r.source.name === recording.source.name) : -1;
+  // In its place when it was there, so a reload lists the recordings in the same order.
+  const next = at >= 0 ? entry!.recordings.map((r, i) => (i === at ? recording : r)) : [...recordings, recording];
+  const meetings = entry ? have.map((m) => (m.meeting === meeting ? { meeting, recordings: next } : m)) : [...have, { meeting, recordings: next }];
+  const file = await handoffPath(ws, updateId);
+  if (!file) throw new Error(`The folder of ${updateId} is not there`);
+  const content = JSON.stringify({ schema: 1, update_id: updateId, meetings } satisfies Handoff);
+  if (Buffer.byteLength(content) > MAX_BYTES) throw new Error('The speakers of this digest are too many to hand over');
+  await atomicWrite(file, `${content}\n`);
+  const check = (await readHandoff(ws, updateId))?.meetings.find((m) => m.meeting === meeting)?.recordings.find((r) => r.source.name === recording.source.name);
+  if (!check || JSON.stringify(check.names) !== JSON.stringify(recording.names)) throw new Error(`The speakers of ${updateId} could not be saved`);
 }

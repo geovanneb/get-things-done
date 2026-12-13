@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, openAcrossUpdate, proposalMeetings, proposalsByMeeting } from './meetingFocus';
+import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, nameSpeakersHref, openAcrossUpdate, proposalMeetings, proposalsByMeeting } from './meetingFocus';
 import type { HeldMeetingView, MeetingRecord } from '@/types';
 
 const meeting = (id: string, record_index: number | null, files: string[] = [], linkable = true): HeldMeetingView => ({ id, title: `Fictional ${id}`, meeting_date: '2026-10-27', record_index, files, linkable });
@@ -81,5 +81,16 @@ assert.deepEqual(approveNeedsWholeView(1, allRecords, choiceOf, proposals, shown
 assert.deepEqual(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'confirmed')], choiceOf, proposals, shownHere), { records: 0, proposals: 2, first: 'proposals' }, 'only proposals folded away');
 assert.equal(approveNeedsWholeView(0, [rec('M-01', null), rec('M-02', 'rejected')], choiceOf, proposals, new Set(['P-01', 'P-02', 'P-03'])), null, 'nothing folded away: approve as before');
 assert.deepEqual(approveNeedsWholeView(null, allRecords, choiceOf, [], new Set()), null, 'no certain record: every record is on the page');
+
+// "Names on the transcript" on a record opens its queued meeting's page, also while the update waits for review.
+const rec2 = (id: string, index: number, over: Partial<HeldMeetingView> = {}): HeldMeetingView => ({ ...meeting(id, index), recorded: true, ...over });
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0), rec2('MQ-2026-0002', 1)], 1, 'in_review'), '/meetings/MQ-2026-0002');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0), rec2('MQ-2026-0002', 0)], 0, 'in_review'), null, 'two meetings claim the record: not certain');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0)], 1, 'in_review'), null, 'a record no meeting is linked to');
+assert.equal(nameSpeakersHref([rec2('M-01', 0, { linkable: false })], 0, 'in_review'), null, 'a record-only meeting has no recordings to name');
+assert.equal(nameSpeakersHref([rec2('CU-2026-0003-M-01', 0)], 0, 'in_review'), null, 'an imported meeting: no queued recordings');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0, { recorded: false })], 0, 'in_review'), null, 'notes only: nothing to name on its page');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0)], 0, 'done'), null, 'done without a folder of its own: nothing to name');
+assert.equal(nameSpeakersHref([rec2('MQ-2026-0001', 0, { has_folder: true })], 0, 'done'), '/meetings/MQ-2026-0001', 'done: named on its folder');
 
 console.log('meeting focus: ok');

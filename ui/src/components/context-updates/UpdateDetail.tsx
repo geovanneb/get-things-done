@@ -24,7 +24,7 @@ import { formatRelativeDate } from '@/utils/format';
 import { meetingActionDraft } from '@/utils/meetingAction';
 import { doubtLine, doubtsAbout } from '@/utils/recordDoubts';
 import { mergeServerChoices, PendingChoices, shownChoice } from '@/utils/reviewChoices';
-import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, openAcrossUpdate, proposalsByMeeting } from '@/utils/meetingFocus';
+import { approveNeedsWholeView, focusIndex, focusScope, meetingReviewHref, nameSpeakersHref, openAcrossUpdate, proposalsByMeeting } from '@/utils/meetingFocus';
 import type { ContextUpdate, ContextUpdateProposal, FieldChange, MeetingPerson, MeetingRecord, MeetingSpeaker, RecordChange, RecordDoubt, Stakeholder, TranscriptChangeView, TranscriptReview } from '@/types';
 import AnalysisRun, { type AnalysisRunHandle, type NextAction } from './AnalysisRun';
 import DiffView from './DiffView';
@@ -134,11 +134,13 @@ function SpeakerRow({ speaker, reviewing, people, onSet }: {
 }
 
 /** The voices of one meeting. The stakeholders to choose from load only where there are voices to name. */
-function SpeakerList({ speakers, title, reviewing, onSet }: {
+function SpeakerList({ speakers, title, reviewing, onSet, nameSpeakersHref }: {
   speakers: MeetingSpeaker[];
   title: string;
   reviewing: boolean;
   onSet: (speaker: MeetingSpeaker, person: { ref?: string; name: string } | null) => void;
+  /** The meeting's page, where its recordings' speakers are named for reading and remembering voices. */
+  nameSpeakersHref?: string | null;
 }) {
   const { t } = useLanguage();
   const version = useDataVersion('stakeholders');
@@ -146,7 +148,10 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   const people = data ?? [];
   return (
     <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
-      <div style={{ fontWeight: 600 }}>{title}</div>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontWeight: 600 }}>{title}</span>
+        {nameSpeakersHref && <Link to={nameSpeakersHref} style={{ color: 'var(--color-accent)', fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t('updateDetail.namesOnTheTranscript')}</Link>}
+      </div>
       {reviewing && <p style={{ margin: '2px 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('updateDetail.speakersCarryOver')}</p>}
       <datalist id="speaker-people">{people.map((p) => <option key={p.id} value={personOption(p)} />)}</datalist>
       <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
@@ -156,7 +161,7 @@ function SpeakerList({ speakers, title, reviewing, onSet }: {
   );
 }
 
-export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker }: {
+export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, onCreateTask, onSpeaker, nameSpeakersHref }: {
   record: MeetingRecord;
   reviewing: boolean;
   confirmation: MeetingRecord['confirmation'];
@@ -164,6 +169,8 @@ export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, o
   /** Set when the record's action items can become tasks: it is confirmed and the update is done. */
   onCreateTask?: (item: number) => void;
   onSpeaker: (speaker: MeetingSpeaker, person: { ref?: string; name: string } | null) => void;
+  /** The record's meeting page, to name its recordings' speakers there (also while the update waits for review). */
+  nameSpeakersHref?: string | null;
 }) {
   const { t } = useLanguage();
   const confirmed = confirmation === 'confirmed';
@@ -189,7 +196,7 @@ export function MeetingRecordCard({ record, reviewing, confirmation, onChoose, o
         </div>
       )}
       {record.speakers.length > 0 && (
-        <SpeakerList speakers={record.speakers} title={t('updateDetail.speakers', { value: confirmed ? '' : ' (proposed, until you confirm this record)' })} reviewing={reviewing} onSet={onSpeaker} />
+        <SpeakerList speakers={record.speakers} title={t('updateDetail.speakers', { value: confirmed ? '' : ' (proposed, until you confirm this record)' })} reviewing={reviewing} onSet={onSpeaker} nameSpeakersHref={nameSpeakersHref} />
       )}
       <RecordList label={t('updateDetail.decisions')} items={record.decisions.map((d) => <>{d}<NotSure doubts={doubtsAbout(record.unsure, 'decisions', d)} /></>)} />
       <RecordList label={t('updateDetail.openQuestions')} items={record.open_questions.map((q) => <>{q}<NotSure doubts={doubtsAbout(record.unsure, 'open_questions', q)} /></>)} />
@@ -856,6 +863,7 @@ function UpdateDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
       <MeetingRecordCard record={r} reviewing={reviewing} confirmation={recordChoice(r)}
         onChoose={(value) => void chooseRecord(r, value)}
         onSpeaker={(speaker, person) => void setSpeaker(r, speaker, person)}
+        nameSpeakersHref={nameSpeakersHref(held, i, u.status)}
         onCreateTask={r.confirmation === 'confirmed' && u.status === 'done' ? (item) => void createTask(r, item) : undefined} />
     </div>
   );

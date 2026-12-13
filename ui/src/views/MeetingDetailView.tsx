@@ -37,7 +37,7 @@ import { meetingPeriod } from '@/utils/meetingQueue';
 import { pickSource, queuedSources, shownSource, transcriptOnItsWay, type PickedSource, type QueuedSource } from '@/utils/transcriptReading';
 import { heldNaming, namingSourceKey, queueNaming } from '@/utils/speakerLabels';
 import { originalFor, originalRememberable, originalsFor, originalVoiceNote, recordParticipants } from '@/utils/voiceprints';
-import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers } from '@/types';
+import type { MeetingDetail, MeetingDigest, MeetingRecord, MeetingParticipant, OriginalSpeakers, QueuedMeeting, SpeakerName, Stakeholder, Task, VersionSpeakers, VoiceSource } from '@/types';
 
 /** What the Meetings page hands its dialog: the queue it already has, and System cleanup's Meetings settings. */
 export interface MeetingsOutlet {
@@ -698,20 +698,33 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
   children: React.ReactNode;
 }) {
   const { t } = useLanguage();
+  const review = original.review;
   const name = async (label: string, person: Omit<SpeakerName, 'label'> | null) => {
-    await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/speakers`, { recording: original.recording, transcript_sha256: original.transcript_sha256, names: { [label]: person } });
+    // While its update waits for review the names go to that update; afterwards to the meeting's own folder.
+    if (review) await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/review-speakers`, { update: review.update, recording: original.recording, transcript_sha256: original.transcript_sha256, names: { [label]: person } });
+    else await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/speakers`, { recording: original.recording, transcript_sha256: original.transcript_sha256, names: { [label]: person } });
   };
   const note = originalVoiceNote(original);
+  const source: VoiceSource = review
+    ? { kind: 'review', update: review.update, meeting: meetingId, recording: original.recording, transcript_sha256: original.transcript_sha256 }
+    : { kind: 'folder', meeting: meetingId, version: 'v1', recording: original.recording, transcript_sha256: original.transcript_sha256 };
+  const voiceNote = { none: null, transcribe_again: t('meetingDetail.toRememberAVoiceHere'), not_kept: t('meetingDetail.onlyTheTranscriptIsKept'), review_no_timings: t('meetingDetail.noVoiceTimingsDuringReview'), review_not_kept: t('meetingDetail.recordingNotHeldDuringReview') }[note];
   return (
-    <SpeakerNamingProvider source={{ kind: 'folder', meeting: meetingId, version: 'v1', recording: original.recording, transcript_sha256: original.transcript_sha256 }}
+    <SpeakerNamingProvider source={source}
       title={t('meetingDetail.namesOnThisTranscript')}
       transcriptUrl={transcriptUrl} {...(clipUrl ? { audioUrl: clipUrl } : {})}
       hint={<>
-        {t('meetingDetail.theseNamesAreForReading')}
+        {review
+          ? [
+            t('meetingDetail.namesDuringReview', { update_id: review.update }),
+            original.folder_expected === false ? t('meetingDetail.namesNotKeptAfterReview') : t('meetingDetail.namesGoToFolder'),
+            ...(original.blocked === 'damaged' ? [t('meetingDetail.namesBlockedDamaged')] : original.blocked === 'digest' ? [t('meetingDetail.namesBlockedDigest')] : []),
+          ].join(' ')
+          : t('meetingDetail.theseNamesAreForReading')}
         {record?.confirmed && <>{' '}{t('meetingDetail.namesCarryOver')}</>}
         {record && <>{' '}<Button size="sm" variant="ghost" onClick={record.open}>{record.confirmed ? t('meetingDetail.seeTheConfirmedRecord') : t('meetingDetail.readTheRecord')}</Button></>}
       </>}
-      {...(note === 'transcribe_again' ? { voiceNote: t('meetingDetail.toRememberAVoiceHere') } : note === 'not_kept' ? { voiceNote: t('meetingDetail.onlyTheTranscriptIsKept') } : {})}
+      {...(voiceNote ? { voiceNote } : {})}
       labels={original.labels.map((l) => l.label)} names={original.names}
       suggestions={original.suggestions ?? []} modelSha={original.model_sha256 ?? null}
       rememberable={originalRememberable(original)} participants={participants}
