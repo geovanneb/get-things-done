@@ -81,6 +81,17 @@ export interface TranscriptionSettings {
    * consent (docs/voiceprints.md). Off by default; needs `speakers` and the speaker model.
    */
   recognize_voices: boolean;
+  /**
+   * With Recognize known voices on: keep each recording this many days after it leaves the queue, so the user can
+   * listen and remember voices once the meeting is reviewed (voiceRetention.ts). 0: the user said no; null: not asked
+   * yet. Separate from `keep_recordings`, which keeps recordings for good.
+   */
+  keep_recordings_for_voices: number | null;
+  /**
+   * The last moment that temporary keeping stopped (recognition or the choice turned off). Every recording kept for
+   * voices before then is no longer kept, also when the choice is turned on again. Set by the dashboard only.
+   */
+  voice_recordings_revoked_at: string | null;
   updated_at: string | null;
 }
 
@@ -256,7 +267,7 @@ export const VAD: CatalogModel = {
   ],
 };
 
-const DEFAULTS: TranscriptionSettings = { model: 'whisper-large-v3-turbo', language: 'auto', keep_recordings: false, live_model: null, live_model_source: 'unset', speakers: true, recognize_voices: false, updated_at: null };
+const DEFAULTS: TranscriptionSettings = { model: 'whisper-large-v3-turbo', language: 'auto', keep_recordings: false, live_model: null, live_model_source: 'unset', speakers: true, recognize_voices: false, keep_recordings_for_voices: null, voice_recordings_revoked_at: null, updated_at: null };
 /** Below this much memory the default model leaves little room, and the lighter one is suggested. */
 const LOW_MEMORY_BYTES = 8.5 * 1024 ** 3;
 const STALL_MS = 60_000;
@@ -294,6 +305,10 @@ export function parseTranscriptionSettings(input: unknown, base: TranscriptionSe
   if (o['keep_recordings'] !== undefined && typeof o['keep_recordings'] !== 'boolean') throw httpError(400, 'Invalid keep_recordings: use true or false');
   if (o['speakers'] !== undefined && typeof o['speakers'] !== 'boolean') throw httpError(400, 'Invalid speakers: use true or false');
   if (o['recognize_voices'] !== undefined && typeof o['recognize_voices'] !== 'boolean') throw httpError(400, 'Invalid recognize_voices: use true or false');
+  const days = o['keep_recordings_for_voices'];
+  if (days !== undefined && days !== null && !(typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= MAX_VOICE_DAYS)) {
+    throw httpError(400, `Invalid keep_recordings_for_voices: use 0 to ${MAX_VOICE_DAYS} days, or null`);
+  }
   if (o['live_model'] !== undefined && o['live_model'] !== null && !catalog.some((m) => m.id === o['live_model'])) throw httpError(400, 'Invalid live_model: a catalog model, or null for no live transcript');
   const model = (o['model'] as string | undefined) ?? base.model;
   return {
@@ -304,10 +319,21 @@ export function parseTranscriptionSettings(input: unknown, base: TranscriptionSe
     keep_recordings: (o['keep_recordings'] as boolean | undefined) ?? base.keep_recordings,
     speakers: (o['speakers'] as boolean | undefined) ?? base.speakers,
     recognize_voices: (o['recognize_voices'] as boolean | undefined) ?? base.recognize_voices,
+    keep_recordings_for_voices: days === undefined ? base.keep_recordings_for_voices : days as number | null,
+    voice_recordings_revoked_at: typeof o['voice_recordings_revoked_at'] === 'string' && !Number.isNaN(Date.parse(o['voice_recordings_revoked_at']))
+      ? o['voice_recordings_revoked_at'] : base.voice_recordings_revoked_at,
     live_model: o['live_model'] === undefined ? base.live_model : (o['live_model'] as string | null),
     live_model_source: LIVE_SOURCES.includes(o['live_model_source'] as LiveModelSource) ? o['live_model_source'] as LiveModelSource : base.live_model_source,
     updated_at: typeof o['updated_at'] === 'string' ? o['updated_at'] : base.updated_at,
   };
+}
+
+/** The longest a recording may be kept for remembering voices. */
+export const MAX_VOICE_DAYS = 60;
+
+/** Days recordings are kept for remembering voices now: the choice, while Recognize known voices is on; 0 otherwise. */
+export function voiceDays(s: Pick<TranscriptionSettings, 'recognize_voices' | 'keep_recordings_for_voices'>): number {
+  return s.recognize_voices && s.keep_recordings_for_voices ? s.keep_recordings_for_voices : 0;
 }
 
 /** Throttled change notices for the dashboard: at most one every half second, and always one at the end. */
@@ -404,7 +430,8 @@ export class TranscriptionModelService {
 
   async updateSettings(input: unknown, now = new Date()): Promise<TranscriptionView> {
     // Who chose the live model is never taken from a request: any live model sent, Off too, is the user's choice.
-    const { live_model_source: _ignored, ...rest } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+    // Nor when temporary keeping stopped: the dashboard records that itself, below.
+    const { live_model_source: _ignored, voice_recordings_revoked_at: _revoked, ...rest } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
     input = rest.live_model !== undefined ? { ...rest, live_model_source: 'user' } : rest;
     await fsp.mkdir(this.dir(), { recursive: true });
     // One writer at a time, across dashboards: a save read before another's write would put back what it replaced
@@ -425,6 +452,8 @@ export class TranscriptionModelService {
       if (asked.live_model !== undefined && asked.live_model !== current.live_model && live?.gpu && (!offered(live) || !ranOnGpu((await readSpeeds())[live.id]))) {
         throw httpError(409, `${live.name} can be chosen once Test speed shows it runs on this computer's graphics chip`);
       }
+      // Turning recognition or the choice off ends every recording kept for voices so far, at once (voiceRetention.ts).
+      if (voiceDays(current) > 0 && voiceDays(next) === 0) next.voice_recordings_revoked_at = now.toISOString();
       next.updated_at = now.toISOString();
       await atomicWrite(path.join(this.dir(), 'settings.json'), JSON.stringify(next, null, 2));
     } finally {

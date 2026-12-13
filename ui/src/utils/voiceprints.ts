@@ -274,3 +274,32 @@ export function recordParticipants(record: { confirmation?: string | null; atten
   if (!record || record.confirmation !== 'confirmed') return [];
   return record.attendees.filter((a) => a.name.trim()).map((a) => ({ name: a.name, ...(a.ref && a.ref_found !== false ? { ref: a.ref } : {}) }));
 }
+
+/** A recording kept (or meant to be kept) for a while to remember voices, as the server reports it. */
+export interface VoiceRecordingState { until: string | null; removed_at: string | null; why?: 'expired' | 'revoked' | 'removed' | 'no_room' | null }
+
+export type VoiceRecordingLine = { kind: 'kept'; until: string; count: number } | { kind: 'removed'; at: string } | { kind: 'no_room' };
+
+/**
+ * What a page says about recordings kept to remember voices, from what the server reports (never from a date alone):
+ * kept until the earliest deadline while one is still kept (and how many), else removed on the last removal, else not
+ * kept for lack of room. Null when none was meant to be kept that way.
+ */
+export function voiceRecordingLine(list: readonly VoiceRecordingState[] | undefined): VoiceRecordingLine | null {
+  const kept = (list ?? []).flatMap((v) => (v.until ? [v.until] : [])).sort();
+  if (kept.length) return { kind: 'kept', until: kept[0]!, count: kept.length };
+  const removed = (list ?? []).flatMap((v) => (v.removed_at ? [v.removed_at] : [])).sort();
+  if (removed.length) return { kind: 'removed', at: removed[removed.length - 1]! };
+  return (list ?? []).some((v) => v.why === 'no_room') ? { kind: 'no_room' } : null;
+}
+
+/** Days a recording is kept to remember voices when the user says yes. */
+export const VOICE_RECORDING_DAYS = 14;
+
+/**
+ * Whether to ask once whether recordings are kept for a while to remember voices: Recognize known voices is on, Keep
+ * recordings (for good) is off, and the user has not answered yet.
+ */
+export function asksToKeepForVoices(s: { recognize_voices?: boolean; keep_recordings: boolean; keep_recordings_for_voices?: number | null } | null | undefined): boolean {
+  return Boolean(s && s.recognize_voices && !s.keep_recordings && s.keep_recordings_for_voices === null);
+}

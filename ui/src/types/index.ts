@@ -762,6 +762,8 @@ export interface ContextUpdate {
   unread: { name: string; reason: string }[];
   /** Detail only: the files still in materials/. */
   material_files?: { name: string; size: number; modified: string; type: string; officeCheck?: OfficeCheck }[];
+  /** A digest's recordings kept (or not kept for lack of room) to remember voices, as the server reports them. */
+  voice_recordings?: { meeting: string; source: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
   /** The materials/ folder, relative to the workspace, while it holds files (for Open folder); null once they are deleted. */
   materials_folder?: string | null;
   /** Detail only: the meetings it holds, in its order, with the place of each one's record in `meeting_records` (null when not certain), and whether its id is final. */
@@ -883,6 +885,8 @@ export interface DigestMeeting {
   title: string;
   meeting_date: string;
   files: { source: string; file: string; sha256: string }[];
+  /** Its recordings; `audio_until` when one is kept for a while to remember voices after review. */
+  recordings?: { source: string; file: string | null; audio_until?: string }[];
 }
 
 /** Where a recording's transcription stands; `partial` waits for "Use this transcript" or "Try again". */
@@ -1190,7 +1194,7 @@ export interface TranscriptionModel {
   gpu_ready?: boolean;
 }
 
-export interface TranscriptionSettings { model: string; language: TranscriptionLanguage; keep_recordings: boolean; live_model: string | null; live_model_source?: 'unset' | 'user' | 'automatic'; speakers: boolean; recognize_voices?: boolean; updated_at: string | null }
+export interface TranscriptionSettings { model: string; language: TranscriptionLanguage; keep_recordings: boolean; live_model: string | null; live_model_source?: 'unset' | 'user' | 'automatic'; speakers: boolean; recognize_voices?: boolean; keep_recordings_for_voices?: number | null; voice_recordings_revoked_at?: string | null; updated_at: string | null }
 
 export interface Transcription {
   models: TranscriptionModel[];
@@ -1273,6 +1277,8 @@ export interface MeetingSource {
   /** Why it is offered but cannot run now: the speaker model is not downloaded, or the recording is too long. */
   speakers_again_blocked?: 'speaker_model' | 'too_long' | null;
   missing: string | null;
+  /** Why it is missing, as a code the page words in its language: not kept for lack of room to keep it for voices. */
+  missing_code?: 'no_room';
 }
 
 /** A meeting found by what was said in it (GET /api/meetings/search). `file` is the meeting file it is in. */
@@ -1303,6 +1309,10 @@ export interface MeetingDetail {
   originals?: OriginalSpeakers[];
   /** How far it got, when this dashboard runs it. */
   transcription_progress?: TranscriptionProgress | null;
+  /** Its recordings kept for a while to remember voices: until when, or when one was removed. Absent from older dashboards. */
+  voice_recordings?: { file: string; name: string; until: string | null; removed_at: string | null; why: 'expired' | 'revoked' | 'removed' | 'no_room' | null }[];
+  /** Remove now can remove the ones still kept. */
+  voice_recordings_removable?: boolean;
 }
 
 /** For a task made from a meeting action item: what the record says about it now, versus when the task was made. */

@@ -280,6 +280,50 @@ when it is a WAV; for other formats it is the length the transcription measured,
   **Not them** send the folder source with `recording`, and are refused when the transcript, the suggestion or the
   model changed.
 
+### Recordings kept for a while to remember voices
+
+With Keep recordings off, a recording used to leave with the queue once its transcript was in a digest, so on the
+automatic path there was hardly a moment to remember a voice. With Recognize known voices on, the user can choose to
+keep each recording for a limited time instead (`keep_recordings_for_voices` in the transcription settings: days, 14
+when the user says yes; 0 for no; null until asked). It is a separate choice from Keep recordings (for good) and from an
+update's kept files (`voiceRetention.ts`, `voiceRecordings.ts`):
+
+- **Decided per recording when the digest is made**, the same way for scheduled, after-meeting, Make digest now and
+  one-meeting digests: a complete recording whose transcript goes into the digest, and that would otherwise leave
+  with the queue, goes into the digest's `materials/` as a recording only (`recordings[].file`, never one of its kept
+  `files`), with its deadline (`audio_until`) and the moment it left the queue (`audio_since`). Its clean stretches go
+  with the speaker handoff as for a kept recording. Only with meeting text kept: naming after review needs the
+  transcript. Each needs room: the total of such recordings still on disk (kept, waiting for removal, in the trash or
+  in a draft) stays within 20 GB, two copies of it take at most a quarter of the free space, and the disk keeps at
+  5% of its size free afterwards, at least 2 GB (a small disk keeps room for the system) and at most 10 GB (5% of a
+  large disk would otherwise refuse a small recording with plenty of space free). Without room the recording leaves with the queue as before
+  (`audio_not_kept: no_room`), and the digest's result, the review and the meeting's page say so. If the disk still
+  fills while the digest copies it, the digest is made again keeping none, and says so.
+- **Carried with its deadline**: when the review is done, the meeting's folder lists it in `audio` with `until` and
+  `since`; it never stays among the update's kept files. A copy that would need room the disk no longer has is not
+  installed (`audio_removed` with `no_room`); the meeting gets its text. A copy left in materials by an install cut
+  short is removed by the next cleanup, and abandoned folder drafts by the regular check. Before the queue copy goes,
+  the digest's copy must be there with the recording's bytes, unless keeping it ended meanwhile. The deadline goes with the folder through versions, the
+  trash and a restore.
+- **Unusable once its time is up** (or once temporary keeping was stopped after it was kept:
+  `voice_recordings_revoked_at`, set when Recognize known voices or the choice is turned off, and recorded with the
+  workspace too in `.situation-board/voice-recordings.json`, so it holds wherever the workspace goes; settings that
+  exist but cannot be read count as stopped), before its file is
+  removed: as `meeting.json` is read, such a recording moves from `audio` to `audio_removed` (marked `pending`), so
+  Listen, opening the file, Remember voice (also an extraction in flight, which checks again before saving) and
+  Transcribe again stop, and a waiting Transcribe again of it is dropped. Its update's materials are gated the same way,
+  and so is every other file route: the workspace file route, @-mentions and task packages, the materials list, and
+  the trash, decided by the file's real path.
+- **Removed** at start and every ten minutes after (with the routines check), at once after turning it off, and with
+  **Remove now** on the meeting's page (which also takes any copy left in materials): under the corrections lock and
+  the meeting's lock, `meeting.json` first records the recording as going, then its file is removed, then the record
+  is marked done; a removal cut short is finished on the next check. Only a plain file with the recorded bytes is
+  removed: one replaced by hand stays (and is reported), one that cannot be read stays pending. Each check works on
+  one workspace from start to end. A restore removes what ran out in the trash before the meeting shows again. In an
+  update's materials and in the trash the deadline in `update.md` or `meeting.json` is that record. Naming every
+  speaker or remembering every voice does not end the time early. Names, transcripts and remembered voices stay, and
+  turning it on again never brings a removed recording back.
+
 ## The lifecycle, and what is checked when
 
 Remembering a voice is bound to what the user confirmed: the person comes from the name on the label, never from
