@@ -201,9 +201,13 @@ export function originalRememberable(o: Pick<OriginalSpeakers, 'labels' | 'audio
   return o.audio_kept && o.timings ? o.labels.filter((l) => l.can_remember).map((l) => l.label) : [];
 }
 
-/** What the panel says about remembering voices: nothing, or why it cannot be done here (and what can). */
-export function originalVoiceNote(o: Pick<OriginalSpeakers, 'audio_kept' | 'timings'>): 'none' | 'transcribe_again' | 'not_kept' {
+/**
+ * What the panel says about remembering voices: nothing, or why it cannot be done here (and what can). While the
+ * meeting's update waits for review there is no Transcribe again yet, so it says only that naming still works.
+ */
+export function originalVoiceNote(o: Pick<OriginalSpeakers, 'audio_kept' | 'timings' | 'review'>): 'none' | 'transcribe_again' | 'not_kept' | 'review_no_timings' | 'review_not_kept' {
   if (o.audio_kept && o.timings) return 'none';
+  if (o.review) return o.audio_kept ? 'review_no_timings' : 'review_not_kept';
   return o.audio_kept ? 'transcribe_again' : 'not_kept';
 }
 

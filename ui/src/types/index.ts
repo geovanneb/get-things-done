@@ -768,7 +768,13 @@ export interface ContextUpdate {
   held_meetings?: HeldMeetingView[];
 }
 
-export interface HeldMeetingView { id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean }
+export interface HeldMeetingView {
+  id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean;
+  /** It came from a recording, so it has speakers to name on its page. Absent from an older server. */
+  recorded?: boolean;
+  /** A done update only: the meeting has its own folder, where its speakers are named now. */
+  has_folder?: boolean;
+}
 
 /* ---- Routines ------------------------------------------------------------ */
 
@@ -914,7 +920,9 @@ export interface SpeakerSuggestion { label: string; ref: string; score: number }
 /** Where speakers were confirmed: a recording in the queue, or a Transcribe again version of a kept meeting. */
 export type VoiceSource =
   | { kind: 'queue'; meeting: string; file: string; transcript_sha256: string }
-  | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string };
+  | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string }
+  /** One recording (as queued) of a meeting whose update still waits for its review. */
+  | { kind: 'review'; update: string; meeting: string; recording: string; transcript_sha256: string };
 
 /** The speakers of a Transcribe again version, as its page names them. */
 export interface VersionSpeakers {
@@ -950,6 +958,13 @@ export interface OriginalSpeakers {
   /** "Sounds like" suggestions still open from the queue, and the speaker model they were made with (sent back with Use). */
   suggestions?: SpeakerSuggestion[];
   model_sha256?: string | null;
+  /** While the meeting's update waits for review: the names go to that update and reach the meeting's folder when it is done. */
+  review?: { update: string };
+  /** While in review: the names reach a folder of the meeting's own when the review is done. */
+  folder_expected?: boolean;
+  /** While in review: names can be saved now; when false, `blocked` says why. */
+  editable?: boolean;
+  blocked?: 'damaged' | 'digest' | null;
 }
 
 /** A voice remembered on this computer, as Settings and the stakeholder pages show it (never its samples). */
@@ -995,8 +1010,12 @@ export interface VoiceDetail {
 /** GET /api/voiceprints */
 export interface Voiceprints {
   enabled: boolean;
+  /** Recognize known voices itself, and what it needs first: Tell speakers apart and the speaker model. */
   setting: boolean;
+  speakers: boolean;
   speaker_model: boolean;
+  /** The folder the voices are kept in (all workspaces). */
+  folder: string;
   consent_version: number;
   consent_text: string;
   min_seconds: number;

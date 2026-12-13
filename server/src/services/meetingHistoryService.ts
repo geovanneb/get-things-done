@@ -13,6 +13,7 @@ import { transcriptSpeakers, type SpeakerName, type SpeakerSuggestion } from './
 import { CATALOG, runnableModel, SPEAKER_MODEL, TranscriptionModelService } from './transcriptionModels';
 import { suggestibleRefs } from './voiceprints/eligible';
 import { WorkspaceService } from './workspace';
+import { reviewOriginals } from './reviewSpeakers';
 import { MAX_QUERY, MIN_QUERY, queryWords, searchMeeting, type SearchHit } from './meetingSearch';
 
 /**
@@ -166,6 +167,16 @@ export interface OriginalSpeakersView {
    */
   suggestions: SpeakerSuggestion[];
   model_sha256: string | null;
+  /**
+   * Set while the meeting's update waits for its review: the names go to that update (PUT /api/meetings/:id/review-speakers)
+   * and reach the meeting's folder when the review is done. Absent on a reviewed meeting's folder.
+   */
+  review?: { update: string };
+  /** While in review: whether the names reach a folder of the meeting's own when the review is done (see reviewSpeakers.ts). */
+  folder_expected?: boolean;
+  /** While in review: whether names can be saved now, and why not. */
+  editable?: boolean;
+  blocked?: 'damaged' | 'digest' | null;
 }
 
 /**
@@ -516,7 +527,9 @@ export class MeetingHistoryService {
         }
         : null,
       // Only while its text is here: a meeting in the trash names nothing.
-      originals: folder && !deleted ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting) : [],
+      // While its update waits for review, from the update's materials and speakers file (reviewSpeakers.ts).
+      originals: deleted ? [] : folder ? await originalsView(workspace.getWorkspacePath(), folder, update, meeting)
+        : update.status !== 'done' ? await reviewOriginals(workspace.getWorkspacePath(), update, meeting.id, { digestMoving: await contextUpdates.digestMovingIn(update.id) }) : [],
     };
   }
 
@@ -538,6 +551,18 @@ export class MeetingHistoryService {
     const { update, meeting } = await this.held(id);
     if (update.deleted_meetings.some((d) => d.meeting === meeting.key)) throw httpError(410, 'This meeting was deleted');
     await dismissOriginalSuggestion(workspace.getWorkspacePath(), id, { version, recording: body['recording'], transcript_sha256: body['transcript_sha256'], update: update.id }, label, shown);
+  }
+
+  /**
+   * Names speakers of one recording of a meeting whose update waits for review (reviewSpeakers.ts). `update`: the update
+   * the page found the meeting in; another one holding it now is refused as stale.
+   */
+  async nameReviewSpeakers(id: string, body: Record<string, unknown>, names: unknown): Promise<Awaited<ReturnType<ContextUpdateService['nameReviewSpeakers']>>> {
+    const { update } = await this.held(id);
+    // Required: a click is bound to the update the page found the meeting in, never to whichever holds it now.
+    if (typeof body['update'] !== 'string') throw httpError(400, 'Invalid update: the update the meeting\'s page showed');
+    if (body['update'] !== update.id) throw httpError(409, 'This meeting belongs to another update now; open it again');
+    return contextUpdates.nameReviewSpeakers(update.id, id, { recording: body['recording'], transcript_sha256: body['transcript_sha256'] }, names);
   }
 
   /**

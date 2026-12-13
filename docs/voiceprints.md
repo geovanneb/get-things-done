@@ -10,8 +10,8 @@ name is worse than none, because it would land quietly in records, tasks and del
 
 ## How it works for the user
 
-1. **Settings > Transcription > Recognize known voices.** Off by default. It needs the speaker model and
-   Tell speakers apart.
+1. **Settings > Voices > Recognize known voices** (`/settings/voices`). Off by default. It needs the speaker
+   model and Tell speakers apart (Settings > Transcription).
 2. **Name a speaker with a stakeholder** (or yourself) as today. Next to the name, **Remember voice** asks
    for that person's consent: "Kim Park agreed that their voice is remembered on this computer…". Nothing is
    saved until the box is ticked.
@@ -40,8 +40,8 @@ Stakeholders with a remembered voice carry a **Voice remembered** tag in the lis
 
 ### Voices to learn
 
-While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, and in Settings right under
-Recognize known voices) lists people named in recent meetings whose voice can be learned there: one row per person,
+While Recognize known voices is on, a **Voices to learn** card (on the Meetings page, with **Manage voices**, and at the top of
+Settings > Voices) lists people named in recent meetings whose voice can be learned there: one row per person,
 from their newest such meeting ("also in 2 other meetings"), with **Listen** and **Remember voice** (the same consent
 dialog), or **Add this meeting to their voice** for a voice remembered with too little speech (no consent asked again,
 with the seconds it still needs). The row acts only once its transcript was read and verified, so the voice can be
@@ -200,6 +200,37 @@ Synthetic voices are clean studio speech. **Calibrate on real meetings before ch
   anew. `PUT /api/meetings/:id/versions/:version/speakers` names them under the meeting's lock; the reviewed
   record keeps its own names. A click is refused when the version's transcript, the suggestion or the speaker
   model changed since the page showed it.
+
+### A meeting whose update waits for its review
+
+Between the queue and the meeting's own folder, a digest meeting is held by its context update (`ready`, `analyzing`,
+`in_review`, `approved` or `applying`). Its recordings can be named there too (`reviewSpeakers.ts`):
+
+- **The source** is `{ kind: 'review', update, meeting, recording, transcript_sha256 }`: one recording as queued, of one
+  queued meeting the update holds, with its transcript in the update's `materials/`. The transcript's bytes are hashed
+  on every read and must be the hash the digest recorded and the page showed; another update holding the meeting, a
+  done update or a deleted meeting is refused.
+- **Naming**: `PUT /api/meetings/:id/review-speakers` writes the names into the update's `.meeting-speakers.json` entry
+  for that recording (one is added, with no stretches, for a recording that had none), under the update's lock. The
+  meeting's folder takes its names from that entry when the review is done, as it does for names given in the queue;
+  an entry's names win also when empty, so a name taken back during review stays taken back. `update.md`,
+  `materials/` and the meeting records are not touched: agents see the names the digest gave them, and the record's
+  speakers are still confirmed on their own.
+- **While an analysis or apply runs**: allowed. Agents never write that file and are not pointed at it (it holds no voice), nothing they read changes, and
+  the lock keeps naming apart from the approval and cleanup that write the folder and retire the file. Refused while
+  the digest is still moving its meetings in, since that writes the same file.
+- **Done**: the source is refused; the meeting names on its own folder (the folder source above). A Remember that is
+  reading the voice when the update becomes done saves nothing and says so.
+- **What the page is told**: `folder_expected` (the update keeps meeting text or recordings, or Meetings keep
+  transcripts; otherwise the names go with the materials at done unless that changes first), and `editable: false`
+  with `blocked` (`damaged`: the speakers file cannot be read and is never written over; `digest`: the digest is still
+  moving its meetings in) when a save would be refused.
+- **Remember voice and Listen** only while the update still holds the recording (**Keep recordings**) with the hash
+  the digest recorded, and with the stretches the digest handed over (checked as at installation); otherwise naming
+  only. The recording's bytes are checked before reading, and consent, the setting and the speaker model as anywhere.
+  A sample is stored as the recording as queued (`kind: 'queue'`, its name there and its hash), so it is the same speech
+  as one taken in the queue or later on the reviewed original, and retracting a name during review takes it back.
+- **No suggestions** are carried into review yet: "Sounds like" stays with the queue and Transcribe again.
 
 ### A reviewed meeting's original transcripts
 

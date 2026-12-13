@@ -22,6 +22,7 @@ import { CONSENT_VERSION, consentText, printVoice, sampleKey, VOICE_REF, Voicepr
 import { MeetingHistoryService, originalsView, type HistoryMeeting } from '../meetingHistoryService';
 import { correctionChain } from '../meetingCorrections';
 import { EventEmitter } from 'events';
+import { readReviewRecording } from '../reviewSpeakers';
 
 /**
  * Recognize known voices (issue #287, docs/voiceprints.md): remembers a stakeholder's voice with their consent, from
@@ -41,9 +42,11 @@ function httpError(status: number, message: string): Error {
 
 /**
  * Where speakers were confirmed: a recording in the queue, or a kept meeting's folder: a Transcribe again version, or,
- * with `recording` (its name as queued), one recording's original transcript in the reviewed version.
+ * with `recording` (its name as queued), one recording's original transcript in the reviewed version. `review`: one
+ * recording (as queued) of a meeting whose context update still waits for its review (reviewSpeakers.ts).
  */
-export type VoiceSourceRef = { kind: 'queue'; meeting: string; file: string; transcript_sha256: string } | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string };
+export type VoiceSourceRef = { kind: 'queue'; meeting: string; file: string; transcript_sha256: string } | { kind: 'folder'; meeting: string; version: string; recording?: string; transcript_sha256: string }
+  | { kind: 'review'; update: string; meeting: string; recording: string; transcript_sha256: string };
 
 /** A source from a request, checked before anything is read with it. */
 export function parseVoiceSource(input: unknown): VoiceSourceRef {
@@ -64,7 +67,15 @@ export function parseVoiceSource(input: unknown): VoiceSourceRef {
     if (recording?.startsWith('.')) throw httpError(400, 'Invalid recording');
     return { kind: 'folder', meeting, version: `v${Number(version[1])}`, ...(recording !== undefined ? { recording } : {}), transcript_sha256: sha };
   }
-  throw httpError(400, 'Invalid source: queue or folder');
+  if (o['kind'] === 'review') {
+    if (!meeting || !QUEUED_MEETING_ID.test(meeting)) throw httpError(400, 'Invalid meeting');
+    const update = typeof o['update'] === 'string' ? /^CU-(\d{4})-(\d{4})$/.exec(o['update']) : null;
+    if (!update) throw httpError(400, 'Invalid update');
+    const recording = topLevelName(o['recording'] as string);
+    if (recording.startsWith('.')) throw httpError(400, 'Invalid recording');
+    return { kind: 'review', update: `CU-${update[1]}-${update[2]}`, meeting, recording, transcript_sha256: sha };
+  }
+  throw httpError(400, 'Invalid source: queue, folder or review');
 }
 
 /** The original of one recording in the reviewed version, by its name as queued. */
@@ -131,8 +142,12 @@ export interface VoiceDetail {
 export interface VoiceprintsView {
   /** Recognize known voices is on, and the speaker model is here. */
   enabled: boolean;
+  /** Recognize known voices itself, and what it needs first: Tell speakers apart and the speaker model. */
   setting: boolean;
+  speakers: boolean;
   speaker_model: boolean;
+  /** The folder the voices are kept in (all workspaces), shown folded away in Settings > Voices. */
+  folder: string;
   consent_version: number;
   /** The wording asked for a person's consent; `{person}` stands for their name. */
   consent_text: string;
@@ -180,6 +195,13 @@ export interface VoicesToLearnView {
 /** At most this many people are listed, those with the newest meetings first. */
 export const VOICES_TO_LEARN_MAX = 20;
 
+/** Why a voice cannot be remembered yet: fixed text, which the dashboard shows in the interface language (server.*). */
+export const VOICES_OFF = {
+  model: 'Download the speaker model under Tell speakers apart in Settings > Transcription, then turn on Recognize known voices in Settings > Voices.',
+  speakers: 'Turn on Tell speakers apart in Settings > Transcription, then Recognize known voices in Settings > Voices.',
+  switch: 'Turn on Recognize known voices in Settings > Voices first.',
+} as const;
+
 type HeldList = () => Promise<Pick<HistoryMeeting, 'id' | 'title' | 'meeting_date' | 'linkable' | 'deleted'>[]>;
 
 export class VoiceprintService {
@@ -191,12 +213,23 @@ export class VoiceprintService {
     private readonly stakeholders = new StakeholderService(),
     private readonly workspace: () => string = () => new WorkspaceService().getWorkspacePath(),
     private readonly held: HeldList = () => new MeetingHistoryService().list(),
+    private readonly updates = new ContextUpdateService(),
   ) {}
 
   /** The setting is on and the speaker model is downloaded. */
   async enabled(): Promise<boolean> {
+    return (await this.whyOff()) === null;
+  }
+
+  /**
+   * What is missing before a voice can be remembered, in the order it has to be done, or null when nothing is. The
+   * speaker model and Tell speakers apart are in Settings > Transcription; the switch itself in Settings > Voices.
+   */
+  private async whyOff(): Promise<string | null> {
     const settings = await this.models.readSettings();
-    return settings.recognize_voices === true && settings.speakers === true && Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
+    if (!await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null)) return VOICES_OFF.model;
+    if (settings.speakers !== true) return VOICES_OFF.speakers;
+    return settings.recognize_voices === true ? null : VOICES_OFF.switch;
   }
 
   private async people(): Promise<Map<string, string>> {
@@ -226,7 +259,7 @@ export class VoiceprintService {
       };
     });
     return {
-      enabled: settings.recognize_voices === true && settings.speakers === true && model, setting: settings.recognize_voices === true, speaker_model: model,
+      enabled: settings.recognize_voices === true && settings.speakers === true && model, setting: settings.recognize_voices === true, speakers: settings.speakers === true, speaker_model: model, folder: this.store.folder(),
       consent_version: CONSENT_VERSION, consent_text: consentText('{person}'), min_seconds: MATCH_RULES.printSeconds,
       prints, moved: await this.store.moved(ws),
     };
@@ -467,6 +500,25 @@ export class VoiceprintService {
 
   private async resolve(source: VoiceSourceRef): Promise<Resolved> {
     const ws = this.workspace();
+    if (source.kind === 'review') {
+      // Read again each time: the update may be done, the transcript or its audio changed, a name given meanwhile.
+      const read = async () => readReviewRecording(ws, await this.updates.current(source.update), source.meeting, source.recording, source.transcript_sha256);
+      const found = await read();
+      if (!found.audio) throw httpError(409, 'This meeting\'s recording is not kept in its update, so its voices cannot be remembered; its speakers can still be named');
+      const audio = found.audio;
+      return {
+        names: found.names, voices: found.voices, audio: { path: audio.path, sha256: audio.sha256, name: audio.name },
+        confirms: async (label, ref) => {
+          // A refusal (the review is done, the transcript changed, the meeting deleted) says so as it is: the page must
+          // be reloaded, which "the name changed" would not tell. Only an unexpected error counts as not confirmed.
+          const now = await read().catch((err: Error & { statusCode?: number }) => {
+            if (err.statusCode === 409 || err.statusCode === 410) throw err;
+            return null;
+          });
+          return Boolean(now?.audio && now.audio.name === audio.name && now.audio.sha256 === audio.sha256 && now.names.some((n) => n.label === label && n.ref === ref));
+        },
+      };
+    }
     if (source.kind === 'queue') {
       const read = async () => {
         // A digest being made holds the meeting: its names are read-only, so nothing is learned from them meanwhile.
@@ -533,6 +585,13 @@ export class VoiceprintService {
    */
   private async cleanupScope(source: VoiceSourceRef): Promise<{ names: readonly SpeakerName[]; same: (s: SampleSource) => boolean } | null> {
     const sha = source.transcript_sha256;
+    if (source.kind === 'review') {
+      const found = await readReviewRecording(this.workspace(), await this.updates.current(source.update), source.meeting, source.recording, sha).catch(() => null);
+      if (!found) return null;
+      const r = found.recording;
+      // A sample of this recording is stored as the recording as queued (see sampleSource): the same speech either way.
+      return { names: found.names, same: (s) => s.kind === 'queue' && s.meeting === source.meeting && s.file === r.source && s.audio_sha256 === r.source_sha256 && s.transcript_sha256 === sha };
+    }
     if (source.kind === 'queue') {
       const meeting = await this.queue.loadMeeting(source.meeting).catch(() => null);
       const entry = meeting?.files.find((f) => f.name === source.file);
@@ -568,11 +627,16 @@ export class VoiceprintService {
    * samples back is decided there, from the names as they are then, so a naming that lands meanwhile waits for it.
    */
   private underSourceLock<T>(source: VoiceSourceRef, fn: () => Promise<T>): Promise<T> {
+    if (source.kind === 'review') return this.updates.withLock(source.update, fn);
     return source.kind === 'queue' ? this.queue.withQueue(fn) : withFolderLock(this.workspace(), source.meeting, fn);
   }
 
   /** Where a sample comes from: the recording's file (for a version, the kept recording it was transcribed from). */
   private static sampleSource(source: VoiceSourceRef, audio: Resolved['audio'], label: string): SampleSource {
+    // During review: the recording as queued, by its name there and its bytes (the audio in materials/ has the same
+    // hash). The same speech as a sample taken in the queue, and as the reviewed original's alias once the folder is
+    // written, so naming it again later replaces it rather than counting it twice.
+    if (source.kind === 'review') return { kind: 'queue', meeting: source.meeting, file: source.recording, audio_sha256: audio.sha256, transcript_sha256: source.transcript_sha256, label };
     return source.kind === 'queue'
       ? { kind: 'queue', meeting: source.meeting, file: source.file, audio_sha256: audio.sha256, transcript_sha256: source.transcript_sha256, label }
       : { kind: 'folder', meeting: source.meeting, file: audio.name, version: source.version, audio_sha256: audio.sha256, transcript_sha256: source.transcript_sha256, label };
@@ -593,7 +657,8 @@ export class VoiceprintService {
    * name, the transcript and the recording still stand and nothing was forgotten meanwhile.
    */
   async remember(input: unknown): Promise<PrintView> {
-    if (!await this.enabled()) throw httpError(409, 'Turn on Recognize known voices in Settings > Transcription first');
+    const off = await this.whyOff();
+    if (off) throw httpError(409, off);
     const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
     const source = parseVoiceSource(body['source']);
     const label = typeof body['label'] === 'string' ? body['label'] : '';

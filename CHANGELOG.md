@@ -10,8 +10,8 @@ minor versions may include breaking changes.
 
 ### Added
 
-- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and in Settings under Recognize
-  known voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
+- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and at the top of Settings >
+  Voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
   their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
   voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
   little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
@@ -40,6 +40,23 @@ minor versions may include breaking changes.
   evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**. A
   hint for a voice you forgot, someone who is no longer a stakeholder, or with Recognize known voices off goes
   nowhere. Settings and the Remember voice dialog say that a digest's assistant sees these hints.
+- **Name speakers and remember voices while a digest waits for review.** A meeting held by a context update that is
+  not done yet (also while it is analyzed) can have its speakers named on its page, and **Remember voice** works there
+  while the update keeps the recording. The names go with the meeting into its own folder when the review is done (the page
+  says when meeting text is not kept, so they will not); the meeting record is still confirmed on its own. A meeting
+  record's speakers in the update link to **Names on the transcript** when the meeting has recordings to name.
+
+### Changed
+
+- **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
+  someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in plain
+  words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
+  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section (in every state).
+  Settings > Transcription keeps the speaker model and Tell speakers apart and points there; when either is missing,
+  Settings > Voices and Remember voice say which one and where. Settings links now also work as
+  `/settings/<part>` for `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced` and
+  `workspace-checks` (`#part` links keep working): the part stays in view while the cards above it load, and the
+  keyboard moves there.
 
 ### Fixed
 

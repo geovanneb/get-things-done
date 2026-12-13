@@ -127,6 +127,18 @@ router.put('/:id/versions/:version/speakers', async (req: Request, res: Response
   }
 });
 
+// PUT /api/meetings/:id/review-speakers  { update, recording, transcript_sha256, names: { "Speaker 2": { name, ref } | null } }
+// names the speakers of one recording while the meeting's update waits for review; they reach its folder when it is done
+router.put('/:id/review-speakers', async (req: Request, res: Response) => {
+  const id = meetingId(req);
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const asked = (b['names'] && typeof b['names'] === 'object' && !Array.isArray(b['names']) ? b['names'] : {}) as Record<string, unknown>;
+  const named = await service.nameReviewSpeakers(id, b, b['names']);
+  res.json(await service.detail(id));
+  const r = named.found.recording;
+  void voiceprints.afterNaming({ kind: 'review', update: named.found.meeting.update_id, meeting: id, recording: r.source, transcript_sha256: r.transcript_sha256 }, Object.keys(asked), named.after);
+});
+
 // POST /api/meetings/:id/corrections  starts a correction of the meeting's reviewed record: a context update to analyze
 router.post('/:id/corrections', async (req: Request, res: Response) => {
   res.status(201).json(await startCorrection(meetingId(req)));
