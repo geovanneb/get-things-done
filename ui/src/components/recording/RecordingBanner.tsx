@@ -1,12 +1,13 @@
 import { languageName } from '@/i18n/serverText';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
-import { useEffect, useRef } from 'react';
-import type React from 'react';
+import React, { useEffect, useRef } from 'react';
 import Notice from '@/components/common/Notice';
 import { useConfirm } from '@/components/common/ConfirmDialog';
 import { Link, useLocation } from 'react-router-dom';
-import { useRecorder } from './RecordingProvider';
+import { focusRecordingStop, QUIET_STOP_ID, useRecorder } from './RecordingProvider';
+import { isDesktopApp } from '@/utils/desktop';
+import { declineNotifications, notificationsDeclined, offerNotifications, quietMinutes } from '@/utils/quietReminder';
 import Button from '@/components/common/Button';
 import { savingChoice } from '@/utils/recordingUpload';
 
@@ -79,6 +80,45 @@ function SavingProgress() {
   );
 }
 
+/**
+ * Nobody has spoken for a while: has the meeting ended? The banner's own Stop and save answers it; Keep recording asks
+ * again only after speech resumes and it goes quiet again. Announced by the banner's live region, once per reminder;
+ * the focus stays where the user is working, and after Keep goes to Stop and save.
+ */
+function QuietQuestion() {
+  const { t } = useLanguage();
+  const r = useRecorder();
+  const q = r.quiet!;
+  return (
+    <Notice tone="warning" announce={false} title={t('recordingQuiet.question', { minutes: q.minutes })}>
+      <p style={{ margin: '2px 0 6px', fontSize: 'var(--text-xs)' }}>{t('recordingQuiet.keepHint')}</p>
+      <div>
+        <Button size="sm" variant="secondary" onClick={() => { r.answerQuiet('keep', q.id); focusRecordingStop(); }}>{t('recordingQuiet.keep')}</Button>
+      </div>
+    </Notice>
+  );
+}
+
+/**
+ * In a browser that was never asked: offer, once, to allow notifications, so the quiet question also reaches someone
+ * in another app or tab. The browser's own prompt comes only from Allow; Not now is remembered in this browser.
+ */
+function NotificationOffer() {
+  const { t } = useLanguage();
+  const [answered, setAnswered] = React.useState(false);
+  const permission = typeof Notification === 'undefined' ? null : Notification.permission;
+  if (answered || !offerNotifications({ desktop: isDesktopApp(), permission, quietMinutes: quietMinutes(), declined: notificationsDeclined() })) return null;
+  return (
+    <Notice tone="info">
+      <p style={{ margin: '0 0 6px', fontSize: 'var(--text-xs)' }}>{t('recordingQuiet.offerText')}</p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <Button size="sm" variant="secondary" onClick={() => { void Notification.requestPermission().catch(() => undefined).finally(() => setAnswered(true)); }}>{t('recordingQuiet.offerAllow')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => { declineNotifications(); setAnswered(true); }}>{t('recordingQuiet.offerLater')}</Button>
+      </div>
+    </Notice>
+  );
+}
+
 /** Shows on every view while a recording runs: what is captured, what is really saved, and how to stop. */
 export function RecordingBanner() {
   const { t } = useLanguage();
@@ -147,13 +187,17 @@ export function RecordingBanner() {
               </select>
             </label>
           )}
+          {/* Mounted for the whole recording, so the first question is announced too, and each reminder once. */}
+          <p role="status" className="sr-only">{r.status === 'recording' && r.quiet ? t('recordingQuiet.question', { minutes: r.quiet.minutes }) : ''}</p>
+          {r.status === 'recording' && r.quiet && <QuietQuestion />}
+          {r.status === 'recording' && !r.quiet && <NotificationOffer />}
           {r.status === 'recording' && r.suggestion && <LanguageSuggestion />}
           {r.languageError && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.languageError}</p>}
           {!onMeetings && <Link to="/meetings" className="gtd-link" style={{ fontSize: 'var(--text-xs)' }}>{t('recordingBanner.openMeetingsForTheTranscript')}</Link>}
           {r.lost.map((text) => <p key={text} role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{text}</p>)}
           {r.warning && <p role="alert" style={{ ...line, color: 'var(--color-warning)' }}>{r.warning}</p>}
           <div style={{ display: 'flex', gap: 8 }}>
-            {r.status === 'recording' && <Button size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
+            {r.status === 'recording' && <Button id={QUIET_STOP_ID} size="sm" variant="primary" onClick={() => void r.stop()}>{t('recordingBanner.stopAndSave')}</Button>}
             {choice === 'stop-trying' && (
               <Button size="sm" variant="primary"
                 onClick={async () => { if (await confirm({ title: t('recordingBanner.finishWithSavedTitle'), message: t('recordingBanner.finishWithSavedMessage', { saved: duration(r.saved, t('recordingBanner.lessThanASecond')), unsent: duration(r.unsent, t('recordingBanner.lessThanASecond')) }), confirmLabel: t('recordingBanner.finishWithSavedConfirm'), tone: 'danger' })) r.finishWithSaved(); }}>
