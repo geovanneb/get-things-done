@@ -605,6 +605,84 @@ test('task notices: an older task whose original has two items alike is ambiguou
   assert.equal((await actionNotice({ meeting_action: `CU-2026-0001/M-01/${key}`, meeting_action_source: { update_id: 'CU-2026-0001', record_id: 'M-01', revision, root_index: 1 } })).state, 'current');
 });
 
+test('a corrected record says, as its correction does, that an action item\'s task is gone, and keeps the link', async (t) => {
+  const ws = await workspace(t);
+  await reviewedMeeting(ws);
+  const c = await startCorrection('MQ-2026-0001');
+  // An attendee linked to a stakeholder that does not exist: said the same way too.
+  await analyzed(ws, c.id, (r) => { r['attendees'] = [{ name: 'Jane Doe', ref: 'STK-0099' }]; });
+  await confirm(c.id);
+  await service.approve(c.id);
+  const head = (await service.get(c.id)).meeting_records[0]!;
+  const made = await service.createActionItemTask(c.id, 'M-01', { item: 0, revision: head.revision, task: { title: 'Call', priority: 'medium' } });
+  assert.equal((await history.detail('MQ-2026-0001')).record?.action_items[0]?.task_found, true);
+
+  await fsp.rm(path.join(ws, 'tasks', 'active', made.task.id), { recursive: true, force: true });
+  const fromCorrection = (await service.get(c.id)).meeting_records[0]!;
+  const fromMeeting = (await history.detail('MQ-2026-0001')).record!;
+  assert.deepEqual([fromCorrection.action_items[0]!.task_ref, fromCorrection.action_items[0]!.task_found], [made.task.id, false]);
+  assert.deepEqual([fromMeeting.action_items[0]!.task_ref, fromMeeting.action_items[0]!.task_found], [made.task.id, false]);
+  assert.deepEqual([fromMeeting.attendees[0]!.ref, fromMeeting.attendees[0]!.ref_found], ['STK-0099', false]);
+  // Only shown: the recorded link stays on the correction.
+  const onDisk = parseMarkdown(await fsp.readFile(path.join(ws, 'context-updates', c.id, 'update.md'), 'utf-8')).data;
+  const item = ((onDisk['meeting_records'] as Record<string, unknown>[])[0]!['action_items'] as Record<string, unknown>[])[0]!;
+  assert.deepEqual([item['task_ref'], item['task_found']], [made.task.id, undefined]);
+});
+
+test('Transcribe again expects the attendees of the meeting\'s confirmed correction; an open one changes nothing', async (t) => {
+  const ws = await workspace(t);
+  await reviewedMeeting(ws);
+  await change(ws, 'CU-2026-0001', (d) => { (d['meeting_records'] as Record<string, unknown>[])[0]!['attendees'] = [{ name: 'Kim Park', ref: 'STK-0002' }, { name: 'Lee Chen', ref: 'STK-0006' }]; });
+  const rootRevision = (await service.get('CU-2026-0001')).meeting_records[0]!.revision;
+  await change(ws, 'CU-2026-0001', (d) => { (d['meeting_records'] as Record<string, unknown>[])[0]!['confirmed_hash'] = rootRevision; });
+  // The meeting's own folder. Its reviewed version names people itself, and those names always count: one recording
+  // with names stored on the version, and an older one without, whose names its update recorded for that transcript.
+  const text = (words: string) => `[00:00:00 → 00:00:05] Speaker 1\n  ${words}\n`;
+  const [a, b] = [text('Fictional words.'), text('Other fictional words.')];
+  const folder = path.join(ws, 'meetings', 'MQ-2026-0001');
+  await fsp.mkdir(path.join(folder, 'v1'), { recursive: true });
+  await fsp.writeFile(path.join(folder, 'v1', 'a.transcript.md'), a);
+  await fsp.writeFile(path.join(folder, 'v1', 'b.transcript.md'), b);
+  await fsp.writeFile(path.join(folder, 'meeting.json'), JSON.stringify({
+    schema: 1, id: 'MQ-2026-0001', update_id: 'CU-2026-0001', current: 'v1',
+    versions: [{
+      id: 'v1', at: '2026-10-28T09:00:00.000Z', made_from: 'review',
+      files: [{ name: 'a.transcript.md', sha256: sha(a) }, { name: 'b.transcript.md', sha256: sha(b) }],
+      originals: [{ source: { name: 'a.wav', sha256: 'a'.repeat(64) }, from: null, transcript: 'a.transcript.md', transcript_sha256: sha(a), voices: [], names: [{ label: 'Speaker 1', name: 'Ana Silva', ref: 'STK-0004' }] }],
+    }],
+    audio: [],
+  }));
+  // The older recording: the digest recorded the names given in the queue, for exactly this transcript. Kim Park is
+  // named there, and stays expected after a correction drops her from the attendees.
+  await change(ws, 'CU-2026-0001', (d) => {
+    (d['digest_meetings'] as Record<string, unknown>[])[0]!['recordings'] = [{
+      source: 'b.wav', source_sha256: 'b'.repeat(64), file: null, transcript: 'b.transcript.md', transcript_sha256: sha(b), complete: true,
+      speaker_names: [{ label: 'Speaker 1', name: 'Kim Park', ref: 'STK-0002' }],
+    }];
+  });
+  const { VoiceprintService } = await import('../src/services/voiceprints/service');
+  const voices = new VoiceprintService(undefined, undefined, undefined, undefined, undefined, () => ws);
+  const expected = async () => (await voices.expectedForFolder('MQ-2026-0001')).sort();
+  assert.deepEqual(await expected(), ['STK-0002', 'STK-0004', 'STK-0006']);
+
+  const c = await startCorrection('MQ-2026-0001');
+  await analyzed(ws, c.id, (r) => { r['attendees'] = [{ name: 'Jo Lin', ref: 'STK-0003' }]; });
+  assert.deepEqual(await expected(), ['STK-0002', 'STK-0004', 'STK-0006'], 'a correction still in review has no effect');
+  await confirm(c.id);
+  assert.deepEqual(await expected(), ['STK-0002', 'STK-0004', 'STK-0006'], 'nor a confirmed one before it is finished');
+  await service.approve(c.id);
+  assert.deepEqual(await expected(), ['STK-0002', 'STK-0003', 'STK-0004'], 'the corrected attendee, and everyone the reviewed version names');
+
+  // So a fair match for the corrected attendee is suggested, where it would not be for someone unexpected.
+  const { suggestSpeakers } = await import('../src/services/voiceprints/matching');
+  const { normalize } = await import('../src/services/transcription/voices');
+  const axis = (n: number) => Array.from({ length: 128 }, (_, i) => (i === n ? 1 : 0));
+  const fair = normalize(axis(1).map((x, i) => x + 0.9 * axis(2)[i]!))!;
+  const known = [{ ref: 'STK-0003', centroid: axis(1), seconds: 30 }];
+  assert.equal(suggestSpeakers([{ label: 'Speaker 1', centroid: fair, seconds: 20 }], known, new Set([...await expected(), 'me'])).length, 1);
+  assert.equal(suggestSpeakers([{ label: 'Speaker 1', centroid: fair, seconds: 20 }], known, new Set(['STK-0006', 'me'])).length, 0, 'an attendee the correction removed');
+});
+
 test('a task made first from a correction records that version and its slot\'s original place; requests never set either', async (t) => {
   const ws = await workspace(t);
   await reviewedMeeting(ws);
