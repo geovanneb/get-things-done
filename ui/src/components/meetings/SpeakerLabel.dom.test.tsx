@@ -16,7 +16,7 @@ function check(name: string, ok: boolean, detail = '') {
 const SHA = 'a'.repeat(64);
 const transcript = ['```text', '[00:00:01 → 00:00:04] Speaker 1', '  Fictional opening words.', '[00:00:05 → 00:00:09] Speaker 2', '  Fictional reply.', '```', ''].join('\n');
 const realFetch = globalThis.fetch;
-const voices: Voiceprints = { enabled: false, setting: false, speaker_model: false, consent_version: 1, consent_text: '', min_seconds: 10, prints: [], moved: [] };
+const voices: Voiceprints = { enabled: false, setting: false, speakers: false, speaker_model: false, folder: '~/.gtd/voiceprints', consent_version: 1, consent_text: '', min_seconds: 10, prints: [], moved: [] };
 fakeFetch({
   '/api/stakeholders?type=people': [],
   '/api/voiceprints': voices,

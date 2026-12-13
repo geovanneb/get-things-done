@@ -539,16 +539,18 @@ try {
       await page.goto(base + '/settings#transcription');
       await settle(page);
       const card = page.locator('#transcription');
-      // Models and remembered voices load on their own: wait for both before looking.
+      // Models load on their own: wait for them before looking. Remembered voices moved to Settings > Voices.
       await card.getByRole('radiogroup', { name: 'Transcription model' }).waitFor();
-      await card.locator('#remembered-voices').waitFor();
+      const voices = page.locator('#voices');
+      await voices.locator('#remembered-voices').waitFor();
+      check('transcription: points to Settings > Voices', await card.getByRole('link', { name: 'Settings > Voices' }).first().isVisible());
       const lists = (which) => card.getByRole('list', { name: new RegExp(`: ${which}$`), includeHidden: true }).first();
       check('transcription: a model\'s pluses and minuses wait behind a question',
         await lists('pluses').count() === 1 && await lists('minuses').count() === 1 && !(await lists('pluses').isVisible()) && !(await lists('minuses').isVisible()));
       await card.locator('summary', { hasText: 'What is it good and bad at?' }).first().click();
       check('transcription: the question opens both', await lists('pluses').isVisible() && await lists('minuses').isVisible());
       check('transcription: offline, nothing sent, stays in view', await card.getByText('nothing is sent anywhere', { exact: false }).isVisible());
-      check('transcription: consent and voices never shared stay in view', await card.getByText('never shared; check each suggestion', { exact: false }).isVisible());
+      check('voices: consent and voices never shared stay in view', await voices.getByText('never shared; check each suggestion', { exact: false }).first().isVisible());
       const keep = card.getByRole('checkbox', { name: 'Keep recordings after transcription' });
       const line = (on) => card.getByText(on ? /^On: after review, a recording is kept with its meeting\.$/ : /^Off: a recording is deleted/);
       check('transcription: what happens to a recording stays in view', await line(keptBefore).isVisible());
