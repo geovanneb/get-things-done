@@ -256,6 +256,11 @@ checks that the label's stretches are still the ones the voice was read from: a 
 it save nothing (or take it again). "Sounds like" suggestions are not made again; one for a label a moved line touches
 is not offered, and Use refuses it.
 
+Moves belong to one transcript of one version. **Find speakers again** makes a new version: the base version's words
+with new labels from speaker detection, so the old labels and their moves mean nothing there. It starts with no names
+and no moved lines (a line still wrong is moved again on it), and the base version keeps its own moves and names as
+they were.
+
 ### A reviewed meeting's original transcripts
 
 Once a meeting's review is done, its text lives in its own folder (`meetings/<id>/meeting.json`). The reviewed
