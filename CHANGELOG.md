@@ -8,6 +8,16 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
+  is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
+  (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same
+  checks as the list of speakers, for exactly the recording and transcript shown, and the name appears on every line of
+  that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
+  be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
+  closes the box and returns to the label.
+
 ### Fixed
 
 - **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
@@ -22,6 +32,10 @@ minor versions may include breaking changes.
   **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
   the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
   the disk allows). Meetings already affected get their folders the next time their update is opened.
+- **Stop and save no longer stays on "Saving…" forever when the server cannot be reached.** It still keeps trying
+  through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
+  trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
+  reached; the unsent part is never reported as saved. **Discard** works while saving too.
 
 ## [1.1.0] - 2026-12-11
 

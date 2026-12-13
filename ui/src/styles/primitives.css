@@ -432,6 +432,49 @@ select.gtd-control { padding-right: 6px; cursor: pointer; }
   .gtd-modal__header, .gtd-modal__body, .gtd-modal__footer { padding-left: var(--space-4); padding-right: var(--space-4); }
 }
 
+/* ---- Popover: a small dialog anchored to its control (components/common/Popover.tsx) ------------- */
+/* Placed by the component through --popover-top/--popover-left; on a phone a sheet at the bottom. */
+.gtd-popover {
+  position: fixed;
+  top: var(--popover-top, 0);
+  left: var(--popover-left, 0);
+  z-index: var(--z-popover);
+  width: min(400px, calc(100vw - var(--space-4)));
+  max-height: min(70vh, 560px, var(--popover-max-height, 70vh));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+.gtd-popover:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.gtd-popover__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+.gtd-popover__title { margin: 0; font-size: var(--text-sm); font-weight: 600; line-height: var(--leading-tight); color: var(--color-text); }
+.gtd-popover__body { overflow-y: auto; padding: var(--space-3) var(--space-4); }
+@media (max-width: 640px) {
+  .gtd-popover {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 80vh;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
 /* ---- Notice ----------------------------------------------------------- */
 .gtd-notice {
   display: flex;
@@ -534,6 +577,24 @@ mark.gtd-mark {
   color: inherit;
   border-radius: var(--radius-sm);
 }
+/* A speaker label that names that speaker: reads as the label, with a dotted line that says it can be clicked. */
+.gtd-reading-box .gtd-btn.gtd-reading-box__speaker {
+  height: auto;
+  min-height: 0;
+  padding: 0 var(--space-1);
+  margin-left: calc(-1 * var(--space-1));
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--color-text);
+  text-decoration: underline dotted var(--color-text-muted);
+  text-underline-offset: 3px;
+  vertical-align: baseline;
+  /* A long name and its label wrap with the line instead of running out of the box. */
+  white-space: normal;
+  text-align: left;
+  display: inline;
+}
+.gtd-reading-box .gtd-btn.gtd-reading-box__speaker[aria-expanded="true"] { background: var(--color-accent-subtle); }
 .gtd-reading-box__heard {
   background: var(--color-accent-subtle);
   border-radius: var(--radius-sm);
