@@ -24,6 +24,7 @@ import type { Task } from '../types';
 import { parseChange } from './transcriptChanges';
 import { parseSpeakerNames, type ConfirmedSpeakers } from './speakerData';
 import { retireHandoff } from './speakerHandoff';
+import { nameReviewSpeakers } from './reviewSpeakers';
 import { effectiveChanges, effectiveProblems, suggestionProblem, transcriptBase, transcriptReview, writerChange, type TranscriptReview } from './correctionTranscript';
 import { readFolder } from './meetingFolder';
 import { fillOriginalNames, writeCorrectedVersion } from './meetingVersions';
@@ -504,7 +505,13 @@ export interface ContextUpdateDetail extends ContextUpdate {
   held_meetings: HeldMeetingView[];
 }
 
-export interface HeldMeetingView { id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean }
+export interface HeldMeetingView {
+  id: string; title: string; meeting_date: string; record_index: number | null; files: string[]; linkable: boolean;
+  /** It came from a recording, so it has speakers to name on its page. */
+  recorded: boolean;
+  /** A done update only: the meeting has its own folder, where its speakers are named now. */
+  has_folder?: boolean;
+}
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
@@ -1334,10 +1341,19 @@ export class ContextUpdateService {
     if (await isAnalysisRunning(workspaceService.getWorkspacePath(), updateId(id))) {
       throw httpError(409, `Cannot ${action} while an analysis is running for this update; stop it first`);
     }
+    await this.requireDigestMoved(id, action);
+  }
+
+  /** A meeting digest is still moving its meetings into this update (its batch file names it). */
+  async digestMovingIn(id: string): Promise<boolean> {
+    const batch = await fsp.readFile(path.join(workspaceService.getWorkspacePath(), '.situation-board', 'routines', 'meeting-digest-batch.json'), 'utf-8').catch(() => '');
+    return batch.includes(`"${updateId(id)}"`);
+  }
+
+  private async requireDigestMoved(id: string, action: string): Promise<void> {
     // A meeting digest whose meetings are still leaving the queue: the queue deletes them only once this
     // update holds their files, so nothing may change it until then (it takes a moment, or the next run).
-    const batch = await fsp.readFile(path.join(workspaceService.getWorkspacePath(), '.situation-board', 'routines', 'meeting-digest-batch.json'), 'utf-8').catch(() => '');
-    if (batch.includes(`"${updateId(id)}"`)) {
+    if (await this.digestMovingIn(id)) {
       throw httpError(409, `Cannot ${action} while the meeting digest is still moving its meetings into this update; try again in a moment`);
     }
   }
@@ -1426,8 +1442,15 @@ export class ContextUpdateService {
       const follow_up_problem = current.kind === FOLLOW_UP_KIND && current.status !== 'done' ? followUpProblem(current, await this.list()) : undefined;
       const held_meetings = heldMeetings(current).map((m): HeldMeetingView => {
         const index = m.record ? current.meeting_records.indexOf(m.record) : -1;
-        return { id: m.id, title: m.title, meeting_date: m.meeting_date, record_index: index >= 0 ? index : null, files: m.files, linkable: m.linkable };
+        return { id: m.id, title: m.title, meeting_date: m.meeting_date, record_index: index >= 0 ? index : null, files: m.files, linkable: m.linkable, recorded: m.recorded };
       });
+      // A done update's meetings name their speakers on their own folder: only one that has it.
+      if (current.status === 'done') {
+        for (const h of held_meetings) {
+          const m = heldMeetings(current).find((x) => x.id === h.id)!;
+          h.has_folder = m.recorded && (await folderOf(workspaceService.getWorkspacePath(), current, m).catch(() => null))?.state === 'ok';
+        }
+      }
       return { ...current, proposals, material_files, materials_folder, transcripts, held_meetings, ...(correction_review ? { correction_review } : {}), ...(follow_up_problem !== undefined ? { follow_up_problem } : {}) };
     });
   }
@@ -1814,6 +1837,32 @@ export class ContextUpdateService {
       await this.write(file, data, update.notes, { meeting_records: this.clean(raws) });
       return (await this.read(id)).update;
     });
+  }
+
+  /**
+   * Names speakers of one recording of a digest meeting while this update waits for its review (reviewSpeakers.ts):
+   * into the update's private speakers file, which the meeting's folder takes its names from when the review is done.
+   * Under the update's lock, so it never interleaves with the cleanup that writes the folder and retires that file; a
+   * done update is refused (its meeting names on its own folder). Allowed while an analysis or apply runs: agents
+   * never write that file and are not pointed at it, and nothing they read changes. Refused while the digest is still moving its
+   * meetings in, as that writes the same file.
+   */
+  async nameReviewSpeakers(id: string, meeting: string, target: { recording: unknown; transcript_sha256: unknown }, names: unknown): Promise<Awaited<ReturnType<typeof nameReviewSpeakers>>> {
+    return this.serialized(id, async () => {
+      const { update } = await this.read(id);
+      await this.requireDigestMoved(id, 'name speakers');
+      return nameReviewSpeakers(workspaceService.getWorkspacePath(), update, meeting, target, names);
+    });
+  }
+
+  /** The update as it is on disk now, read without any cleanup: for checks that must not change anything. */
+  async current(id: string): Promise<ContextUpdate> {
+    return (await this.read(id)).update;
+  }
+
+  /** Runs `fn` under this update's lock: nothing else that changes the update (approval, cleanup, naming) runs meanwhile. */
+  async withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    return this.serialized(id, fn);
   }
 
   /**

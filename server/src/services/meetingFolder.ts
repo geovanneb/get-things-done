@@ -1,14 +1,14 @@
 import * as path from 'path';
 import { constants as fsConstants, promises as fsp } from 'fs';
 import { randomUUID } from 'crypto';
-import type { ContextUpdate } from './contextUpdateService';
+import type { ContextUpdate, DigestRecording } from './contextUpdateService';
 import { isMeetingId, isMeetingText, recordedHash, type HeldMeeting } from './meetingLibrary';
 import { atomicWrite } from '../utils/atomicWrite';
 import { hashFile } from '../utils/fileHash';
 import { fileInside, workspaceEntry } from '../utils/files';
 import { moveToTrash } from './trash';
 import { confirmedNames, fillNames, parseSpeakerNames, parseSpeakerSuggestions, parseSpeakerVoices, transcriptSpeakers, type ConfirmedSpeakers, type SpeakerName, type SpeakerSuggestion, type SpeakerVoices } from './speakerData';
-import { readHandoff, type Handoff, type HandoffMeeting } from './speakerHandoff';
+import { readHandoff, type Handoff, type HandoffMeeting, type HandoffRecording } from './speakerHandoff';
 import type { OriginalSeed } from './meetingVersions';
 import { decodeText } from '../utils/transcript';
 import { readWavFormat, WavError } from './transcription/wav';
@@ -516,6 +516,16 @@ async function writeFolder(ws: string, u: ContextUpdate, m: HeldMeeting, files: 
 }
 
 /**
+ * The handoff's entry for a recording the digest recorded: only one naming the very same recording, transcript and audio
+ * (names and hashes). Its names win over the queue's (`speaker_names`), also when empty: they are the latest the user
+ * gave, in the queue or during the review (reviewSpeakers.ts).
+ */
+export function handedRecording(speakers: HandoffMeeting | null | undefined, r: DigestRecording): HandoffRecording | undefined {
+  return speakers?.recordings.find((h) => h.source.name === r.source && h.source.sha256 === r.source_sha256
+    && h.transcript.name === r.transcript && h.transcript.sha256 === r.transcript_sha256 && (h.audio?.name ?? null) === r.file);
+}
+
+/**
  * The speakers of each recording's transcript in a new v1, from what the files copied into it really are. Each comes
  * from the digest's record of the recording (`u.digest_meetings`: which transcript and audio, with hashes, and the names
  * the user gave), with its stretches from the handoff when that names the very same recording, transcript and audio. A
@@ -534,8 +544,7 @@ async function originalsOf(u: ContextUpdate, m: HeldMeeting, speakers: HandoffMe
   for (const r of recordings.slice(0, MAX_ORIGINALS)) {
     if (out.some((o) => o.source.name === r.source) || !/^[0-9a-f]{64}$/.test(r.source_sha256)) continue;
     if (!listed.some((f) => f.name === r.transcript && f.sha256 === r.transcript_sha256)) continue;
-    const handed = speakers?.recordings.find((h) => h.source.name === r.source && h.source.sha256 === r.source_sha256
-      && h.transcript.name === r.transcript && h.transcript.sha256 === r.transcript_sha256 && (h.audio?.name ?? null) === r.file);
+    const handed = handedRecording(speakers, r);
     const from = r.file ? audio.find((a) => a.name === r.file && a.sha256 === r.source_sha256) ?? null : null;
     // A copy that cannot be read now fails the folder (written again on the next cleanup), never a v1 without speakers.
     const text = decodeText(await fsp.readFile(path.join(textDir, r.transcript))) ?? '';
