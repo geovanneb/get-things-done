@@ -1,0 +1,93 @@
+import type { HeardVoiceReply } from './protocol';
+import { soundTurns, speakerTurns, type SpeakerTurn } from './parts';
+import { centroid, cleanIntervals, compact, secondsOf, type Interval } from './voices';
+import { MERGE_SAMPLES, mergeClusters, mergedSpeakerTurns, shareSamples, type Cluster } from './merge';
+
+/**
+ * What a speakers job does after the detection, without the models: the worker gives it the detection's turns and a
+ * way to embed a stretch of the recording, so the tests can run it with fakes.
+ */
+
+/** One embedding of a stretch of the recording; null when the model can tell nothing from it. */
+export type Embed = (interval: Interval) => number[] | null;
+
+/** The same, each stretch embedded once however often it is asked for (joining and suggestions share stretches). */
+export function cachedEmbed(embed: Embed): Embed {
+  const known = new Map<string, number[] | null>();
+  return (i) => {
+    const key = `${i.start}-${i.end}`;
+    if (!known.has(key)) known.set(key, embed(i));
+    return known.get(key)!;
+  };
+}
+
+/**
+ * The detection's clusters joined where they are one voice, and short sounds left without a label (see merge.ts):
+ * each cluster's clean stretches are embedded with the same model, then grouped and numbered by who speaks first.
+ * Null when there is nothing to judge by (no clean stretch anywhere); throws when the model told nothing from any.
+ */
+export function refinedTurns(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, onPart: (part: number) => void = () => {}): SpeakerTurn[] | null {
+  const sound = soundTurns(raw, seconds);
+  // Internal numbers from 1: the detection's cluster 0 is a voice like any other, not "no label".
+  const ids = [...new Set(sound.map((t) => t.speaker))];
+  const own = sound.map((t) => ({ ...t, speaker: ids.indexOf(t.speaker) + 1 }));
+  const all = ids.map((_, n) => cleanIntervals(own, n + 1, { samples: MERGE_SAMPLES, seconds: Infinity }));
+  const allowed = shareSamples(all.map((pieces) => pieces.length));
+  // The longest stretches first, as `cleanIntervals` picks them, when a cluster may embed fewer than it has.
+  const pieces = all.map((p, n) => (p.length > allowed[n]! ? cleanIntervals(own, n + 1, { samples: allowed[n]!, seconds: Infinity }) : p));
+  const total = pieces.reduce((s, p) => s + p.length, 0);
+  if (total === 0) return null;
+  let done = 0;
+  const clusters: Cluster[] = ids.map((id, n) => ({
+    id,
+    embeddings: pieces[n]!.flatMap((i) => {
+      const e = embed(i);
+      onPart(++done / total);
+      return e ? [e] : [];
+    }),
+    intervals: own.filter((t) => t.speaker === n + 1),
+  }));
+  if (clusters.every((c) => c.embeddings.length === 0)) throw new Error(`no embedding from any of ${total} clean stretches`);
+  return mergedSpeakerTurns(raw, mergeClusters(clusters), seconds);
+}
+
+/**
+ * Each voice's mean embedding over its clean speech, on the turns as the transcript numbers them (after joining), so
+ * suggestions match the labels shown. They leave the worker only as numbers, never as audio.
+ */
+export function voicesOf(embed: Embed, turns: readonly SpeakerTurn[]): HeardVoiceReply[] {
+  const voices: HeardVoiceReply[] = [];
+  for (const speaker of new Set(turns.map((t) => t.speaker).filter((v) => v > 0))) {
+    const intervals = cleanIntervals(turns, speaker);
+    const embeddings = intervals.map((i) => embed(i));
+    const used = intervals.filter((_, n) => embeddings[n]);
+    const mean = centroid(embeddings.filter((e): e is number[] => e !== null));
+    const each = intervals.flatMap((i, n) => (embeddings[n] ? [{ seconds: Math.round((i.end - i.start) * 1000) / 1000, embedding: compact(embeddings[n]!) }] : []));
+    if (mean) voices.push({ speaker, centroid: compact(mean), seconds: secondsOf(used), samples: each });
+  }
+  return voices;
+}
+
+/**
+ * A speakers job's result. Joining and suggestions are only a help: when joining fails, or has nothing to judge by,
+ * the speakers are as the detection found them; when suggestions fail, the speakers are still told apart.
+ */
+export function speakersOf(raw: readonly { start: number; end: number; speaker: number }[], seconds: number, embed: Embed, options: { identify?: boolean; onPart?: (part: number) => void; log?: (message: string) => void } = {}): { turns: SpeakerTurn[]; voices?: HeardVoiceReply[] } {
+  const log = options.log ?? (() => {});
+  const cached = cachedEmbed(embed);
+  let turns: SpeakerTurn[] | null = null;
+  try {
+    turns = refinedTurns(raw, seconds, cached, options.onPart);
+    if (!turns) log('Joining speakers: no clean speech to compare, kept as detected');
+  } catch (err) {
+    log(`Joining speakers: ${(err as Error).message}`);
+  }
+  turns ??= speakerTurns(raw, seconds);
+  if (!options.identify) return { turns };
+  try {
+    return { turns, voices: voicesOf(cached, turns) };
+  } catch (err) {
+    log(`Voices: ${(err as Error).message}`);
+    return { turns };
+  }
+}
