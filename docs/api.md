@@ -99,7 +99,7 @@ The stream sends a comment line every 30 seconds to keep the connection open.
 | `GET` | `/api/tasks` | List active tasks. Optional filters: `status`, `priority`, `tags` (comma-separated), `stakeholder_ref`, `search` |
 | `POST` | `/api/tasks` | Create a task. Returns `201` with the new task and its generated id |
 | `GET` | `/api/tasks/:id` | Get one task's frontmatter |
-| `PUT` | `/api/tasks/:id` | Update a task's fields |
+| `PUT` | `/api/tasks/:id` | Send a nonempty object of task fields. Include the last `updated_at` string as `expected_updated_at` to refuse a stale save (`409`). An empty edit or a non-string version returns `400`. Replacing the stakeholder list updates its references, including when removing the last person. Edits preserve the task's identity, creation time, `routine_ref` and `routine_occurrence`. |
 | `DELETE` | `/api/tasks/:id` | Delete the task folder and everything in it. Returns `204` |
 | `POST` | `/api/tasks/:id/archive` | Move the task to `tasks/archive/` and set its status to `archived` |
 | `GET` | `/api/tasks/:id/content` | Get the Markdown body of `task.md` |

@@ -4,6 +4,7 @@
  * Screenshots are review artifacts in .visual-output/voices; no baselines are updated.
  */
 /* global document, innerWidth */
+import { closeTestWorkspace } from './close-test-workspace.mjs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,6 +112,35 @@ await fs.mkdir(out, { recursive: true });
         const page = await context.newPage();
         const errors = [];
         page.on('pageerror', (e) => errors.push(e.message));
+        // Both retention questions must reflect the same choice as soon as it is saved.
+        let keepText = null;
+        await context.route('**/api/transcription', async (route) => {
+          const response = await route.fetch();
+          const json = await response.json();
+          Object.assign(json.settings, { recognize_voices: true, keep_recordings: false, keep_recordings_for_voices: null });
+          await route.fulfill({ response, json });
+        });
+        const cleanup = await (await fetch(base + '/api/routines/system-cleanup')).json();
+        await context.route('**/api/routines/system-cleanup', async (route) => {
+          if (route.request().method() === 'PUT') keepText = route.request().postDataJSON().meetings.keep_text;
+          cleanup.settings.meetings = { keep_text: keepText };
+          await route.fulfill({ json: cleanup });
+        });
+        await page.goto(base + '/meetings');
+        const needsText = page.getByText(/This needs Keep meeting transcripts/);
+        await needsText.waitFor();
+        // No page overflow is not enough: side-by-side actions once squeezed this text to a few letters per line.
+        assert.ok(await needsText.evaluate((el) => {
+          const notice = el.closest('.gtd-notice');
+          return notice.querySelector('.gtd-notice__body').clientWidth >= notice.clientWidth / 2;
+        }), 'The retention explanation needs at least half the notice width');
+        await page.getByRole('button', { name: 'Keep transcripts', exact: true }).focus();
+        await page.keyboard.press('Enter');
+        await needsText.waitFor({ state: 'hidden' });
+        assert.equal(keepText, true);
+        assert.ok(await page.getByRole('button', { name: /Yes, keep for/ }).isVisible());
+        await context.unroute('**/api/routines/system-cleanup');
+        await context.unroute('**/api/transcription');
         await page.goto(base + '/meetings/' + id);
         await page.getByRole('button', { name: 'Edit speakers', exact: true }).click();
         const button = page.getByRole('button', { name: 'Remember the voice of ' + person.name });
@@ -162,9 +192,7 @@ await fs.mkdir(out, { recursive: true });
       }
   } finally {
     await browser?.close();
-    server?.kill();
-    if (server) await new Promise((r) => server.once('exit', r));
-    await fs.rm(tmp, { recursive: true, force: true });
+    await closeTestWorkspace(server, tmp);
   }
 })().catch((e) => {
   console.error(e);

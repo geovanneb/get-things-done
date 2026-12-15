@@ -587,3 +587,14 @@ test('the review reports from the server whether the recordings are still kept, 
   await new TranscriptionModelService().updateSettings({ recognize_voices: false }, clock.at);
   assert.deepEqual((await updates.get(updateId)).voice_recordings.map((v) => [v.until, v.why]), [[null, 'revoked']]);
 });
+
+test('switching workspaces does not postpone the first cleanup of expired recordings', async (t) => {
+  const { ws, clock } = await workspace(t);
+  const { updateId, file } = await digested(ws);
+  const other = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-other-'));
+  t.after(() => fsp.rm(other, { recursive: true, force: true }));
+  clock.at = new Date(Date.parse(UNTIL) + 1000);
+  await sweepVoiceRecordings(other);
+  assert.equal(await sweepVoiceRecordings(ws, 600_000), 1);
+  assert.equal(await exists(path.join(ws, 'context-updates', updateId, 'materials', file)), false);
+});

@@ -97,6 +97,17 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- Removing the last stakeholder from a task also removes their reference from future execution packages.
+  A task with unreadable Markdown stays in its active folder when archiving fails.
+- Editing a scheduled task preserves its routine and occurrence. A fresh clone without local receipts can
+  recognise the existing task and skip creating a duplicate.
+- The task list reads files in small batches. A backup folder no longer consumes task IDs, and a numeric
+  description in Markdown no longer hides search results from the task body.
+- Name checks skip large embedded HTML blocks faster and ignore script content after a partial closing tag.
+- Task operations refuse linked task paths. Invalid version fields and empty edits no longer change the saved task.
+- Switching workspaces no longer delays cleanup of expired recordings. The Meetings page updates its retention
+  warning when you enable transcripts and keeps the explanation readable on a phone.
+- Switching files clears the previous response immediately, including when the next request fails.
 - **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
   two-person meeting could show dozens of labels, most holding a single word. Parts of a recording that sound like the
   same person are now joined under one label, and a voice heard only briefly usually gets no label of its own (a guest

@@ -1,9 +1,11 @@
+import { mapLimit } from '../utils/mapLimit';
 import { deleteAttachment, safeFileName, saveAttachment, topLevelName, workspaceEntry, workspaceFolder, withOfficeCheck, FolderFile } from '../utils/files';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { Task, TaskStatus, Priority } from '../types';
 import { DONE_STATUSES } from './taskStatus';
 import { BOARD_COLUMN_ID } from './boardColumns';
+import { atomicCreate } from '../utils/atomicWrite';
 import { FileService } from './fileService';
 import { WorkspaceService } from './workspace';
 import { reserveIds, reservedSequence } from './idReservations';
@@ -34,8 +36,11 @@ function inArchive<T>(deliverables: T, id: string): T {
  * field by field, so a field not handled there or listed here is dropped on create (update keeps it).
  */
 const OPTIONAL_CREATE_FIELDS = ['slug', 'task_type', 'contexts', 'preferred_agent', 'confidentiality', 'review_date', 'estimated_hours'] as const;
-/** Written by the server when a task is made from a meeting action item; never taken from a request. */
-const SERVER_FIELDS = ['meeting_action', 'meeting_action_source', 'change_requests', 'waiting'] as const;
+/** Server-owned fields an ordinary task save cannot change. */
+const SERVER_FIELDS = [
+  'type', 'schema_version', 'created_at', 'routine_ref', 'routine_occurrence',
+  'meeting_action', 'meeting_action_source', 'change_requests', 'waiting',
+] as const;
 
 /**
  * What a task waits for (#82): one record, set and resolved with its own actions, never by an ordinary save. Independent
@@ -93,6 +98,7 @@ const TASK_LIST_FIELDS = ['tags', 'skills', 'deliverables', 'dependencies', 'sta
  * status or priority must be one the board knows, or the task would be saved and then shown nowhere.
  */
 function checkTaskInput(data: Record<string, unknown>): void {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw httpError(400, 'Send a task as a JSON object.');
   requireText(data, TASK_TEXT_FIELDS);
   requireList(data, TASK_LIST_FIELDS);
   const { status, priority } = data;
@@ -267,23 +273,16 @@ export class TaskService {
    * Anything else wrong with it (a file in its place, no access) fails as before, never as an empty board.
    */
   async listTasks(filters?: TaskFilters): Promise<Task[]> {
-    const activeDir = this.getActiveDir();
-    const found = await fsp.stat(activeDir).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    });
-    if (!found) return [];
-    if (!found.isDirectory()) throw Object.assign(new Error(`ENOTDIR: not a directory, ${activeDir}`), { code: 'ENOTDIR' });
-    return this.readTaskFolders(activeDir, filters);
+    return this.readTaskFolders(this.getActiveDir(), filters);
   }
 
-  /** Tasks filed away under `tasks/archive/`. The board never shows these; Insights counts them. */
   /** The task, active or archived, that was made from this meeting action item, if any. */
   async findByMeetingAction(meetingAction: string): Promise<Task | null> {
     const all = [...await this.listTasks().catch(() => []), ...await this.listArchivedTasks().catch(() => [])];
     return all.find((t) => (t as Record<string, unknown>)['meeting_action'] === meetingAction) ?? null;
   }
 
+  /** Tasks filed away under `tasks/archive/`. The board never shows these; Insights counts them. */
   async listArchivedTasks(): Promise<Task[]> {
     return (await this.readTaskFolders(this.getArchiveDir())).map((t) => ({ ...t, deliverables: inArchive(t.deliverables, t.id) }));
   }
@@ -293,15 +292,17 @@ export class TaskService {
    * so validation reports them instead of letting the task disappear without a trace.
    */
   async listUnreadableTaskFiles(): Promise<{ path: string; error: string }[]> {
-    const dir = this.getActiveDir();
+    const dir = await workspaceEntry(workspaceService.getWorkspacePath(), this.getActiveDir(), true);
     const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
     const unreadable: { path: string; error: string }[] = [];
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const taskFile = path.join(dir, entry.name, 'task.md');
-      if (!(await fileService.exists(taskFile))) continue;
       try {
+        const stat = await fsp.lstat(taskFile).catch(() => null);
+        if (!stat) continue;
+        if (!stat.isFile()) throw new Error('Expected a regular task.md file.');
         await fileService.readMarkdown<Task>(taskFile);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -312,60 +313,58 @@ export class TaskService {
   }
 
   private async readTaskFolders(dir: string, filters?: TaskFilters): Promise<Task[]> {
+    await workspaceEntry(workspaceService.getWorkspacePath(), dir, true);
     // A missing folder holds no tasks; one that cannot be read (no access, not a folder) fails, never as an empty list.
     const entries = await fsp.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return [];
       throw err;
     });
-    const tasks: Task[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+    // Read a bounded number at once, keeping directory order for tasks with equal priority.
+    const tasks = await mapLimit(entries.filter((entry) => entry.isDirectory()), 8, async (entry) => {
       const taskFile = path.join(dir, entry.name, 'task.md');
-      if (!(await fileService.exists(taskFile))) continue;
-
       try {
+        if (!(await fsp.lstat(taskFile)).isFile()) return null;
         const { data: read, content } = await fileService.readMarkdown<Task>(taskFile);
         const task = readable(read, textOf((read as Record<string, unknown>)['id']) || entry.name, content, taskFile);
 
         if (filters) {
-          if (filters.status && task.status !== filters.status) continue;
-          if (filters.priority && task.priority !== filters.priority) continue;
+          if (filters.status && task.status !== filters.status) return null;
+          if (filters.priority && task.priority !== filters.priority) return null;
           if (filters.tags && filters.tags.length > 0) {
             const hasTag = filters.tags.some((t) => task.tags.includes(t));
-            if (!hasTag) continue;
+            if (!hasTag) return null;
           }
-          if (filters.stakeholder_ref && !task.stakeholder_refs.includes(filters.stakeholder_ref)) continue;
+          if (filters.stakeholder_ref && !task.stakeholder_refs.includes(filters.stakeholder_ref)) return null;
           if (filters.search) {
             const q = filters.search.toLowerCase();
             const matches =
               task.title?.toLowerCase().includes(q) ||
-              task.description?.toLowerCase().includes(q) ||
-              task.objective?.toLowerCase().includes(q) ||
+              textOf(task.description).toLowerCase().includes(q) ||
+              textOf(task.objective).toLowerCase().includes(q) ||
               task.body?.toLowerCase().includes(q);
-            if (!matches) continue;
+            if (!matches) return null;
           }
         }
 
-        tasks.push(task);
+        return task;
       } catch {
-        // Skip malformed task files
+        return null; // Validation reports malformed files separately.
       }
-    }
+    });
 
-    return tasks.sort((a, b) => {
-      const priorityOrder: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+    const priorityOrder: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+    return tasks.filter((task): task is Task => task !== null).sort((a, b) => {
       return (priorityOrder[a.priority] ?? 4) - (priorityOrder[b.priority] ?? 4);
     });
   }
 
   async getTask(id: string): Promise<Task> {
-    const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
+    const taskFile = await workspaceEntry(workspaceService.getWorkspacePath(), path.join(this.getActiveDir(), topLevelName(id), 'task.md'), true);
 
     const buildTask = (read: Task, content: string, filePath: string): Task => readable(read, id, content, filePath);
 
     if (!(await fileService.exists(taskFile))) {
-      const archiveFile = path.join(this.getArchiveDir(), topLevelName(id), 'task.md');
+      const archiveFile = await workspaceEntry(workspaceService.getWorkspacePath(), path.join(this.getArchiveDir(), topLevelName(id), 'task.md'), true);
       if (!(await fileService.exists(archiveFile))) {
         throw new Error(`Task not found: ${id}`);
       }
@@ -379,10 +378,11 @@ export class TaskService {
   }
 
   private async generateSlashCommand(): Promise<void> {
-    const commandsDir = path.join(workspaceService.getWorkspacePath(), '.claude', 'commands');
-    await fileService.ensureDir(commandsDir);
+    const ws = workspaceService.getWorkspacePath();
+    const commandsDir = path.join(ws, '.claude', 'commands');
     const commandFile = path.join(commandsDir, 'gtd-task.md');
-    if (await fsp.access(commandFile).then(() => true).catch(() => false)) return;
+    // The optional fallback must never write through a linked commands folder or fail an already saved task.
+    if (!await workspaceEntry(ws, commandFile, true).catch(() => null) || await fileService.exists(commandFile)) return;
     const content = `---
 description: Execute a task by ID (e.g. /gtd-task TASK-2026-0001)
 ---
@@ -395,7 +395,13 @@ Produce the deliverable as specified by the task's output template. When you sta
 
 If the executive comes back with feedback on a task that is already \`in_review\`, set the status back to \`in_progress\` as your very first action, before editing anything, then back to \`in_review\` once the fix is saved. This applies to every correction, however small.
 `;
-    await fsp.writeFile(commandFile, content, 'utf-8');
+    try {
+      await fileService.ensureDir(commandsDir);
+      await workspaceEntry(ws, commandsDir);
+      await atomicCreate(commandFile, content, null);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') console.warn('Could not create the optional task command', err);
+    }
   }
 
   /**
@@ -593,23 +599,26 @@ If the executive comes back with feedback on a task that is already \`in_review\
   }
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {
-    checkBoardColumn((data as Record<string, unknown>)['board_column'], true);
     checkTaskInput(data as Record<string, unknown>);
+    if (!Object.keys(data).some((key) => key !== 'expected_updated_at')) throw httpError(400, 'Send at least one task field to update.');
+    checkBoardColumn(data.board_column, true);
+    if (data.expected_updated_at !== undefined && typeof data.expected_updated_at !== 'string') {
+      throw httpError(400, 'Send expected_updated_at as the timestamp of the task you edited.');
+    }
     return this.withTaskLock(id, () => this.updateTaskUnlocked(id, data));
   }
 
   private async updateTaskUnlocked(id: string, input: Partial<Task>): Promise<Task> {
     // `expected_updated_at`: the version the user started editing from (the task page sends it). A save made from an
     // older version is refused, so it can never undo what happened meanwhile (a Request changes, an agent's update).
-    // Without it (board moves, scripts), a save applies as before.
+    // Scripts can still omit it for an unconditional edit.
     const { expected_updated_at: expected, ...data } = input as Partial<Task> & { expected_updated_at?: unknown };
-    const existing = await this.getTask(id);
+    const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
+    const { data: read, content: existingContent } = await fileService.readMarkdown<Task>(taskFile);
+    const existing = readable(read, id, existingContent, taskFile);
     if (typeof expected === 'string' && expected !== existing.updated_at) {
       throw httpError(409, 'The task changed since you started editing. Your edits are not saved: load the latest version, then make them again.');
     }
-    const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
-    const { content: existingContent } = await fileService.readMarkdown<Task>(taskFile);
-
     const now = nextUpdatedAt(existing.updated_at);
     const updated: Task = {
       ...existing,
@@ -621,9 +630,14 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // A field sent as null is cleared (the task page clears a due date this way): removed, never written as `null`,
     // which no field of the task schema allows. The required ones keep what they had.
     for (const [key, value] of Object.entries(data)) {
-      if (value !== null) continue;
+      if (value !== null || key === 'id' || key === 'updated_at') continue;
       if (key === 'title' || key === 'status' || key === 'priority' || (TASK_LIST_FIELDS as readonly string[]).includes(key)) (updated as Record<string, unknown>)[key] = (existing as Record<string, unknown>)[key];
       else delete (updated as Record<string, unknown>)[key];
+    }
+    // A full draft still carries the old derived refs. Preserve older refs-only files on unrelated edits.
+    if (Array.isArray(data.stakeholders) && (data.stakeholders.length || (Array.isArray(existing.stakeholders) && existing.stakeholders.length))) {
+      updated.stakeholder_refs = data.stakeholders.map((s) => typeof s === 'string' ? s : s?.ref)
+        .filter((ref): ref is string => typeof ref === 'string' && !!ref);
     }
     stampStatusDates(existing.status, updated, now);
     // What the server recorded about the task's origin stays as it was, whatever the request says.
@@ -673,20 +687,30 @@ If the executive comes back with feedback on a task that is already \`in_review\
       throw new Error(`Task not found: ${id}`);
     }
 
+    // Parse and back up before moving anything. A broken task or an unavailable trash must leave the board intact.
+    const original = path.join(activeDir, 'task.md');
+    const { data, content } = await fileService.readMarkdown<Task>(original);
+    await workspaceEntry(workspaceService.getWorkspacePath(), archiveDir, true);
+    if (await fileService.exists(archiveDir)) throw httpError(409, 'A folder for this task already exists in the archive.');
     await fileService.ensureDir(this.getArchiveDir());
-    await fsp.rename(activeDir, archiveDir);
+    await fileService.backup(original);
 
     // Update status to archived; a deliverable's path inside the task's own folder moves with it, so its file still opens.
     const taskFile = path.join(archiveDir, 'task.md');
-    const { data, content } = await fileService.readMarkdown<Task>(taskFile);
     data.status = 'archived';
     if (Array.isArray(data.deliverables)) data.deliverables = inArchive(data.deliverables, id);
     data.updated_at = nextUpdatedAt(data.updated_at);
-    await fileService.writeMarkdown(taskFile, data as unknown as Record<string, unknown>, content);
+    await fsp.rename(activeDir, archiveDir);
+    try {
+      await fileService.writeMarkdown(taskFile, data as unknown as Record<string, unknown>, content, { backup: false });
+    } catch (err) {
+      await fsp.rename(archiveDir, activeDir);
+      throw err;
+    }
   }
 
   async getTaskContent(id: string): Promise<string> {
-    const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
+    const taskFile = await workspaceEntry(workspaceService.getWorkspacePath(), path.join(this.getActiveDir(), topLevelName(id), 'task.md'), true);
     if (!(await fileService.exists(taskFile))) {
       throw new Error(`Task not found: ${id}`);
     }
@@ -704,37 +728,30 @@ If the executive comes back with feedback on a task that is already \`in_review\
   }
 
   private async generateTaskId(): Promise<string> {
-    const year = new Date().getFullYear();
-    const activeDir = this.getActiveDir();
+    const ws = workspaceService.getWorkspacePath();
+    const prefix = `TASK-${new Date().getFullYear()}-`;
+    const activeDir = await workspaceEntry(ws, this.getActiveDir(), true);
+    const archiveDir = await workspaceEntry(ws, this.getArchiveDir(), true);
     await fileService.ensureDir(activeDir);
 
-    const entries = await fsp.readdir(activeDir).catch(() => []);
-    const prefix = `TASK-${year}-`;
-
-    let maxSeq = 0;
-    for (const entry of entries) {
-      if (entry.startsWith(prefix)) {
-        const seq = parseInt(entry.substring(prefix.length), 10);
-        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+    // Only complete task ids count. A backup directory must not advance or exhaust the sequence.
+    let maxSeq = await reservedSequence(prefix);
+    for (const dir of [activeDir, archiveDir]) {
+      const entries = await fsp.readdir(dir).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return [];
+        throw err;
+      });
+      for (const entry of entries) {
+        if (entry.startsWith(prefix) && /^\d{4}$/.test(entry.slice(prefix.length))) {
+          maxSeq = Math.max(maxSeq, Number(entry.slice(prefix.length)));
+        }
       }
     }
-
-    // Also check archive
-    const archiveDir = this.getArchiveDir();
-    const archiveEntries = await fsp.readdir(archiveDir).catch(() => []);
-    for (const entry of archiveEntries) {
-      if (entry.startsWith(prefix)) {
-        const seq = parseInt(entry.substring(prefix.length), 10);
-        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
-      }
-    }
-
-    // Ids of deleted tasks and of tasks the cleanup job removed stay taken, so old links never point at a new task.
-    maxSeq = Math.max(maxSeq, await reservedSequence(prefix));
 
     // mkdir without recursive is an exclusive reservation shared by CLI and server writers.
     // A scan alone lets simultaneous manual and scheduled tasks overwrite the same task.md.
     for (let attempt = 0; attempt < 20; attempt++) {
+      if (maxSeq >= 9999) throw httpError(409, 'All task ids for this year are taken.');
       const id = `${prefix}${String(++maxSeq).padStart(4, '0')}`;
       try {
         await fsp.mkdir(path.join(activeDir, id));

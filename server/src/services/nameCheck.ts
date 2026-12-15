@@ -118,7 +118,9 @@ export function buildRegistry(input: { names: string[]; organizations?: string[]
 
 /** Spaces of the same length as `text`, keeping its line breaks. */
 function spaces(text: string): string {
-  return text.replace(/[^\n]/g, ' ');
+  // A single tag can contain megabytes of embedded data. Keep line breaks and offsets without a match per character.
+  if (!text.includes('\n')) return ' '.repeat(text.length);
+  return text.replace(/[^\n]+/g, (line) => ' '.repeat(line.length));
 }
 
 /** Replaces each match with spaces (keeping line breaks), or keeps one part of it. Every pattern here must be linear. */
@@ -149,7 +151,9 @@ function blankBetween(text: string, open: RegExp, close: (opened: RegExpExecArra
     let found: RegExpExecArray | null = null;
     // Once a closer is known to be missing from some point on, it is missing from every later point: never search again.
     if (!missing.has(closeText)) {
-      const closer = new RegExp(closeText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      // Match the whole closing tag. A string like "</scripted>" inside a script must not expose the rest as prose.
+      const suffix = closeText.startsWith('</') ? '\\s*>' : '';
+      const closer = new RegExp(closeText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + suffix, 'gi');
       closer.lastIndex = m.index + m[0].length;
       found = closer.exec(text);
       if (!found) missing.add(closeText);

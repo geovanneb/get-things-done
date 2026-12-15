@@ -162,7 +162,7 @@ export default function MeetingsView() {
       <PageHeader description={t('meetings.everyMeetingRecordedHereOr')} />
       {retention && retention.keep_text === null && <KeepTextQuestion days={retention.days} onAnswered={() => { refetchCleanup(); refetchHistory(); }} />}
       {/* Asked once of someone who turned on Recognize known voices before recordings could be kept for it. */}
-      <KeepForVoices variant="meetings" settings={speech?.settings} onChanged={refetchSpeech} />
+      <KeepForVoices variant="meetings" textKept={retention?.keep_text === true} settings={speech?.settings} onChanged={refetchSpeech} />
       <Card
         title={own ? recorder.title : elsewhere ? t('meetings.recordingInAnotherPage', { title: elsewhere.title }) : t('queuedMeetingActions.recording')}
         description={following ? undefined : t('meetings.transcribedOnThisComputerWith')}

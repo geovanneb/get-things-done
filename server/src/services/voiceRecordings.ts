@@ -91,7 +91,7 @@ export async function settleFolder(ws: string, id: string, removeNow = false): P
 /** Whether a folder, as read, has recordings kept for voices still to remove. */
 const owes = (m: FolderManifest) => (m.audio_removed ?? []).some((r) => r.pending) || Boolean(m.transcribe && !m.audio.some((a) => a.name === m.transcribe!.file));
 
-let lastSweep = 0;
+let lastSweep: { workspace: string; at: number } | undefined;
 
 /**
  * Removes every recording kept for voices that is no longer kept, in `ws` only: in meeting folders (and drafts an
@@ -100,8 +100,8 @@ let lastSweep = 0;
  */
 export async function sweepVoiceRecordings(ws: string, minIntervalMs = 0): Promise<number> {
   const at = Date.now();
-  if (minIntervalMs && at - lastSweep < minIntervalMs) return 0;
-  lastSweep = at;
+  if (lastSweep?.workspace === ws && at >= lastSweep.at && at - lastSweep.at < minIntervalMs) return 0;
+  lastSweep = { workspace: ws, at };
   return withWorkspacePath(ws, async () => {
     let removed = 0;
     const retention = await readRetention(ws).catch(() => null);

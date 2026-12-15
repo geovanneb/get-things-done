@@ -73,3 +73,68 @@ languages. No change needed; routes still load on demand.
   commits by itself. A later release could ignore such recordings, or warn before staging one.
 - **Node 20** (see ora above): end of life, still declared, works today.
 - The eleven moderate desktop advisories are in build tools only and wait for `electron-builder` updates.
+
+## Follow-up on `release/regression-1.2.0`
+
+The follow-up started from `8b4d9b6`. The findings below were reproduced in disposable workspaces.
+The original review above describes the earlier build.
+
+| Area | Reproduction and change | Regression coverage |
+| --- | --- | --- |
+| Task storage | Linked task directories and metadata could lead task operations outside the intended folder. Task reads and writes now check the workspace path, listing skips linked metadata, and the optional command uses exclusive creation. Cleanup reports a failed plan if it cannot read a task root. | `task-create.test.ts`, `system-cleanup.test.ts` |
+| Archiving | A parse failure after moving a task removed it from the board. The service now reads and backs up the file before moving it and attempts to move the folder back on write failure. | `task-create.test.ts`, `archive-deliverable-paths.test.ts` |
+| Task edits | A full save could retain a removed person's reference in a later execution package. A malformed edit could also clear identity fields or bypass an intended version check. Saves synchronize the people and their references and reject empty edits and malformed versions. | `task-create.test.ts`, `scripts/smoke-test.mjs` |
+| Routine history | Clearing a scheduled task's routine in an edit and cloning the workspace without local receipts created a duplicate on startup. Edits now preserve both the routine and its occurrence. | `routines.test.ts` |
+| Task IDs and search | A backup directory could advance the counter beyond the four-digit schema. The allocator now counts complete IDs and reports exhaustion with HTTP 409. A numeric YAML description no longer hides matches in the body. | `task-create.test.ts` |
+| Name checks | A partial closing tag inside a script exposed the rest of the script to the prose checker. Matching the complete tag and blanking whole lines keeps the original line numbers and UTF-16 offsets. | `name-check.test.ts` |
+| Audio retention | Sweeping one workspace delayed cleanup in the next by up to ten minutes. Changing workspaces now permits an immediate sweep. The expiry check for playback was already independent of cleanup. | `meeting-voice-recordings.test.ts` |
+| Dashboard data | The previous response could appear while loading a different URL or after a failed workspace change. A late refresh could cancel the new request. The API hook now binds each response and refresh to its URL and workspace argument. Transcript reads also track the expected digest and attempt. | `requests.dom.test.tsx` |
+| Retention prompt | A second cleanup request left a stale warning after enabling transcripts. On a phone, the buttons squeezed the explanation to a few letters per line. The prompt now uses the page's current choice and puts the actions below the text. | `scripts/voiceprint-ui-check.mjs` |
+| Browser checks | Outdated accessible names and two matching import actions stopped the release script. It now uses the created task's actual title and selects the intended import action. | `scripts/release-browser-check.mjs` |
+| Test shutdown | Two browser scripts failed with `ENOTEMPTY` after successful assertions. The browser and smoke scripts now wait for the server to exit and retry transient errors when removing their disposable workspace. | `scripts/visual-check.mjs`, `scripts/voiceprint-ui-check.mjs`, `scripts/smoke-test.mjs` |
+| npm package | A local build included eight obsolete Kaizen route and service files left in `server/dist`. The server build now clears its output before compiling. CI puts a stale module there and checks that it stays out of the tarball. | `.github/workflows/ci.yml` |
+
+### Performance and scope
+
+A local Node 22 comparison of `TaskService.listTasks()` on 1,000 small fictional Markdown tasks gave
+a median of **56 ms before and 22 ms after** over seven warm runs per build, following two warm-ups.
+Reads now share the meeting list's bounded mapper, with eight concurrent reads and stable order for
+equal priorities. Saving also reads the task once for both the version check and its body. This sample
+measures service time on one Mac, excluding the network, rendering and cold disk access.
+
+The name check and DOCX scaling tests exceeded their timing limits when running several Node suites
+and builds simultaneously. The HTML check was allocating a match per character to mask markup.
+For a 2 MiB HTML sample of repeated unclosed script tags, the median time to extract and check the
+blank output fell from **79 ms to 15 ms** after one warm-up and seven measured runs per build, alternating
+which build ran first. This benchmark exercises `proseOf` and a check of the resulting string,
+excluding the rest of the name checker.
+Both test files passed together in isolation. The DOCX code and all timing limits are unchanged.
+
+A task lock coordinates participating writers. An external editor can still change a file between
+the read and replacement. An interrupted archive can still require recovery between the folder move
+and the metadata write. The release still uses four-digit yearly task IDs, with a maximum of 9,999.
+The dashboard hook isolates workspaces when the caller supplies the workspace argument.
+
+### Follow-up validation
+
+- **Node 22.24.0 on macOS arm64** passed all 1,354 server tests, including the eleven model and GPU
+  cases with English and Japanese audio. The UI, desktop, design, architecture and end-to-end suites
+  also passed. The smoke script reported 237 passing checks.
+- **Node 24.24.0 and 20.19.0** ran the standard suite without the speech fixtures. The server passed
+  1,343 tests on Node 24 and 1,341 on Node 20. Both skipped the eleven model cases. Node 20 also
+  skipped two SQLite cases and reported engine warnings during installation. The release matrix
+  used separate clean installs. The scaling checks passed when the server suites ran in sequence.
+- **Chromium** passed 886 visual checks with the existing baselines, 13 release flow checks and six
+  voice UI scenarios across 390, 768 and 1280 px in both themes. These included keyboard navigation,
+  focus restoration and saving transcript retention. The voice UI scenarios simulate API responses.
+- **Packaging** produced 857 npm files. All matched the clean build byte for byte. A local offline
+  install of the tarball with lifecycle scripts disabled created a workspace through the CLI and
+  served the dashboard, health endpoint and task list. The ad-hoc signed macOS arm64 application
+  passed 15 smoke checks with the native helper, speech model and bundled Git.
+- **Dependencies and lint** passed the blocking audit and lint checks. The full root audit and both
+  production audits reported zero vulnerabilities. The desktop build dependencies still have eleven
+  moderate entries. The proposed forced downgrade of `electron-builder` was left out. ESLint reported
+  34 warnings and no errors.
+
+The version remains 1.1.0 pending the maintainer's release step. This local pass did not exercise the
+Windows or Linux runners, distribution signing or notarization. No tag or package was published.

@@ -463,17 +463,21 @@ export class SystemCleanupService {
     const cleaned: CleanupRunResult['cleaned'] = [];
     const anyRule = RULE_TYPES.some((t) => settings.rules[t].enabled);
     if (anyRule) {
-      const plan = await this.plan(settings, now);
       const failures: string[] = [];
-      for (const item of plan.items) {
+      // An unreadable task root is a failed run. Do not proceed with a partial plan or report an empty workspace.
+      const plan = await this.plan(settings, now).catch((err: Error) => {
+        failures.push(err.message);
+        return null;
+      });
+      for (const item of plan?.items ?? []) {
         try {
           if (await this.execute(item, settings, now)) cleaned.push({ type: item.type, id: item.id, action: item.action });
         } catch (err) {
           failures.push(`${item.id}: ${(err as Error).message}`);
         }
       }
-      parts.push(...(cleaned.length ? describeCleaned(cleaned) : [part('server.cleanup.nothingOld')]));
-      if (plan.deferred) parts.push(part('server.cleanup.deferred', { left: plan.deferred, max: settings.max_items_per_run }));
+      if (plan) parts.push(...(cleaned.length ? describeCleaned(cleaned) : [part('server.cleanup.nothingOld')]));
+      if (plan?.deferred) parts.push(part('server.cleanup.deferred', { left: plan.deferred, max: settings.max_items_per_run }));
       if (failures.length) {
         status = 'error';
         parts.push(part('server.cleanup.failures', { count: failures.length, list: `${failures.slice(0, 3).join('; ')}${failures.length > 3 ? '...' : ''}` }));
@@ -505,13 +509,13 @@ export class SystemCleanupService {
       ? await heldTaskIds(ws) : new Set<string>();
 
     if (settings.rules.completed_tasks.enabled) {
-      for (const t of await taskService.listTasks().catch(() => [])) {
+      for (const t of await taskService.listTasks()) {
         if (!TASK_ID.test(t.id) || !isDone(t.status) || kept(t.tags) || held.has(t.id)) continue;
         add('completed_tasks', t.id, t.title, path.join(ws, 'tasks', 'active', t.id), ageDays(when(t.done_date) ?? when(t.updated_at), now));
       }
     }
     if (settings.rules.archived_tasks.enabled) {
-      for (const t of await taskService.listArchivedTasks().catch(() => [])) {
+      for (const t of await taskService.listArchivedTasks()) {
         if (!TASK_ID.test(t.id) || kept(t.tags) || held.has(t.id)) continue;
         // updated_at is stamped when the task is archived: the clock starts when it was filed away.
         add('archived_tasks', t.id, t.title, path.join(ws, 'tasks', 'archive', t.id), ageDays(when(t.updated_at) ?? when(t.done_date), now));
