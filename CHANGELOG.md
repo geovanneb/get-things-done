@@ -8,6 +8,12 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, **Open Claude Code in this folder** opens Claude Code ready to answer its questions, such as "trust this
+  folder". Before, Claude Code stopped at once with "EINVAL: invalid argument, kqueue", so the problem it was meant to
+  fix stayed.
+
 ## [1.2.0] - 2026-12-15
 
 **Speakers you can trust, and voices you can remember after the meeting.** Speaker detection now splits one person

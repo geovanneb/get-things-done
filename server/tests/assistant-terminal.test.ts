@@ -129,7 +129,7 @@ test('the window and the copied command come from one plan: full program path, a
     `cd -- '/Users/fictional/Work space' || exit 1`,
     'unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY',
     `export CLAUDE_CONFIG_DIR='/Users/fictional/.claude-team'`,
-    `if true 2>/dev/null </dev/tty; then exec '/usr/local/bin/claude' </dev/tty; else exec '/usr/local/bin/claude'; fi`,
+    `if t=$(tty 0<&2 2>/dev/null); then exec '/usr/local/bin/claude' <"$t"; elif true 2>/dev/null </dev/tty; then exec '/usr/local/bin/claude' </dev/tty; else exec '/usr/local/bin/claude'; fi`,
     '',
   ].join('\n');
   assert.equal(shellScript(plan()), script);
@@ -278,7 +278,7 @@ test('macOS: Terminal by full path opens a private script with the dashboard\'s 
   const inner = copied(result.command);
   assert.ok(inner.includes(`export CLAUDE_CONFIG_DIR=${shellLiteral(TEAM)}\n`));
   assert.ok(inner.includes(`cd -- ${shellLiteral(workspace)} || exit 1\n`));
-  assert.ok(inner.includes(`exec '/fictional/bin/claude' </dev/tty; else exec '/fictional/bin/claude'; fi\n`));
+  assert.ok(inner.includes(`then exec '/fictional/bin/claude' <"$t"; elif true 2>/dev/null </dev/tty; then exec '/fictional/bin/claude' </dev/tty; else exec '/fictional/bin/claude'; fi\n`), 'the terminal by its own name first');
   assert.ok(/^unset .*CLAUDE_CODE_OAUTH_TOKEN/m.test(inner));
   assert.ok(!call.script!.includes('hasTrustDialogAccepted'), 'the trust question is left to the tool');
 });
