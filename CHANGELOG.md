@@ -74,6 +74,15 @@ minor versions may include breaking changes.
   but a line cannot be moved there. An older version of the app opening the same workspace forgets moved lines the next
   time it saves that meeting: the lines go back to the speaker detection gave them.
 
+- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
+  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
+  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
+  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
+  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
+  a browser once notifications are allowed, which the recording banner offers once at the first recording with
+  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
+  menu-bar menu).
+
 ### Changed
 
 - **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
@@ -88,6 +97,17 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- Removing the last stakeholder from a task also removes their reference from future execution packages.
+  A task with unreadable Markdown stays in its active folder when archiving fails.
+- Editing a scheduled task preserves its routine and occurrence. A fresh clone without local receipts can
+  recognise the existing task and skip creating a duplicate.
+- The task list reads files in small batches. A backup folder no longer consumes task IDs, and a numeric
+  description in Markdown no longer hides search results from the task body.
+- Name checks skip large embedded HTML blocks faster and ignore script content after a partial closing tag.
+- Task operations refuse linked task paths. Invalid version fields and empty edits no longer change the saved task.
+- Switching workspaces no longer delays cleanup of expired recordings. The Meetings page updates its retention
+  warning when you enable transcripts and keeps the explanation readable on a phone.
+- Switching files clears the previous response immediately, including when the next request fails.
 - **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
   two-person meeting could show dozens of labels, most holding a single word. Parts of a recording that sound like the
   same person are now joined under one label, and a voice heard only briefly usually gets no label of its own (a guest
@@ -152,17 +172,6 @@ minor versions may include breaking changes.
 - **The Meetings list says what is really still on this computer.** Whether a meeting's transcript is still kept is
   read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
   recording left, never for one with nothing left.
-
-### Added
-
-- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
-  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
-  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
-  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
-  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
-  a browser once notifications are allowed, which the recording banner offers once at the first recording with
-  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
-  menu-bar menu).
 
 ## [1.1.0] - 2026-12-11
 

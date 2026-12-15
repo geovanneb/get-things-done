@@ -6,6 +6,7 @@
  * fills it with the demo data and checks the main API surfaces. Everything runs
  * in a temp directory with its own HOME, so it never touches your config.
  */
+import { closeTestWorkspace } from './close-test-workspace.mjs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -577,8 +578,23 @@ try {
     packPreview.ready === false && Boolean(packPreview.rows?.[0]?.problem) && packDownload.status === 409,
     `ready=${packPreview.ready} problem=${packPreview.rows?.[0]?.problem} download=${packDownload.status}`);
 
-  // Request changes (#79): dated feedback on a task in review, back to rework in one step; sent twice, recorded once.
   const send = (method, url, body) => fetch(`${base}${url}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  {
+    const url = `/api/tasks/${createdTask.id}`;
+    const before = fs.readFileSync(readBack.path);
+    const invalid = await send('PUT', url, { expected_updated_at: 42, title: 'Not saved' });
+    const empty = await fetch(base + url, { method: 'PUT' });
+    const badCreate = await send('POST', '/api/tasks', []);
+    check('invalid task bodies and version tokens leave the task unchanged',
+      [invalid, empty, badCreate].every((r) => r.status === 400) && before.equals(fs.readFileSync(readBack.path)), [invalid, empty, badCreate].map((r) => r.status).join(','));
+    const linked = await (await send('PUT', url, { stakeholders: [{ ref: 'STK-0001', role: 'reviewer' }] })).json();
+    const cleared = await (await send('PUT', url, { ...linked, stakeholders: [] })).json();
+    const saved = await (await fetch(base + url)).json();
+    check('removing the last stakeholder clears the task references on disk',
+      linked.stakeholder_refs?.[0] === 'STK-0001' && cleared.stakeholder_refs?.length === 0 && saved.stakeholder_refs?.length === 0);
+  }
+
+  // Request changes (#79): dated feedback on a task in review, back to rework in one step; sent twice, recorded once.
   const reviewTask = await (await send('PUT', `/api/tasks/${createdTask.id}`, { ...readBack, status: 'in_review' })).json();
   const changeBody = { feedback: 'Fictional: shorten the summary.', seen_updated_at: reviewTask.updated_at, request_id: 'smoke-request-0001' };
   const requested = await send('POST', `/api/tasks/${createdTask.id}/request-changes`, changeBody);
@@ -1911,8 +1927,7 @@ try {
 } catch (err) {
   check('smoke test ran to the end', false, `${err}${err?.cause ? ` (cause: ${err.cause.code ?? ''} ${err.cause.message ?? err.cause})` : ''}`);
 } finally {
-  server.kill();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  await closeTestWorkspace(server, tmp);
 }
 
 if (failures) {

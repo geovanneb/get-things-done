@@ -93,6 +93,15 @@ test('a file with very many findings lists the first ones and says how many ther
   assert.ok(result.total > MAX_FINDINGS);
 });
 
+test('blanking long markup preserves line breaks and UTF-16 offsets in the following prose', () => {
+  const markup = '<script>🌱' + 'x'.repeat(128 * 1024) + '\n\nmore</script>';
+  const prose = proseOf(markup + ' Review', 'html');
+  assert.equal(prose.indexOf('Review'), markup.length + 1);
+  assert.equal(prose.indexOf('\n\n'), markup.indexOf('\n\n'));
+  assert.equal(prose.trim(), 'Review');
+  assert.deepEqual(run('<script>let x = "</scripted>"; ZZZ</script > Review', 'html'), []);
+});
+
 test('adversarial input of 2 MB never stalls: every step is linear', () => {
   const big = 2 * 1024 * 1024;
   // Linear means a four times larger input takes about four times as long; a quadratic step takes sixteen times.

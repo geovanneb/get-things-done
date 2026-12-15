@@ -25,6 +25,7 @@
  * platform. With no baseline for this platform, screenshots are written to .visual-output/
  * for review and only the behaviour checks decide the result.
  */
+import { closeTestWorkspace } from './close-test-workspace.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -998,8 +999,7 @@ try {
   failures++;
 } finally {
   await browser?.close();
-  server.kill();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  await closeTestWorkspace(server, tmp);
 }
 
 console.log(failures ? `\n${failures} visual check failure(s)` : '\nAll visual checks passed');

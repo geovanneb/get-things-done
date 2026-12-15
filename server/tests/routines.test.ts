@@ -144,6 +144,18 @@ test('an occurrence that already has a task is never created again (lost state, 
   assert.equal((await new TaskService().listTasks()).length, 1);
 });
 
+test('editing a scheduled task preserves its occurrence when the workspace is cloned without local receipts', async (t) => {
+  const ws = await workspace(t);
+  const service = new RoutineService();
+  const tasks = new TaskService();
+  await service.create(biweeklyPrep, local('2026-10-25T12:00'));
+  const [run] = await service.runDue('timer', local('2026-10-26T08:01'));
+  await tasks.updateTask(run!.created[0]!, { title: 'Updated agenda', routine_ref: null } as never);
+  await fsp.rm(path.join(ws, '.situation-board', 'routines'), { recursive: true });
+  await service.runDue('startup', local('2026-10-26T09:00'));
+  assert.deepEqual((await tasks.listTasks()).map((task) => task.title), ['Updated agenda']);
+});
+
 test('concurrent runs from two triggers produce one task', async (t) => {
   await workspace(t);
   const a = new RoutineService();
