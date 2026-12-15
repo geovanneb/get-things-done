@@ -91,6 +91,7 @@ export function consentWording({ me, person, consentText, consentVersion, t }: {
 export function personWords(t: Translate, who: { me: boolean; name: string }) {
   return {
     addToVoice: who.me ? t('voicesToLearn.addToYourVoice') : t('voicesToLearn.addToVoice', { name: who.name }),
+    rememberAgain: who.me ? t('voicesToLearn.rememberYourVoiceAgain') : t('voicesToLearn.rememberVoiceAgain', { name: who.name }),
     notNowFor: who.me ? t('voicesToLearn.notNowForYou') : t('voicesToLearn.notNowFor', { name: who.name }),
     rememberTheVoiceOf: who.me ? t('speakerNaming.rememberTheVoiceOfYou') : t('speakerNaming.rememberTheVoiceOf', { name: who.name }),
     /** The check before remembering a voice, for `rich` (`{strong}`, `{words}`, and `{person}` when not yours). */

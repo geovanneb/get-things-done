@@ -994,7 +994,7 @@ test('voices to learn: a person named on a recording with clean speech, until th
   const src = { kind: 'queue' as const, meeting: id, file: 'call.wav', transcript_sha256: sha };
   const listed = async () => (await service.toLearn()).items.map((i) => [i.ref, i.label]);
 
-  assert.deepEqual(await service.toLearn(), { enabled: true, items: [] }, 'nobody named yet');
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [], remember_again: [] }, 'nobody named yet');
   await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Sam Rot' } } });
   assert.deepEqual(await listed(), [], 'a typed name is not a person whose voice can be remembered');
 
@@ -1004,13 +1004,13 @@ test('voices to learn: a person named on a recording with clean speech, until th
   assert.equal(view.items.length, 1);
   assert.deepEqual(view.items[0], {
     ref: 'STK-0002', name: 'Kim Park', meeting: id, title: 'Fictional weekly sync', meeting_date: '2026-11-02',
-    source: src, label: 'Speaker 1', seconds: 1.7, audio_file: 'call.wav', transcript_file: 'call.transcript.md', others: 0, adding: false, seconds_needed: null,
+    source: src, label: 'Speaker 1', seconds: 1.7, audio_file: 'call.wav', transcript_file: 'call.transcript.md', others: 0, adding: false, seconds_needed: null, again: false,
   });
   assert.equal(f.calls.length, 0, 'no recording was read');
 
   // Recognition off: nothing to learn.
   const off = fakes(ws, { enabled: false });
-  assert.deepEqual(await new VoiceprintService(store, off.engine, off.models, queue, f.stakeholders, () => ws, async () => []).toLearn(), { enabled: false, items: [] });
+  assert.deepEqual(await new VoiceprintService(store, off.engine, off.models, queue, f.stakeholders, () => ws, async () => []).toLearn(), { enabled: false, items: [], remember_again: [] });
 
   // The recording is gone: nothing could be remembered from it, so it is not offered.
   const folder = await queue.meetingFolder(id);
@@ -1072,6 +1072,48 @@ test('voices to learn: a short voice is finished from meetings named before it, 
   assert.deepEqual((await service.toLearn()).items, [], 'ready: later namings teach it by themselves');
 });
 
+test('a voice of an earlier speaker model: listed to remember again, and remembered again by itself from kept recordings', async (t) => {
+  const { ws, queue, id, sha } = await transcribedMeeting(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes(ws);
+  const service = new VoiceprintService(store, f.engine, f.models, queue, f.stakeholders, () => ws, async () => []);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  const earlier = { id: 'speaker-detection', sha256: 'c'.repeat(64) };
+  const consent = { version: 1, person: 'Kim Park', recorded_by: 'Fictional user', at: '2026-11-01T00:00:00.000Z' };
+  const oldPrint = async (ref: string, name: string) => store.addSample(ws, { ref, name, model: earlier, consent: { ...consent, person: name }, expect: await store.snapshot(ws, ref), stillConfirmed: async () => true, sample: sample('MQ-2026-0090') });
+  await oldPrint('STK-0002', 'Kim Park');
+  await oldPrint('STK-0003', 'Jo Lin');
+
+  // Not named anywhere kept yet: both are listed as voices to remember again later, so the reset is not silent.
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [], remember_again: [{ ref: 'STK-0002', name: 'Kim Park' }, { ref: 'STK-0003', name: 'Jo Lin' }] });
+
+  // Kim named on a recording still here: an item to remember again (no consent asked: theirs stands), not a "later" line.
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } } });
+  const older = await queuedRecording(queue, 'Fictional kickoff', '2026-10-20', { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } });
+  const view = await service.toLearn();
+  assert.deepEqual(view.items.map((i) => [i.ref, i.meeting, i.others, i.again, i.adding]), [['STK-0002', id, 1, true, false]]);
+  assert.deepEqual(view.remember_again, [{ ref: 'STK-0003', name: 'Jo Lin' }]);
+
+  // By itself: both of Kim's recordings, newest first, through Remember's checks; the voice is the current model's now,
+  // with the consent they gave, and nothing of the earlier model's samples.
+  assert.equal(await service.relearnStale(), 1);
+  const kim = (await store.read(ws, 'STK-0002'))!;
+  assert.equal(kim.model.sha256, VOICE_MODEL.sha256);
+  assert.equal(kim.consent.person, 'Kim Park');
+  assert.deepEqual(kim.samples.map((s) => s.source.meeting).sort(), [id, older.id].sort());
+  // Jo had no kept recording: untouched, still listed for later.
+  assert.equal((await store.read(ws, 'STK-0003'))!.model.sha256, earlier.sha256);
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [], remember_again: [{ ref: 'STK-0003', name: 'Jo Lin' }] });
+  // Nothing left to do: a second pass changes nothing.
+  assert.equal(await service.relearnStale(), 0);
+
+  // Recognition off: no pass, nothing listed.
+  const off = fakes(ws, { enabled: false });
+  const offService = new VoiceprintService(store, off.engine, off.models, queue, f.stakeholders, () => ws, async () => []);
+  assert.equal(await offService.relearnStale(), 0);
+  assert.deepEqual(await offService.toLearn(), { enabled: false, items: [], remember_again: [] });
+});
+
 test('voices to learn: one person\'s many recordings never crowd out the others, and counts are whole', async (t) => {
   const { ws, queue } = await transcribedMeeting(t);
   const f = fakes(ws);
@@ -1120,7 +1162,7 @@ test('voices to learn is read only: a workspace without a people folder gets non
   const empty = { readQueue: async () => ({ meetings: [], problems: [] }), reserved: async () => [] } as unknown as MeetingDigestService;
   const before = await fsp.readdir(ws, { recursive: true });
   const service = new VoiceprintService(new VoiceprintStore(() => path.join(ws, '.private-voices')), f.engine, f.models, empty, undefined, () => ws, async () => []);
-  assert.deepEqual(await service.toLearn(), { enabled: true, items: [] });
+  assert.deepEqual(await service.toLearn(), { enabled: true, items: [], remember_again: [] });
   assert.deepEqual(await fsp.readdir(ws, { recursive: true }), before, 'nothing was made in the workspace');
 });
 

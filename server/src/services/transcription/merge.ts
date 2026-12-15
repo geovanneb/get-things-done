@@ -27,11 +27,17 @@ import { centroid, normalize, type Interval } from './voices';
  * has one label for those recordings); a higher join barely changed it (0.65: 6.1%, and one recording over), so it
  * stays 0.55.
  *
+ * Measured again (15 Dec 2026) for the speaker model of Dec 2026 (3D-Speaker CAM++ zh_en, `SAME_SPEAKER` 0.85), on
+ * the code as it ships (#554, #555, #560, #561 included), by the same replay. Speech under the wrong person, AMI /
+ * VoxConverse: the earlier model with these settings 1.67% / 4.83%; the new model with join 0.55 1.75% / 3.51%, 0.60
+ * 1.76% / 3.35%, 0.65 1.73% / 2.16% (19 of 30 exact), 0.70 1.73% / 2.15%. So 0.65, where VoxConverse levels off; AMI
+ * stays within one meeting's noise of the earlier model. `DUPLICATE_SIMILAR` 0.80, 0.85 and 0.90 gave the same numbers.
+ *
  * Pure, so the tests check it without models; the worker gives it the embeddings (worker.ts, `mergedTurns`).
  */
 
 /** Two groups whose mean voices are at least this alike (cosine) are one person. Lower joins different people. */
-export const JOIN_SIMILAR = 0.55;
+export const JOIN_SIMILAR = 0.65;
 /** A group heard for less than this after joining is a sound or a few words: it gets no label. */
 export const LEAST_GROUP_SECONDS = 20;
 /**
@@ -74,8 +80,13 @@ export const DUPLICATE_SIMILAR = 0.85;
  * recording had more than one label too many, so nothing changed. Forced to join (a count one below the truth on AMI:
  * one join, a 24 s fragment at 0.50, right). Everything left after joining is under 0.55, where some different people
  * are too, so the bound is no proof on its own: the count with one to spare and the fragment limit keep it careful.
+ *
+ * For the speaker model of Dec 2026 it is 0.55: at 0.50, with the true count known, one AMI meeting (EN2002b, one
+ * person in two labels) joined two different people and its wrong speech rose from 4.4% to 6.0% (AMI 1.96% instead of
+ * 1.73%); at 0.55 and 0.60 nothing joined wrongly, with the true count, one more or one less. VoxConverse was the same
+ * at every value (2.16%); with a count one too low, 0.50 found one more recording's count (20 of 30 instead of 19).
  */
-export const EXPECTED_JOIN = 0.5;
+export const EXPECTED_JOIN = 0.55;
 /**
  * Only a group heard less than this is joined for the expected count: two people with real speech are never joined
  * below `JOIN_SIMILAR`, even when the count is too low (a participant list holds the audience of a prep task, or only

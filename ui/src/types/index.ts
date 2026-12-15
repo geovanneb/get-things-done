@@ -1070,10 +1070,17 @@ export interface VoiceToLearn {
   adding: boolean;
   /** For an addition: seconds of clear speech still needed before the name is suggested. */
   seconds_needed: number | null;
+  /** Remembered with an earlier speaker model, so not used: remembering it again replaces it and keeps the consent. */
+  again: boolean;
 }
 
 /** GET /api/voiceprints/to-learn */
-export interface VoicesToLearn { enabled: boolean; items: VoiceToLearn[] }
+export interface VoicesToLearn {
+  enabled: boolean;
+  items: VoiceToLearn[];
+  /** Voices of an earlier speaker model that no recent meeting can teach again: remembered from the next one. */
+  remember_again: { ref: string; name: string }[];
+}
 
 /** The transcription this dashboard is running; `done` and `total` are seconds of audio. */
 /** The step a transcription is in; only `transcribing` has `done` and `total`, seconds of audio. */

@@ -198,9 +198,12 @@ URL, size and SHA-256 in `transcriptionModels.ts`), replacing 3D-Speaker ERes2Ne
 public data with the app's own pipeline (6 AMI meetings, 30 VoxConverse recordings, the Japanese JVNV corpus for
 voices alone; ten candidates, each licence checked): fewer mistakes telling two voices apart (3.2% / 1.3% / 6.8%
 against 4.5% / 6.1% / 12.7%), the same person found in another meeting more surely (0.7% against 1.5% of single
-stretches), less speech under the wrong person (VoxConverse 2.3% against 3.7%, AMI 1.65% against 1.77%), voices
-embedded twice as fast and about 0.7 GB of memory instead of 1 GB while finding speakers. The diarization threshold (`SAME_SPEAKER` in `voices.ts`) was measured again for it; the rules above
-were checked and stay. No public Japanese meeting recordings were available, so Japanese was measured on voices only.
+stretches), voices embedded twice as fast and about 0.7 GB of memory instead of 1 GB while finding speakers. Measured
+again on the speaker steps as they ship (Find speakers again, a voice heard twice, moved lines), speech under the
+wrong person: VoxConverse 2.16% against 4.83%, AMI 1.73% against 1.67% (one meeting's noise). The thresholds were
+measured for it: `SAME_SPEAKER` 0.85 (`voices.ts`), `JOIN_SIMILAR` 0.65 and `EXPECTED_JOIN` 0.55 (`merge.ts`, with the
+numbers); `DUPLICATE_SIMILAR` stays 0.85 and the suggestion rules above stay. No public Japanese meeting recordings were
+available, so Japanese was measured on voices only.
 
 When the app moves to another speaker model:
 
@@ -208,9 +211,16 @@ When the app moves to another speaker model:
   downloaded the earlier one is not used, so transcripts have no speakers (the record of the earlier install is how
   the page knows).
 - **Remembered voices** of the earlier model are stale: never compared, marked "Made with an older speaker model"
-  on the person's page. Remembering the voice again from a meeting replaces it and keeps the consent. They are not
-  rebuilt by themselves: a print keeps only the means of the speakers that were confirmed, not where in the recording
-  each one spoke, and a new model would have to find the speakers again before anyone checked who they are.
+  on the person's page, and never deleted. A print keeps only the means of the speakers that were confirmed, not
+  where in the recording each one spoke, so it cannot be converted. Instead:
+  - **By itself**, once the new model is here (a minute after the dashboard starts, and after transcription changes,
+    at most every few minutes): for each stale voice, the recordings still kept where the user named that person
+    (a queued meeting, or a reviewed one kept for remembering voices) are read again, newest first, through
+    Remember's own checks, until the voice is ready. The person consented already and every stretch is a naming the
+    user confirmed, so nothing is asked; no new person is ever learned this way.
+  - **Voices to learn** lists the rest: a stale voice with a recording to learn from shows **Remember again** (no
+    consent asked, theirs stands); one without says it is remembered again from the next meeting where they are named,
+    which naming does by itself as for any remembered voice.
 
 ## The two confirm paths
 

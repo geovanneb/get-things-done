@@ -109,13 +109,13 @@ test('two groups join at the threshold, not below it', () => {
 
 test('a joined group compares with the mean of all its samples, not of the two means or the first one', () => {
   const deg = (d: number) => Array.from({ length: DIM }, (_, i) => (i === 0 ? Math.cos((d * Math.PI) / 180) : i === 1 ? Math.sin((d * Math.PI) / 180) : 0));
-  // 1 (two samples at 0°) and 2 (40°) join first. Their mean of all samples is at about 13°, 55° from 3 (-42°): cosine
+  // Joining at 0.55, the angles chosen for it. 1 (two samples at 0°) and 2 (40°) join first. Their mean of all samples is at about 13°, 55° from 3 (-42°): cosine
   // 0.57, so 3 joins. The mean of the two means (20°) would be 62° away (0.47), and 2's own mean 82° away.
-  const weighted = mergeClusters([cluster(1, [[0, 30]], [deg(0), deg(0)]), cluster(2, [[30, 60]], [deg(40)]), cluster(3, [[60, 90]], [deg(-42)])]);
+  const weighted = mergeClusters([cluster(1, [[0, 30]], [deg(0), deg(0)]), cluster(2, [[30, 60]], [deg(40)]), cluster(3, [[60, 90]], [deg(-42)])], { join: 0.55 });
   assert.equal(groups(weighted), 1);
   // 1 (0°) and 2 (four samples at 30°) join first; the mean of all is at about 24°, 74° from 3 (-50°): 3 stays apart.
   // Keeping 1's own mean would have joined it (50°: 0.64).
-  const first = mergeClusters([cluster(1, [[0, 30]], [deg(0)]), cluster(2, [[30, 60]], [deg(30), deg(30), deg(30), deg(30)]), cluster(3, [[60, 90]], [deg(-50)])]);
+  const first = mergeClusters([cluster(1, [[0, 30]], [deg(0)]), cluster(2, [[30, 60]], [deg(30), deg(30), deg(30), deg(30)]), cluster(3, [[60, 90]], [deg(-50)])], { join: 0.55 });
   assert.equal(first.get(1), first.get(2));
   assert.notEqual(first.get(3), first.get(1));
   // Exactly at the threshold joins: these two are exactly 0.5 alike.
@@ -193,14 +193,14 @@ test('two groups that overlap but sound the same are one voice the detection hea
 });
 
 test('with the people expected, more labels than one extra are joined into the voice they sound most like', () => {
-  // Two people with 300 s each; two smaller groups that sound a bit like them (0.52: under the join, over the bound);
+  // Two people with 300 s each; two smaller groups that sound a bit like them (0.6: under the join, over the bound);
   // one more that sounds like nobody.
   const tilted = (c: number) => Array.from({ length: DIM }, (_, i) => (i === 2 ? c : i === 3 ? Math.sqrt(1 - c * c) : 0));
   const clusters = [
     cluster(1, [[0, 300]], [voice(0)]),
     cluster(2, [[300, 600]], [voice(2)]),
-    cluster(3, [[600, 640]], [at(0.52)]),
-    cluster(4, [[640, 670]], [tilted(0.52)]),
+    cluster(3, [[600, 640]], [at(0.6)]),
+    cluster(4, [[640, 670]], [tilted(0.6)]),
     cluster(5, [[670, 695]], [voice(9)]),
   ];
   assert.equal(groups(mergeClusters(clusters)), 5, 'without a count, as they are');
@@ -214,7 +214,7 @@ test('with the people expected, more labels than one extra are joined into the v
   // Never under the bound, and never across the overlap guard.
   const far = clusters.map((c) => (c.id === 3 ? cluster(3, [[600, 640]], [at(EXPECTED_JOIN - 0.05)]) : c.id === 4 ? cluster(4, [[640, 670]], [tilted(EXPECTED_JOIN - 0.05)]) : c));
   assert.equal(groups(mergeClusters(far, { expected: 2 })), 5);
-  const talking = clusters.map((c) => (c.id === 3 ? cluster(3, [[200, 240]], [at(0.52)]) : c));
+  const talking = clusters.map((c) => (c.id === 3 ? cluster(3, [[200, 240]], [at(0.6)]) : c));
   const guarded = mergeClusters(talking, { expected: 2 });
   assert.notEqual(guarded.get(3), guarded.get(1), 'it talks over the voice it sounds like');
   assert.equal(groups(guarded), 4);
@@ -222,27 +222,27 @@ test('with the people expected, more labels than one extra are joined into the v
 });
 
 test('too few people expected never joins people with real speech', () => {
-  // Four people of 300 s each, 0.52 alike to one another (under the join, over the bound), and only two expected.
-  const alike = (k: number) => Array.from({ length: DIM }, (_, i) => (i === 0 ? Math.sqrt(0.52) : i === k + 1 ? Math.sqrt(0.48) : 0));
+  // Four people of 300 s each, 0.6 alike to one another (under the join, over the bound), and only two expected.
+  const alike = (k: number) => Array.from({ length: DIM }, (_, i) => (i === 0 ? Math.sqrt(0.6) : i === k + 1 ? Math.sqrt(0.4) : 0));
   const four = [0, 1, 2, 3].map((k) => cluster(k + 1, [[k * 300, k * 300 + 300]], [alike(k)]));
   assert.equal(groups(mergeClusters(four, { expected: 2 })), 4);
   assert.equal(groups(mergeClusters(four, { expected: 2, expectedSmall: Infinity })), 3, 'it is the fragment limit that keeps them');
 });
 
 test('with the people expected, a fragment is not joined into a group it talks over once that group has grown', () => {
-  // 1 and 2 are one voice and join; 3 (a 40 s fragment, 0.52 like them) talks over each for 3 s, too little alone, but
+  // 1 and 2 are one voice and join; 3 (a 40 s fragment, 0.6 like them) talks over each for 3 s, too little alone, but
   // 6 s over the joined group. 4 is someone else. One expected: two labels at most, but 3 may not join the first voice.
   const clusters = [
     cluster(1, [[0, 150]], [voice(0)]),
     cluster(2, [[200, 350]], [voice(0)]),
-    cluster(3, [[147, 167], [347, 367]], [at(0.52)]),
+    cluster(3, [[147, 167], [347, 367]], [at(0.6)]),
     cluster(4, [[400, 700]], [voice(2)]),
   ];
   const map = mergeClusters(clusters, { expected: 1 });
   assert.equal(map.get(1), map.get(2));
   assert.notEqual(map.get(3), map.get(1));
   assert.equal(groups(map), 3);
-  assert.equal(groups(mergeClusters(clusters.map((c) => (c.id === 3 ? cluster(3, [[170, 190], [370, 390]], [at(0.52)]) : c)), { expected: 1 })), 2, 'not talking over it, it joins');
+  assert.equal(groups(mergeClusters(clusters.map((c) => (c.id === 3 ? cluster(3, [[170, 190], [370, 390]], [at(0.6)]) : c)), { expected: 1 })), 2, 'not talking over it, it joins');
 });
 
 test('the people expected: each once, plus the one recording, and unknown when nobody is listed', () => {
@@ -332,11 +332,11 @@ test('the speakers job joins the detection\'s clusters, its cluster 0 included, 
 });
 
 test('the speakers job takes how many people were expected', () => {
-  // Four clusters of 60, 60, 25 and 60 s: the third sounds a bit like the first (0.52), the fourth like nobody.
+  // Four clusters of 60, 60, 25 and 60 s: the third sounds a bit like the first (0.6), the fourth like nobody.
   const raw = [{ start: 0, end: 60, speaker: 0 }, { start: 61, end: 121, speaker: 1 }, { start: 122, end: 147, speaker: 2 }, { start: 148, end: 208, speaker: 3 }];
   const embed = (i: { start: number; end: number }) => {
     const c = raw.find((t) => t.start <= i.start && i.end <= t.end)!.speaker;
-    return c === 0 ? voice(0) : c === 2 ? at(0.52) : voice(c + 5);
+    return c === 0 ? voice(0) : c === 2 ? at(0.6) : voice(c + 5);
   };
   const labels = (turns: { speaker: number }[]) => new Set(turns.map((t) => t.speaker).filter((s) => s > 0)).size;
   assert.equal(labels(speakersOf(raw, 210, embed).turns), 4);
@@ -346,11 +346,11 @@ test('the speakers job takes how many people were expected', () => {
 });
 
 test('a fragment joined only for the expected count keeps the label but is never a sample of that voice', () => {
-  // Four people of 30, 25, 70 and 70 s; the first two 0.52 alike, the rest unlike anyone; two expected.
+  // Four people of 30, 25, 70 and 70 s; the first two 0.6 alike, the rest unlike anyone; two expected.
   const raw = [{ start: 0, end: 30, speaker: 0 }, { start: 31, end: 56, speaker: 1 }, { start: 57, end: 127, speaker: 2 }, { start: 128, end: 198, speaker: 3 }];
   const embed = (i: { start: number; end: number }) => {
     const c = raw.find((t) => t.start <= i.start && i.end <= t.end)!.speaker;
-    return c === 0 ? voice(0) : c === 1 ? at(0.52) : voice(c + 5);
+    return c === 0 ? voice(0) : c === 1 ? at(0.6) : voice(c + 5);
   };
   for (const identify of [false, true]) {
     const { turns, voices } = speakersOf(raw, 200, embed, { expected: 2, identify });
