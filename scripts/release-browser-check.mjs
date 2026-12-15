@@ -67,7 +67,7 @@ try {
   await page.goto(base + '/stakeholders');
   await page.getByText('Daniel Okafor', { exact: true }).click();
   await page.getByRole('button', { name: /Prepare.*meeting/i }).click();
-  dialog = page.getByRole('dialog', { name: 'New Task' });
+  dialog = page.getByRole('dialog', { name: 'New task' });
   assert.equal(
     await dialog.getByPlaceholder('What needs to get done?').inputValue(),
     'Prepare: meeting with Daniel Okafor',
@@ -75,19 +75,19 @@ try {
   assert.equal(await dialog.getByLabel('Preferred agent').inputValue(), 'meeting-prep');
   await focusCycle(dialog);
   check('Meeting prep prepopulates title, stakeholder and agent and traps focus');
-  await dialog.getByRole('button', { name: 'Create Task', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Create task', exact: true }).click();
   await page.waitForURL(/\/board\/task\/TASK-/);
-  dialog = page.getByRole('dialog', { name: 'Task details' });
-  await dialog.getByRole('button', { name: 'Close', exact: true }).waitFor();
+  dialog = page.getByRole('dialog', { name: 'Prepare: meeting with Daniel Okafor' });
+  await dialog.getByRole('button', { name: 'Close task', exact: true }).waitFor();
   await focusCycle(dialog);
   await shot('created-task');
   check('Meeting task creation and task-detail keyboard navigation');
-  await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
+  await dialog.getByRole('button', { name: 'Close task', exact: true }).focus();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   check('Escape closes task details');
   await page.goto(base + '/context/updates');
-  await page.getByRole('button', { name: 'Import update', exact: true }).click();
+  await page.getByTitle('Upload a transcript, deck, photo or any file that may change your context').click();
   dialog = page.getByRole('dialog', { name: 'Import context update' });
   await dialog.getByLabel('Title', { exact: true }).fill('Fictional browser regression import');
   await dialog

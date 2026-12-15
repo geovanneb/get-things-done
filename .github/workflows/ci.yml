@@ -39,6 +39,8 @@ jobs:
         # Same result on every Node version, so it runs once.
         if: matrix.node == '22'
         run: npm run lint
+      - name: Simulate a server module removed since the previous build
+        run: mkdir -p server/dist && touch server/dist/removed-module.js
       - run: npm run build
       - run: npm test
       - name: Verify the tarball contents
@@ -52,6 +54,7 @@ jobs:
               f.startsWith('executive-workspace/') ||
               f.startsWith('scripts/') ||
               f.startsWith('desktop/') ||
+              f === 'dist/server/removed-module.js' ||
               f.includes('node_modules/') ||
               f.endsWith('.DS_Store')
             );

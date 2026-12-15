@@ -1,3 +1,4 @@
+import { mapLimit } from '../utils/mapLimit';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { ContextUpdateService, keepsAudio, keptBeforeFolders, readableText, AUDIO_EXTENSIONS, CORRECTION_KIND, type ContextUpdate, type MeetingRecord, type UpdateStatus } from './contextUpdateService';
@@ -440,15 +441,6 @@ function rowOf(u: ContextUpdate, m: HeldMeeting, chain: CorrectionChain | null =
     deleted: deleted ? { at: deleted.at, by: deleted.by, in_trash: Boolean(deleted.trash) } : null,
     retention_start: retentionStart(m, u),
   };
-}
-
-/** `fn` over `items`, at most `limit` at a time, results in the order of `items`. */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i]!); } };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
 }
 
 /** How many meetings' files the list checks at once. */

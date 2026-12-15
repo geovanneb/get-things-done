@@ -115,6 +115,15 @@ if (args[0] === 'app-server') {
 type Call = { tool: string; args: string[]; dir: string | null; tty: boolean; overrides: string[]; pid: number };
 const calls = async (): Promise<Call[]> => (await fsp.readFile(log, 'utf-8').catch(() => '')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Call);
 const signedInAs = (dir: string, email: string, plan?: string, method?: string) => fsp.writeFile(path.join(dir, 'fake-account.json'), JSON.stringify({ email, plan, method }));
+/**
+ * Opens a fake tool's gate with its answer. Written aside and renamed: the tool polls for the name and reads it at once,
+ * so a file created and filled in two steps could be read empty (seen as a flaky sign-in on Node 20 in CI).
+ */
+const answerGate = async (dir: string, name: string, text: string) => {
+  const aside = path.join(dir, `.${name}.tmp`);
+  await fsp.writeFile(aside, text);
+  await fsp.rename(aside, path.join(dir, name));
+};
 const trust = (dir: string, ws: string) => fsp.writeFile(path.join(dir, '.claude.json'), JSON.stringify({ projects: { [ws]: { hasTrustDialogAccepted: true } } }));
 async function eventually(check: () => Promise<boolean> | boolean, ms = 5000): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await check()) return true;
@@ -270,12 +279,12 @@ test('signing in again in the same folder is checked again at once by the runner
   assert.equal((await chat.status(ws)).plan, 'plus');
   // Signed in again in the default folders, now with an API account for Claude and another plan for Codex.
   await service.startSignIn('claude-code', null, 'console');
-  await fsp.writeFile(path.join(claudeDefault, 'login-go'), JSON.stringify({ email: 'personal@example.com', method: 'console' }));
+  await answerGate(claudeDefault, 'login-go', JSON.stringify({ email: 'personal@example.com', method: 'console' }));
   assert.ok(await eventually(() => service.signInState()?.status === 'succeeded'));
   assert.deepEqual((await adapter.status(ws)).problems.map((p) => p.code), ['not_subscription'], 'the cached check is not reused');
   assert.throws(() => adapter.start(ws, '/gtd-context-analyze CU-2026-0001', () => {}, undefined, undefined, before.launch_key), /changed/, 'nor the approval of the check before');
   await service.startSignIn('codex', null, null);
-  await fsp.writeFile(path.join(codexDefault, 'login-go'), JSON.stringify({ email: 'personal@example.com', plan: 'pro' }));
+  await answerGate(codexDefault, 'login-go', JSON.stringify({ email: 'personal@example.com', plan: 'pro' }));
   assert.ok(await eventually(() => service.signInState()?.status === 'succeeded'));
   assert.equal((await chat.status(ws)).plan, 'pro', 'the Codex chat checks again too');
 });
@@ -345,7 +354,7 @@ test('signing in and out starts each tool\'s own command with that account\'s fo
   assert.equal(login.tty, false, 'no terminal: its input is closed');
 
   // The user finishes in the browser; the app then checks the sign-in again and remembers the method, nothing else.
-  await fsp.writeFile(path.join(work, 'login-go'), JSON.stringify({ email: 'new@example.com' }));
+  await answerGate(work, 'login-go', JSON.stringify({ email: 'new@example.com' }));
   assert.ok(await eventually(() => service.signInState()?.status === 'succeeded'));
   const after = of(await service.list(), 'claude-code').accounts.find((a) => a.folder === work)!;
   assert.equal(after.account?.email, 'new@example.com');
@@ -367,7 +376,7 @@ test('signing in and out starts each tool\'s own command with that account\'s fo
   assert.equal(service.signInState()?.url, 'https://auth.openai.com/oauth/authorize?response_type=code&state=fictional');
   assert.deepEqual((await calls()).filter((c) => c.tool === '.codex' && c.args[0] === 'login').map((c) => [c.args, c.dir, c.tty]), [[['login'], codexWork, false]]);
   // Finding 7: whatever the tool said when it failed is neither returned nor kept, only a fixed sentence.
-  await fsp.writeFile(path.join(codexWork, 'login-go'), 'fail');
+  await answerGate(codexWork, 'login-go', 'fail');
   assert.ok(await eventually(() => service.signInState()?.status === 'failed'));
   assert.equal(service.signInState()?.message, 'The sign-in did not finish. Try again.');
   assert.doesNotMatch(JSON.stringify(service.signInState()) + JSON.stringify(await service.list()), /FICTIONAL-MARKER|Bearer|token exchange/);
@@ -739,7 +748,7 @@ test('recheck 4: a Codex chat starts only if no sign-in changed while its config
   await assert.rejects(service.signOut('codex', null, true), /using this account right now/, 'held from before startup');
   // The same folder signs in again (another account) while the configuration is read.
   await service.startSignIn('codex', null, null);
-  await fsp.writeFile(path.join(codexDefault, 'login-go'), JSON.stringify({ email: 'other@example.com', plan: 'pro' }));
+  await answerGate(codexDefault, 'login-go', JSON.stringify({ email: 'other@example.com', plan: 'pro' }));
   assert.ok(await eventually(() => service.signInState()?.status === 'succeeded'));
   await fsp.writeFile(path.join(codexDefault, 'config-go'), '');
   await assert.rejects(opening, /changed while the message was being sent/);

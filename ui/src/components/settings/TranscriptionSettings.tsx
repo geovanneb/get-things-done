@@ -10,7 +10,7 @@ import MoreInfo from '@/components/common/MoreInfo';
 import { apiDelete, apiPost, apiPut } from '@/utils/api';
 import { useApi } from '@/hooks/useApi';
 import { useAppState } from '@/store';
-import type { Transcription, TranscriptionLanguage, TranscriptionModel } from '@/types';
+import type { SystemCleanup, Transcription, TranscriptionLanguage, TranscriptionModel } from '@/types';
 import { KeepForVoices } from './KeepForVoices';
 import { VoicesMovedPointer } from './VoiceSettings';
 
@@ -209,6 +209,7 @@ export default function TranscriptionSettings() {
   const confirm = useConfirm();
   const { dataVersions } = useAppState();
   const { data, error, refetch } = useApi<Transcription>('/api/transcription', [dataVersions.transcription]);
+  const { data: cleanup } = useApi<SystemCleanup>('/api/routines/system-cleanup', [dataVersions.routines]);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   // A download in another dashboard sends its notices there: look again every few seconds until it ends.
@@ -352,7 +353,7 @@ export default function TranscriptionSettings() {
       {/* Recognize known voices and the remembered voices have their own part of Settings now. */}
       <VoicesMovedPointer />
       {/* Keeping recordings a while for voices is a recordings choice, so it stays here beside Keep recordings. */}
-      <KeepForVoices settings={data.settings} onChanged={refetch} />
+      <KeepForVoices textKept={cleanup?.settings.meetings?.keep_text === true} settings={data.settings} onChanged={refetch} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-sm)' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <input type="checkbox" checked={data.settings.keep_recordings} disabled={saving}
