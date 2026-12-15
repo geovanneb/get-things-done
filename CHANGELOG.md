@@ -8,107 +8,137 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-15
+
+**Speakers you can trust, and voices you can remember after the meeting.** Speaker detection now splits one person
+into far fewer speakers, and when it still gets something wrong you can fix it where you read: click a speaker in the
+transcript to name them, move one line to another speaker, or find the speakers again without a new transcript. Names
+given once travel through the digest, the review and the meeting's folder, and you can name speakers while an update
+still waits for review. With Recognize known voices on, **Voices to learn** lists people whose voice could still be
+remembered, recordings can be kept for a limited time to do it after review, and everything about voices is in its own
+part of Settings. A recording that has gone quiet asks whether the meeting has ended. Before this release the changes
+since 1.1.0 went through a regression review ([docs/release-review-1.2.0.md](docs/release-review-1.2.0.md)), which
+also fixed task storage, task edits and dashboard loading issues.
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.2.0-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.2.0.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.2.0-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.2.0`, or **Update and restart** in Settings. The agent instructions for
+Claude Code, Codex and Copilot learn to use "sounds like" voice hints as evidence, never as a name, and the context
+update schema gains two fields only the dashboard sets. The dashboard brings these up to date when it opens a
+workspace, or run `gtd upgrade`. If you changed your instructions file, it is kept: **Settings > Instruction updates**
+shows the new version to merge. Meetings kept before meetings had their own folders are upgraded in the background,
+one at a time; nothing to do. The API only gained routes and optional fields ([docs/api.md](docs/api.md)); nothing was
+removed or renamed. Node 20 still works, but it reached end of life in April 2026 and `npm` may print an engine
+warning there: Node 22 or newer is recommended.
 ### Added
 
-- **Voices to learn.** With Recognize known voices on, a card on the Meetings page (and at the top of Settings >
+- **Voices to learn** (#549). With Recognize known voices on, a card on the Meetings page (and at the top of Settings >
   Voices) lists people named in recent meetings whose voice is not remembered yet: one row per person, from
   their newest meeting, with **Listen** and **Remember voice** (asking for their consent first, as before). A
   voice learned leaves the list; **Not now** hides a person until a newer meeting of theirs. A voice remembered with too
   little speech to suggest the name offers **Add this meeting to their voice** from meetings named before it (no
   consent asked again), with the seconds still needed. Only meetings whose recording and transcript are still here and
   where the person spoke on their own are listed. New `GET /api/voiceprints/to-learn`.
-- **Find speakers again on a reviewed meeting (#481).** When only the speakers of a transcript look wrong, **Find
-  speakers again** next to **Transcribe again** keeps the text and only finds who spoke again, which is much faster
-  than a new transcript. Every line stays word for word; only the speaker labels change, and the result is a new
-  version (with its speakers unnamed) that you choose with **Use this version**. It needs the speaker model and is
-  offered where the transcript shown was made on this computer from the kept recording; without the speaker model, or for a
-  recording too long for speaker detection, it is shown disabled with the reason. An older dashboard on the same
-  workspace transcribes such a request again in full instead.
-- **Name a speaker from the transcript.** On a meeting's transcript, a speaker label ("Speaker 3", or the name given)
-  is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's row
-  (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the same
-  checks as the list of speakers, for exactly the recording and transcript shown, and the name appears on every line of
-  that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the transcript can
-  be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone: Escape
-  closes the box and returns to the label.
-- **Name each speaker once.** When you confirm who the speakers are in a meeting record, the reviewed meeting's
+- **Find speakers again on a reviewed meeting** (#481, #554). When only the speakers of a transcript look wrong, **Find
+  speakers again** next to **Transcribe again** keeps the text and only finds who spoke again, which is much faster than
+  a new transcript. Every line stays word for word; only the speaker labels change, and the result is a new version
+  (with its speakers unnamed) that you choose with **Use this version**. It needs the speaker model and is offered where
+  the transcript shown was made on this computer from the kept recording; without the speaker model, or for a recording
+  too long for speaker detection, it is shown disabled with the reason. An older dashboard on the same workspace
+  transcribes such a request again in full instead.
+- **Name a speaker from the transcript** (#547). On a meeting's transcript, a speaker label ("Speaker 3", or the name
+  given) is now a button: it opens a small box anchored to it, or a sheet at the bottom on a phone, with that speaker's
+  row (who it is, **Listen**, the "Sounds like" suggestion and **Remember voice** with consent). It saves through the
+  same checks as the list of speakers, for exactly the recording and transcript shown, and the name appears on every
+  line of that speaker. The list of speakers stays, folded to one line such as "3 of 5 speakers named" once the
+  transcript can be named this way. Labels stay plain text where names cannot be changed. Works with the keyboard alone:
+  Escape closes the box and returns to the label.
+- **Name each speaker once** (#542). When you confirm who the speakers are in a meeting record, the reviewed meeting's
   **Names on this transcript** now shows those names too, so you do not name them a second time. It only fills
   speakers with no name yet (a name you gave or removed there stays as you left it), only from a confirmed record or
   a finished correction, and never remembers a voice by itself.
-- **Voice suggestions go with the digest.** "Sounds like …" hints from remembered voices that were still open in the
-  queue now travel with the meeting, whether the digest was made automatically or by hand: the analysis sees them as
-  evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**. A
-  hint for a voice you forgot, someone who is no longer a stakeholder, or with Recognize known voices off goes
-  nowhere. Settings and the Remember voice dialog say that a digest's assistant sees these hints.
-- **Name speakers and remember voices while a digest waits for review.** A meeting held by a context update that is
-  not done yet (also while it is analyzed) can have its speakers named on its page, and **Remember voice** works there
-  while the update keeps the recording. The names go with the meeting into its own folder when the review is done (the page
-  says when meeting text is not kept, so they will not); the meeting record is still confirmed on its own. A meeting
-  record's speakers in the update link to **Names on the transcript** when the meeting has recordings to name.
-- **Keep recordings for a while to remember voices after review.** With Recognize known voices on, you can choose to
-  keep each recording for 14 days after it leaves the queue (asked when you turn recognition on, and once on the
-  Meetings page if it was on already). Automatic and manual digests alike then keep the recording with the meeting,
-  so **Listen**, **Remember voice** and **Transcribe again** work on the reviewed meeting until the date its page
-  shows, with **Remove now**. Afterwards the page says when it was removed; names stay. Turning recognition or the
-  choice off removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough
-  disk space goes on with the transcript and says which recording was not kept.
-- **Older meetings get the meeting tools by themselves.** Meetings whose text was kept before meetings had their own
-  folders could not have their speakers named or be transcribed again. The dashboard now upgrades them quietly in the background, one at
-  a time: it copies each meeting's own transcripts, notes and recordings into its folder, checked against what the
-  review saw, and leaves the update's files and any links to them as they were. While it works, the meeting says
-  “Getting this meeting ready for naming speakers and new transcripts…” and reads as before. A file it had to leave
-  (changed since review, shared with another meeting, or a recording when the disk is nearly full) says why in
-  **Files**. A recording left out for lack of disk space is copied later by itself, once there is room (only while its update
-  still keeps recordings). Releasing an update's files says that its meetings keep their own copies. Where an older
-  meeting kept no voice timings, its transcript says how to remember voices and offers **Transcribe again** right there.
-- **Move one line to another speaker.** When speaker detection got just one line wrong, the speaker box opened from
-  that line now has **Only this line: move to…**, with the other speakers of the transcript and **New speaker**. The
-  line then counts for that speaker everywhere: on the page (with a small "moved" mark and **Restore original
+- **Voice suggestions go with the digest** (#542). "Sounds like …" hints from remembered voices that were still open in
+  the queue now travel with the meeting, whether the digest was made automatically or by hand: the analysis sees them as
+  evidence (never as confirmed names), and the reviewed meeting shows them again with **Use** and **Not them**. A hint
+  for a voice you forgot, someone who is no longer a stakeholder, or with Recognize known voices off goes nowhere.
+  Settings and the Remember voice dialog say that a digest's assistant sees these hints.
+- **Name speakers and remember voices while a digest waits for review** (#561). A meeting held by a context update that
+  is not done yet (also while it is analyzed) can have its speakers named on its page, and **Remember voice** works
+  there while the update keeps the recording. The names go with the meeting into its own folder when the review is done
+  (the page says when meeting text is not kept, so they will not); the meeting record is still confirmed on its own. A
+  meeting record's speakers in the update link to **Names on the transcript** when the meeting has recordings to name.
+- **Keep recordings for a while to remember voices after review** (#548). With Recognize known voices on, you can choose
+  to keep each recording for 14 days after it leaves the queue (asked when you turn recognition on, and once on the
+  Meetings page if it was on already). Automatic and manual digests alike then keep the recording with the meeting, so
+  **Listen**, **Remember voice** and **Transcribe again** work on the reviewed meeting until the date its page shows,
+  with **Remove now**. Afterwards the page says when it was removed; names stay. Turning recognition or the choice off
+  removes them all at once, Keep recordings still keeps recordings for good, and a digest without enough disk space goes
+  on with the transcript and says which recording was not kept.
+- **Older meetings get the meeting tools by themselves** (#553). Meetings whose text was kept before meetings had their
+  own folders could not have their speakers named or be transcribed again. The dashboard now upgrades them quietly in
+  the background, one at a time: it copies each meeting's own transcripts, notes and recordings into its folder, checked
+  against what the review saw, and leaves the update's files and any links to them as they were. While it works, the
+  meeting says “Getting this meeting ready for naming speakers and new transcripts…” and reads as before. A file it had
+  to leave (changed since review, shared with another meeting, or a recording when the disk is nearly full) says why in
+  **Files**. A recording left out for lack of disk space is copied later by itself, once there is room (only while its
+  update still keeps recordings). Releasing an update's files says that its meetings keep their own copies. Where an
+  older meeting kept no voice timings, its transcript says how to remember voices and offers **Transcribe again** right
+  there.
+- **Move one line to another speaker** (#560). When speaker detection got just one line wrong, the speaker box opened
+  from that line now has **Only this line: move to…**, with the other speakers of the transcript and **New speaker**.
+  The line then counts for that speaker everywhere: on the page (with a small "moved" mark and **Restore original
   speaker**), in the names, in what the digest is told about who spoke, and in the voices: the moved line's time is
-  never used as the old speaker's voice, and a voice sample that held it is taken again without it (or removed when
-  that cannot be done). The transcript file itself never changes; the move is kept next to the names of that exact
-  transcript and is refused when the transcript, the line or the moves changed meanwhile, so a second window or a
-  retry never undoes another change. Works in
-  the queue (carried into the reviewed meeting), on a reviewed meeting's original transcripts and on Transcribe again
-  versions, and nowhere names cannot be changed. While a digest waits for review, lines moved in the queue still count,
-  but a line cannot be moved there. An older version of the app opening the same workspace forgets moved lines the next
-  time it saves that meeting: the lines go back to the speaker detection gave them.
+  never used as the old speaker's voice, and a voice sample that held it is taken again without it (or removed when that
+  cannot be done). The transcript file itself never changes; the move is kept next to the names of that exact transcript
+  and is refused when the transcript, the line or the moves changed meanwhile, so a second window or a retry never
+  undoes another change. Works in the queue (carried into the reviewed meeting), on a reviewed meeting's original
+  transcripts and on Transcribe again versions, and nowhere names cannot be changed. While a digest waits for review,
+  lines moved in the queue still count, but a line cannot be moved there. An older version of the app opening the same
+  workspace forgets moved lines the next time it saves that meeting: the lines go back to the speaker detection gave
+  them.
 
-- **A reminder when a recording has gone quiet.** When nobody has spoken for a while during a recording (5 minutes by
-  default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting ended?" with
-  **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30 minutes. It
-  never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts too, and
-  steady background noise and typing usually do not. When the dashboard is not in front, a notification asks too (in
-  a browser once notifications are allowed, which the recording banner offers once at the first recording with
-  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the
-  menu-bar menu).
+- **A reminder when a recording has gone quiet** (#544). When nobody has spoken for a while during a recording (5
+  minutes by default; Off, 3, 5, 10 or 15 in Settings > Notifications), the recording banner asks "Has the meeting
+  ended?" with **Stop and save** and **Keep recording**, and asks again at 15 and 30 minutes of quiet, then every 30
+  minutes. It never stops the recording by itself. Speech is estimated from sound levels: the computer's sound counts
+  too, and steady background noise and typing usually do not. When the dashboard is not in front, a notification asks
+  too (in a browser once notifications are allowed, which the recording banner offers once at the first recording with
+  **Allow notifications** or **Not now**; in the desktop app with the same two buttons on macOS, and in the menu-bar
+  menu).
 
 ### Changed
 
-- **Settings > Voices.** Everything about voices now has its own part of Settings: Voices to learn at the top when
-  someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in plain
-  words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
-  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section (in every state).
-  Settings > Transcription keeps the speaker model and Tell speakers apart and points there; when either is missing,
-  Settings > Voices and Remember voice say which one and where. Settings links now also work as
-  `/settings/<part>` for `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced` and
-  `workspace-checks` (`#part` links keep working): the part stays in view while the cards above it load, and the
-  keyboard moves there.
+- **Settings > Voices** (#557). Everything about voices now has its own part of Settings: Voices to learn at the top
+  when someone is waiting, the Recognize known voices switch, the remembered voices with Forget and Forget all, and in
+  plain words what is kept and where (the folder folded away). It opens directly at `/settings/voices`, from **Manage
+  voices** on the Meetings page's Voices to learn card and from a stakeholder's Voice section (in every state). Settings
+  > Transcription keeps the speaker model and Tell speakers apart and points there; when either is missing, Settings >
+  Voices and Remember voice say which one and where. Settings links now also work as `/settings/<part>` for
+  `assistant-accounts`, `transcription`, `speakers`, `voices`, `updates`, `advanced` and `workspace-checks` (`#part`
+  links keep working): the part stays in view while the cards above it load, and the keyboard moves there.
+- Dependency updates: Electron 45.7.0 in the desktop app, with Chromium and V8 security fixes from upstream (#563);
+  date-fns 4.4.0 (#349) and ora 10.0.0 (#509) in the app; ESLint, Prettier, Vite 8.4.2 and other tools for checking and
+  building the code (#350, #564).
 
 ### Fixed
 
 - Removing the last stakeholder from a task also removes their reference from future execution packages.
-  A task with unreadable Markdown stays in its active folder when archiving fails.
+  A task with unreadable Markdown stays in its active folder when archiving fails. (#567)
 - Editing a scheduled task preserves its routine and occurrence. A fresh clone without local receipts can
-  recognise the existing task and skip creating a duplicate.
+  recognise the existing task and skip creating a duplicate. (#567)
 - The task list reads files in small batches. A backup folder no longer consumes task IDs, and a numeric
-  description in Markdown no longer hides search results from the task body.
-- Name checks skip large embedded HTML blocks faster and ignore script content after a partial closing tag.
+  description in Markdown no longer hides search results from the task body. (#567)
+- Name checks skip large embedded HTML blocks faster and ignore script content after a partial closing tag. (#567)
 - Task operations refuse linked task paths. Invalid version fields and empty edits no longer change the saved task.
+  (#567)
 - Switching workspaces no longer delays cleanup of expired recordings. The Meetings page updates its retention
-  warning when you enable transcripts and keeps the explanation readable on a phone.
-- Switching files clears the previous response immediately, including when the next request fails.
-- **Far fewer speakers in a transcript** (#481). Speaker detection split one person into many speakers, so a
+  warning when you enable transcripts and keeps the explanation readable on a phone. (#567)
+- Switching files clears the previous response immediately, including when the next request fails. (#567)
+- **Far fewer speakers in a transcript** (#481, #545). Speaker detection split one person into many speakers, so a
   two-person meeting could show dozens of labels, most holding a single word. Parts of a recording that sound like the
   same person are now joined under one label, and a voice heard only briefly usually gets no label of its own (a guest
   who says very little may be left unlabeled too). On six public four-person test meetings, scoring who spoke when,
@@ -121,56 +151,56 @@ minor versions may include breaking changes.
   (suggestions, Remember voice). Nobody with more speech is ever joined this way. On these meetings and
   on 30 public two- and three-person VoxConverse recordings the count changed nothing: none had more than one label
   too many. Transcripts made before keep their speakers; **Transcribe again** adds a version with the new ones.
-- **More meeting and update messages in your language.** A failed or stopped analysis or apply now explains what to
-  do next in the interface language, with what the assistant said shown apart, quoted as it said it. The meeting
-  digest and System cleanup results, the reasons a meeting's file is gone on its Files tab, a System cleanup plan's
-  "in the trash" items, common transcription errors and the confirmations and notices of the meeting pages and the
-  queue are translated too. The server still sends the English text, so older pages keep working.
-- **Stop always ends a Transcribe again that was just starting.** A Stop that came in the moment after the job was
-  picked, before it was under way, could leave it running until its next check.
-- **A forgotten voice stops suggesting names at once.** "Sounds like" suggestions from a voice forgotten in Settings or
-  on a stakeholder's page disappear from open meeting pages without a reload.
-- **A meeting whose update keeps its files can be named and transcribed again.** A digest with **Keep the original files** ticked
-  never gave its meetings their own folders, so a reviewed meeting showed neither **Names on this transcript** nor
-  **Transcribe again**, and releasing the files was the only way out. Its meetings now get their folders as soon as
-  the review is done, while the kept files stay in the update as they were (recordings are linked, not copied, where
-  the disk allows). Meetings already affected get their folders the next time their update is opened.
-- **Stop and save no longer stays on "Saving…" forever when the server cannot be reached.** It still keeps trying
+- **More meeting and update messages in your language** (#558). A failed or stopped analysis or apply now explains what
+  to do next in the interface language, with what the assistant said shown apart, quoted as it said it. The meeting
+  digest and System cleanup results, the reasons a meeting's file is gone on its Files tab, a System cleanup plan's "in
+  the trash" items, common transcription errors and the confirmations and notices of the meeting pages and the queue are
+  translated too. The server still sends the English text, so older pages keep working.
+- **Stop always ends a Transcribe again that was just starting** (#558). A Stop that came in the moment after the job
+  was picked, before it was under way, could leave it running until its next check.
+- **A forgotten voice stops suggesting names at once** (#558). "Sounds like" suggestions from a voice forgotten in
+  Settings or on a stakeholder's page disappear from open meeting pages without a reload.
+- **A meeting whose update keeps its files can be named and transcribed again** (#532). A digest with **Keep the
+  original files** ticked never gave its meetings their own folders, so a reviewed meeting showed neither **Names on
+  this transcript** nor **Transcribe again**, and releasing the files was the only way out. Its meetings now get their
+  folders as soon as the review is done, while the kept files stay in the update as they were (recordings are linked,
+  not copied, where the disk allows). Meetings already affected get their folders the next time their update is opened.
+- **Stop and save no longer stays on "Saving…" forever when the server cannot be reached** (#534). It still keeps trying
   through short outages, and now shows how much audio the server has saved and how much is not sent yet. **Stop
   trying** (with a confirmation) finishes the recording with what the server already saved, as soon as it can be
   reached; the unsent part is never reported as saved. **Discard** works while saving too.
 - A finished update no longer asks you to fix an analysis or apply that failed earlier and was then done another
-  way: the failure is kept as a short note of what happened, with nothing to fix.
-- An update no longer asks you to fix an analysis or apply that failed earlier once the update has moved past that
-  step: the failure is kept as a short note in your language, saying what happened since (done another way, gone back
-  to an earlier step, or closed without applying). What still needs you stays a visible warning: accepted changes the
-  apply did not record as applied, or proposals from an analysis that ended with an error, with a way to check them.
+  way: the failure is kept as a short note of what happened, with nothing to fix. (#540)
+- An update no longer asks you to fix an analysis or apply that failed earlier once the update has moved past that step:
+  the failure is kept as a short note in your language, saying what happened since (done another way, gone back to an
+  earlier step, or closed without applying). What still needs you stays a visible warning: accepted changes the apply
+  did not record as applied, or proposals from an analysis that ended with an error, with a way to check them. (#540)
 - A meeting with a corrected record now shows when a task made from one of its action items was deleted, as the
-  correction itself does, instead of linking to the missing task. The recorded link is kept.
+  correction itself does, instead of linking to the missing task. The recorded link is kept. (#540)
 - Create deliverable no longer offers to open or make a task for an action item whose task was deleted: it says the
-  task no longer exists, and a deliverable can still be made for it.
+  task no longer exists, and a deliverable can still be made for it. (#540)
 - Transcribe again now expects the people of a meeting's finished, confirmed correction, not the attendees it
   replaced, when it suggests remembered voices. A correction still open changes nothing. Everyone named in the
-  reviewed transcript still counts, also in an older one whose names were kept only with its update.
-- **An old Dismiss or Stop no longer cancels a newer Transcribe again.** A meeting page that had not refreshed yet
-  could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
+  reviewed transcript still counts, also in an older one whose names were kept only with its update. (#540)
+- **An old Dismiss or Stop no longer cancels a newer Transcribe again** (#539). A meeting page that had not refreshed
+  yet could clear the transcription another window had just asked for. Stop and Dismiss now name the request the page
   shows; when it was replaced meanwhile, nothing is stopped and the page shows where it stands.
-- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart.** When a GPU model is not
+- **"Use [model]" works for a recording that waits for a GPU model's CPU counterpart** (#539). When a GPU model is not
   verified on this computer, the recording waits for its CPU counterpart; switching to the downloaded model offered
   for it was refused. It now waits with the new model and keeps its spoken language, and the switch is offered only
   for a model that can really be used here.
-- **A live transcript can be read beside a partial one.** When the accurate transcript stopped part way and the live
-  one was kept, the meeting's Transcript tab now lists both, the partial one named as such. Each has its own **Read
+- **A live transcript can be read beside a partial one** (#539). When the accurate transcript stopped part way and the
+  live one was kept, the meeting's Transcript tab now lists both, the partial one named as such. Each has its own **Read
   it** button, and a search hit opens that very text, so you can compare them before choosing.
-- **A meeting in the trash stays restorable until System cleanup deletes it for good.** With the Trash rule on, System
-  cleanup no longer deletes a deleted meeting's files behind its back while Meetings still offers **Restore**: a
+- **A meeting in the trash stays restorable until System cleanup deletes it for good** (#538). With the Trash rule on,
+  System cleanup no longer deletes a deleted meeting's files behind its back while Meetings still offers **Restore**: a
   meeting's files leave the trash only through the meeting, never before its 30 days in the trash, and the cleanup
   preview lists such a meeting once, not twice.
-- **Meetings protected by their update's kept files no longer show a cleanup date.** A meeting whose update keeps its
-  original files shows no **Kept until** date, and its **Keep this meeting** option says that the update's kept files
-  protect it until they are released.
-- **The Meetings list says what is really still on this computer.** Whether a meeting's transcript is still kept is
-  read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
+- **Meetings protected by their update's kept files no longer show a cleanup date** (#538). A meeting whose update keeps
+  its original files shows no **Kept until** date, and its **Keep this meeting** option says that the update's kept
+  files protect it until they are released.
+- **The Meetings list says what is really still on this computer** (#538). Whether a meeting's transcript is still kept
+  is read from its files, as the meeting itself shows it, and **Open folder** is offered for a meeting with only its
   recording left, never for one with nothing left.
 
 ## [1.1.0] - 2026-12-11
@@ -2079,7 +2109,8 @@ First public release on npm as
   commands), GitHub Copilot and OpenAI Codex.
 - Full-text search, live updates from a file watcher, optional git integration.
 
-[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/geovanneb/get-things-done/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/geovanneb/get-things-done/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/geovanneb/get-things-done/compare/v0.19.0...v1.0.0
