@@ -175,7 +175,10 @@ export function shellScript(plan: ScriptPlan): string {
     ...(plan.folder ? [`export ${plan.folderVar}=${shellLiteral(plan.folder)}`] : []),
     // One compound command, read whole before it runs: /bin/sh reads this script from a pipe, line by line, so input
     // switched to the terminal on a line of its own would make the shell read what follows from the user's typing.
-    `if true 2>/dev/null </dev/tty; then exec ${shellLiteral(plan.bin)} </dev/tty; else exec ${shellLiteral(plan.bin)}; fi`,
+    // The terminal by its own name (`tty` of standard error, for example /dev/ttys003) before /dev/tty: on macOS a tool
+    // built on Bun, such as Claude Code, stops at once with "EINVAL: invalid argument, kqueue" when its input is
+    // /dev/tty, so it never reaches its first question. /dev/tty stays as the fallback, then the input as it is.
+    `if t=$(tty 0<&2 2>/dev/null); then exec ${shellLiteral(plan.bin)} <"$t"; elif true 2>/dev/null </dev/tty; then exec ${shellLiteral(plan.bin)} </dev/tty; else exec ${shellLiteral(plan.bin)}; fi`,
     '',
   ].join('\n');
 }
