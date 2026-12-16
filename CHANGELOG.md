@@ -24,6 +24,9 @@ minor versions may include breaking changes.
 
 ### Fixed
 
+- A Mac that sleeps in the middle of a GPU transcription (a laptop closed, then opened again) carries on where it
+  stopped. Before, the time asleep counted as time spent on the part, so it failed with "The GPU engine took too long on
+  a part" as soon as the Mac woke.
 - On macOS, **Open Claude Code in this folder** opens Claude Code ready to answer its questions, such as "trust this
   folder". Before, Claude Code stopped at once with "EINVAL: invalid argument, kqueue", so the problem it was meant to
   fix stayed.

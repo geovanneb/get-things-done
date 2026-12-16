@@ -47,7 +47,16 @@ export interface HelperOptions {
    * the process first, so no moment exists where it runs unknown to them. A rejection ends it.
    */
   beforeLoad?: (pid: number, abort: () => Promise<void>) => Promise<void>;
+  /** The wall clock, in ms; tests replace it to stand for the computer sleeping. */
+  clock?: () => number;
 }
+
+/**
+ * The waits for the helper check it at least once a second. A check that comes much later than that means the
+ * computer was asleep (a laptop closed mid-transcription), not that the helper was working: such a gap counts as this
+ * much time, so a part or a load is not given up as too slow the moment the computer wakes.
+ */
+export const AWAKE_STEP_MS = 5000;
 
 /** Longest stretch of stderr kept for an error message. */
 const LOG_KEPT = 4000;
@@ -132,15 +141,21 @@ export async function startHelper(binary: string, model: string, options: Helper
     return new HelperError('gpu', `The GPU engine ${how}${last ? `: ${last}` : ''}`);
   };
 
+  const clock = options.clock ?? Date.now;
   const next = async (timeoutMs: number, onTimeout: HelperFailure): Promise<Reply> => {
-    const deadline = Date.now() + timeoutMs;
+    // Time awake, not time on the clock: sleep must not count against the helper (see AWAKE_STEP_MS).
+    let spent = 0;
+    let last = clock();
     for (;;) {
       // A broken stream fails even when a good reply came just before the bad output.
       if (violation) throw new HelperError('protocol', violation);
       const reply = replies.shift();
       if (reply) return reply;
       if (state.exited || state.spawnError) throw endedMessage();
-      const left = deadline - Date.now();
+      const now = clock();
+      spent += Math.min(Math.max(0, now - last), AWAKE_STEP_MS);
+      last = now;
+      const left = timeoutMs - spent;
       if (left <= 0) {
         child.kill('SIGKILL');
         throw new HelperError(onTimeout, onTimeout === 'timeout' ? 'The GPU engine took too long on a part' : 'The GPU engine took too long to load the model');

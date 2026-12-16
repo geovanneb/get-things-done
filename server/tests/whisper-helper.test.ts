@@ -142,6 +142,24 @@ test('GPU helper: each way it can fail is told apart, and it never outlives the 
   await assert.rejects(startHelper(path.join(dir, 'missing-program'), 'model.bin', { threads: 1 }), (err: unknown) => err instanceof HelperError && err.failure === 'missing');
 });
 
+test('GPU helper: the computer sleeping in the middle of a part is not time spent on it', { skip: posix }, async (t) => {
+  const dir = await tmp(t);
+  // A part takes 1.5 s. While it runs the clock jumps 10 minutes, as when a laptop is closed and opened again.
+  let jump = 0;
+  const clock = () => Date.now() + jump;
+  const helper = await startHelper(await fakeHelper(dir, 'slow'), 'model.bin', { threads: 1, partTimeoutMs: 8000, clock });
+  const part = helper.decode(new Float32Array(3), 'en');
+  setTimeout(() => { jump = 10 * 60 * 1000; }, 300);
+  assert.equal((await part).text, ' slow part', 'the part finishes after waking');
+  await helper.close();
+  // A helper that really stops answering still fails, sleep or not.
+  const sub = await fsp.mkdtemp(path.join(dir, 'hang-'));
+  const hung = await startHelper(await fakeHelper(sub, 'hang'), 'model.bin', { threads: 1, partTimeoutMs: 1500, clock });
+  await hung.decode(new Float32Array(3), 'en');
+  jump += 10 * 60 * 1000;
+  await assert.rejects(hung.decode(new Float32Array(3), 'en'), (err: unknown) => err instanceof HelperError && err.failure === 'timeout');
+});
+
 test('GPU helper: only a helper that is there is offered', async (t) => {
   const dir = await tmp(t);
   assert.equal(whisperHelperPath({}), null);
