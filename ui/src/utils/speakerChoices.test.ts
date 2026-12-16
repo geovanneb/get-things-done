@@ -10,4 +10,6 @@ assert.deepEqual(speakerChoices([], []), []);
 const renamed = speakerChoices([{ name: 'Alex Vale', ref: 'STK-0001' }], [{ id: 'STK-0001', name: 'Alex River' }] as Stakeholder[]);
 assert.deepEqual(renamed.map((c) => c.option), ['Alex River (STK-0001)'], 'a stakeholder renamed since is offered once, by the name they have now');
 assert.deepEqual(speakerChoices([{ name: 'Gone', ref: 'STK-0009' }], []).map((c) => c.option), ['Gone (STK-0009)'], 'the name entered, when the stakeholder is not found');
+const roles = speakerChoices([], [{ id: 'STK-0001', name: 'Jane Doe', role: 'Design lead', organization: 'Northwind' }, { id: 'STK-0002', name: 'Kim Park', role: '', organization: '' }] as Stakeholder[]);
+assert.deepEqual(roles.map((c) => c.keywords), [['Design lead', 'Northwind'], undefined], 'a stakeholder is also found by role and organization; none when both are empty');
 console.log('speaker choices: ok');

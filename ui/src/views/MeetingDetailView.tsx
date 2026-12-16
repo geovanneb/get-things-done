@@ -251,7 +251,7 @@ function QueuedMeetingBody({ meeting: m, job, onClose, onChanged }: { meeting: Q
           moves={naming.readable.moves ?? []}
           onMoveLine={async (move) => { await apiPut(`/api/meeting-queue/${m.id}/recordings/${encodeURIComponent(naming.readable.file)}/lines`, { transcript_sha256: naming.readable.sha256, ...move }); }}
           onChanged={onChanged}>
-          <div><SpeakerNamingPanel foldWhenReadable /></div>
+          <div><SpeakerNamingPanel nameableBelow /></div>
           {text}
         </SpeakerNamingProvider>
       ) : text ?? (transcriptOnItsWay(m) ? <LoadingSpinner text={t('meetingDetail.theTranscriptAppearsHereWhen')} />
@@ -738,7 +738,7 @@ function VersionSpeakersPanel({ meetingId, version, speakers, editable, onChange
       moves={speakers.moves ?? []}
       onMoveLine={async (move) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/${version}/lines`, { transcript_sha256: speakers.transcript_sha256, ...move }); }}
       onChanged={onChanged}>
-      <div><SpeakerNamingPanel foldWhenReadable /></div>
+      <div><SpeakerNamingPanel nameableBelow /></div>
       {children}
     </SpeakerNamingProvider>
   );
@@ -794,7 +794,7 @@ function OriginalSpeakersPanel({ meetingId, original, editable, onChanged, trans
       // Lines moved in the queue count during review, but none is moved there: only on the meeting's own folder.
       {...(review ? {} : { onMoveLine: async (move: LineMoveBody) => { await apiPut(`/api/meetings/${encodeURIComponent(meetingId)}/versions/v1/lines`, { recording: original.recording, transcript_sha256: original.transcript_sha256, ...move }); } })}
       onChanged={onChanged}>
-      <div><SpeakerNamingPanel foldWhenReadable /></div>
+      <div><SpeakerNamingPanel nameableBelow /></div>
       {children}
     </SpeakerNamingProvider>
   );

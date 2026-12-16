@@ -57,6 +57,16 @@ export async function click(el: Element | null): Promise<void> {
   await settle();
 }
 
+/** Types `text` into a text field as a person would leave it: the value set the way React reads it, then input. */
+export async function typeInto(el: Element | null, text: string): Promise<void> {
+  if (!(el instanceof HTMLInputElement)) throw new Error('typeInto: no text field');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, text);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await settle();
+}
+
 /** A key pressed on what has focus (or on `target`): keydown, then keyup. */
 export async function press(key: string, target: Element | null = document.activeElement, init: KeyboardEventInit = {}): Promise<void> {
   const on = target ?? document.body;

@@ -21,6 +21,15 @@ minor versions may include breaking changes.
   is suggested wrongly meanwhile. Where a meeting still keeps its recording, the app remembers the voice again by itself,
   from the speakers you named, with the consent already given. The others are listed in **Voices to learn** with
   **Remember again**, or are remembered again from the next meeting where you name that person.
+- **Naming speakers is quicker.** The person picker beside each speaker finds people as you type: part of a name
+  (kanji, romaji, katakana or hiragana), a role or an organization. **Someone else…** takes what you typed as a new
+  name.
+- The list of speakers above the transcript is open while a speaker is still to be named, so you can listen to each
+  one and name them all in one place without scrolling through the transcript. It stays open until you hide it.
+  Naming a speaker in the transcript itself works as before.
+- Once a speaker is named with a stakeholder whose voice is not remembered yet, the row asks "Remember their voice?"
+  with **Remember voice**, instead of a small button under the picker. Remembering a voice still asks for that
+  person's consent first.
 
 ### Fixed
 

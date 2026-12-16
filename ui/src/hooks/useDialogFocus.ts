@@ -34,6 +34,13 @@ export function useDialogFocus(isOpen: boolean, onClose: () => void, keepWhileTy
     const onKey = (e: KeyboardEvent) => {
       if (openModals[openModals.length - 1] !== me) return;
       if (e.key === 'Escape') {
+        // A Japanese input method still composing, an open list of choices (a SearchSelect), or a small edit inside the
+        // dialog marked `data-own-escape` (typing a new name) takes this Escape: it cancels the conversion, closes the
+        // list or cancels the edit, and the dialog stays open.
+        const active = document.activeElement;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (active?.getAttribute('role') === 'combobox' && active.getAttribute('aria-expanded') === 'true') return;
+        if (active instanceof HTMLElement && active.closest('[data-own-escape]')) return;
         if (keepWhileTyping && document.activeElement && TEXT_ENTRY.has(document.activeElement.tagName)) return;
         e.stopPropagation();
         onCloseRef.current();

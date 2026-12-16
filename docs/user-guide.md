@@ -1011,13 +1011,18 @@ pluses and minuses; download one once (it is shared by every workspace and kept 
   speakers, which you can then choose with **Use this version**. With it on, a live
   transcript stays a draft until the transcript after the meeting is ready.
   Name the speakers right there on the Meetings page, with **Name** beside each one: a
-  stakeholder or any name. The digest passes them on as named by you, and the analysis
+  stakeholder or any name. Type part of a name, a role or an organization to find the person
+  (kanji, romaji, katakana or hiragana); **Someone else…** takes what you typed as a new name. The digest passes them on as named by you, and the analysis
   proposes names only for the speakers you left unnamed.
   You can also name a speaker in the transcript itself: select a speaker label on any line
   ("Speaker 3", or the name already given) and a small box opens with the same choices as its
   row (who it is, **Listen**, a suggestion, **Remember voice**). The name then shows on every
-  line of that speaker. The list of speakers above the transcript stays, folded to a line
-  such as "3 of 5 speakers named". Where names cannot be changed (a live draft, notes or an
+  line of that speaker. The list of speakers above the transcript stays open while a speaker
+  is still to be named, so you can listen to each one and name them all in one place, and it
+  stays open until you hide it; a meeting whose speakers are all named shows it folded to a
+  line such as "5 of 5 speakers named". Once a speaker is named with a stakeholder whose
+  voice is not remembered yet, the row asks "Remember their voice?" with **Remember voice**,
+  which asks for that person's consent first. Where names cannot be changed (a live draft, notes or an
   imported transcript), the labels are plain text.
   While a digest that holds the meeting waits for its review (also while it is analyzed),
   open the meeting from Meetings, or **Names on the transcript** beside a meeting record's
