@@ -51,7 +51,7 @@ export function TranscriptReader({ meetingId, title, transcript, onClose, canNam
           modelSha={transcript.modelSha ?? null} participants={participants} editable={canName} onName={name}
           moves={transcript.moves ?? []} onMoveLine={moveLine} onChanged={onNamed}>
           <div className="gtd-stack" style={{ gap: 'var(--space-3)' }}>
-            <div><SpeakerNamingPanel foldWhenReadable /></div>
+            <div><SpeakerNamingPanel nameableBelow /></div>
             {lines}
           </div>
         </SpeakerNamingProvider>

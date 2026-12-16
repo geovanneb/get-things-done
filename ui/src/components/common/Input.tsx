@@ -238,7 +238,7 @@ interface SelectProps extends FieldFrameProps {
 }
 
 /** Consecutive options of the same group, in order; options without a group stand alone. */
-function groupOptions<T extends { group?: string }>(options: ReadonlyArray<T>): { group?: string; options: T[] }[] {
+export function groupOptions<T extends { group?: string }>(options: ReadonlyArray<T>): { group?: string; options: T[] }[] {
   const out: { group?: string; options: T[] }[] = [];
   for (const o of options) {
     const last = out[out.length - 1];

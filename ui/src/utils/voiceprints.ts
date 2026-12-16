@@ -141,23 +141,26 @@ export { valueOf as personValue };
  * "Someone else…". A person already given to another speaker says so, and can still be chosen (diarization can split
  * one person in two). A typed name in use stays listed, so the current value always shows.
  */
+/** One line of the person picker; `keywords` find it by role and organization, a `pinned` one is always listed. */
+export interface PersonOption { value: string; label: string; group?: string; keywords?: string[]; pinned?: boolean }
+
 export function personOptions(input: {
   label: string;
-  choices: { option: string; person: { name: string; ref?: string } }[];
+  choices: { option: string; person: { name: string; ref?: string }; keywords?: string[] }[];
   expected: ReadonlySet<string>;
   names: SpeakerName[];
-}): { value: string; label: string; group?: string }[] {
+}): PersonOption[] {
   const takenBy = new Map<string, string>();
   for (const n of input.names) if (n.label !== input.label) takenBy.set(valueOf(n), n.label);
   const current = input.names.find((n) => n.label === input.label);
-  const item = (person: { name: string; ref?: string }, shown: string, group: string) => {
+  const item = (person: { name: string; ref?: string }, shown: string, group: string, keywords?: string[]): PersonOption => {
     const value = valueOf(person);
     const other = takenBy.get(value);
-    return { value, label: other ? tr('voiceprints.also', { shown, other }) : shown, group };
+    return { value, label: other ? tr('voiceprints.also', { shown, other }) : shown, group, ...(keywords?.length ? { keywords } : {}) };
   };
   const seen = new Set<string>();
-  const expected: { value: string; label: string; group?: string }[] = [];
-  const others: { value: string; label: string; group?: string }[] = [];
+  const expected: PersonOption[] = [];
+  const others: PersonOption[] = [];
   const meChoice = input.choices.find((c) => c.person.ref === 'me');
   const me = item(meChoice?.person ?? { name: tr('voiceprints.me'), ref: 'me' }, meChoice ? tr('updateDetail.you', { name: meChoice.person.name }) : tr('updateDetail.you2'), tr('voiceprints.expectedAtThisMeeting'));
   expected.push(me);
@@ -167,10 +170,11 @@ export function personOptions(input: {
     if (seen.has(value)) continue;
     seen.add(value);
     const isExpected = input.expected.has(c.person.ref ?? `name:${c.person.name.toLowerCase()}`);
-    (isExpected ? expected : others).push(item(c.person, c.option, isExpected ? tr('voiceprints.expectedAtThisMeeting') : tr('voiceprints.otherStakeholders')));
+    (isExpected ? expected : others).push(item(c.person, c.option, isExpected ? tr('voiceprints.expectedAtThisMeeting') : tr('voiceprints.otherStakeholders'), c.keywords));
   }
   const typed = current && !current.ref && !seen.has(valueOf(current)) ? [{ value: valueOf(current), label: current.name, group: tr('voiceprints.namedByHand') }] : [];
-  return [{ value: NOT_NAMED, label: tr('speakerNaming.notNamedYet') }, ...expected, ...others, ...typed, { value: SOMEONE_ELSE, label: tr('voiceprints.someoneElse') }];
+  // "Not named yet" and "Someone else…" stay listed whatever is typed: the way out, and the way to a name not listed.
+  return [{ value: NOT_NAMED, label: tr('speakerNaming.notNamedYet'), pinned: true }, ...expected, ...others, ...typed, { value: SOMEONE_ELSE, label: tr('voiceprints.someoneElse'), pinned: true }];
 }
 
 /** The person a picker value stands for; null for "not named". */

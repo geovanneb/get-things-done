@@ -90,6 +90,7 @@ the list stacks above the content on a phone.
 | Running text read in place (a transcript, a preview) | `gtd-reading-box` | scrolls inside itself; with a recording, each time is a ghost `Button` with `gtd-reading-box__time` that plays from there, and the turn being heard gets `gtd-reading-box__heard` and `aria-current="time"` (see `MeetingText`) |
 | Words found by a search, in running text | `<mark className="gtd-mark">` | accent-subtle background, the text keeps its colour (see the Meetings list) |
 | A small value with inline actions (a speaker and its name) | `gtd-chip` + `gtd-chip__action` | |
+| Pick one from a long list (a person) | `SearchSelect` | an ARIA combobox: the field shows the choice, typing narrows the list (every word, in any order, in the label or `keywords`; full- and half-width, katakana and hiragana alike), Up/Down/Enter, Escape closes only the list; `group` headings, `pinned` options listed whatever is typed. The list is in the page flow, so it works inside a `Popover` or `Modal`; keys are left to a Japanese input method while it composes. Use `Select` for a short fixed list |
 | Search a list | `SearchInput` | `id` ties an optional visible `Field` label to the input; the placeholder names what is searched and is the accessible name |
 | Switch views of a page | `Tabs` | arrow keys move between tabs |
 | Pick one option that filters or formats | `SegmentedControl` | |
@@ -211,7 +212,7 @@ from code, the Setup flow (outside the app shell), the Context split view and th
 | --- | --- | --- |
 | `npm run test:design` | Static rules over `ui/src`: no literal colours, font sizes or z-index; only the four weights; no browser `alert`/`confirm`; no `<style>` tags; no extra `h1`; no hand-built modal; no removed focus outline; every view inside `<Page>`. Ratchet rules: JavaScript hover handlers, numeric radii, hand-made banners, raw buttons and hand-made card surfaces may not grow past `scripts/design-baseline.json`. | `npm test`, CI |
 | `npm run test:primitives --workspace=ui` | Behaviour and accessibility of the primitives (names, labels, roles, busy and invalid states, heading levels). | `npm test`, CI |
-| `npm run test:dom --workspace=ui` | In a DOM in plain Node (happy-dom): dialogs and popovers take focus, close on Escape and give focus back; tab arrow keys; a speaker label opens its popover. | `npm test`, CI |
+| `npm run test:dom --workspace=ui` | In a DOM in plain Node (happy-dom): dialogs and popovers take focus, close on Escape and give focus back; tab arrow keys; a speaker label opens its popover, and its person picker finds by typing; the speaker list stays open while naming. | `npm test`, CI |
 | `npm run test:visual` | In a browser, on a seeded demo workspace: every page at 390, 768 and 1280px in both themes has no sideways scroll, one `h1`, labelled fields and named buttons, and no page errors; dialog focus and Escape, tab arrow keys; screenshots of stable screens (showcase, templates, stakeholders, profile) in light and dark against `ui/visual-baselines/<platform>/`. | CI job "Design (browser)" |
 | `npm run design:baseline` | Records the ratchet counts after you remove legacy patterns. Never run it to make room for new ones. | by hand |
 
