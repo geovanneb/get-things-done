@@ -30,6 +30,9 @@ minor versions may include breaking changes.
 - On macOS, **Open Claude Code in this folder** opens Claude Code ready to answer its questions, such as "trust this
   folder". Before, Claude Code stopped at once with "EINVAL: invalid argument, kqueue", so the problem it was meant to
   fix stayed.
+- A GPU transcription model that has not passed **Test speed** on this computer no longer fails with "The model
+  chosen for it is not downloaded" when it is downloaded: the message now says to run Test speed for it in Settings >
+  Transcription. Settings no longer marks such a model **Used for transcription**, and points to Test speed instead.
 
 ## [1.2.0] - 2026-12-15
 

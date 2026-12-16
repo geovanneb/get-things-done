@@ -3,7 +3,7 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import { MeetingDigestService, QueuedMeeting, RecordingState, nextRecording, withoutDraft, namesFor, movesFor, voicesFor, parseSpeakerNames, SPEAKER_LABEL, suggestionsFor, MAX_SPEAKER_NAMES } from './meetingDigestService';
-import { TranscriptionModelService, CATALOG, languagesFor, runnableModel, SPEAKER_MODEL } from './transcriptionModels';
+import { TranscriptionModelService, CATALOG, languagesFor, runnableModel, SPEAKER_MODEL, untestedGpu } from './transcriptionModels';
 import type { LanguageChange } from './transcription/languages';
 import { hasWords } from './transcription/repeats';
 import { forgetSpeed, ranOnGpu } from './transcription/speedTest';
@@ -229,6 +229,9 @@ export class MeetingTranscriptionService {
     private readonly engine = new TranscriptionEngine(),
     private readonly voiceprints = new VoiceprintService(),
   ) {}
+
+  /** Whether a model's files are here, for `untestedGpu`. */
+  private readonly isInstalled = async (id: string): Promise<boolean> => Boolean(await this.models.installedPath(id));
 
   /** The transcription running in this dashboard, with its progress, in whichever workspace it belongs to. */
   progress(): TranscriptionProgress | null {
@@ -541,7 +544,10 @@ export class MeetingTranscriptionService {
     let reason = 'Its model is not downloaded.';
     for (const f of m.files.filter((x) => x.recording?.status === 'pending')) {
       if ((setAside.get(path.join(folder, f.name)) ?? 0) > Date.now()) { reason = 'Its last result could not be saved; it waits a few minutes before it is tried again.'; continue; }
-      if (!await this.models.installedPath(await runnableModel(f.recording!.target?.model ?? chosen))) continue;
+      if (!await this.models.installedPath(await runnableModel(f.recording!.target?.model ?? chosen))) {
+        reason = (await untestedGpu(f.recording!.target?.model ?? chosen, this.isInstalled)) ?? reason;
+        continue;
+      }
       // The file checks the claim makes too, so a recording that would fail at once never costs the running job its
       // work. Hashed under the lock like the claim does, and only until one recording passes.
       const problem = await recordingProblem(folder, f);
@@ -576,7 +582,9 @@ export class MeetingTranscriptionService {
     if (model !== undefined && !CATALOG.some((m) => m.id === model)) throw httpError(400, 'Not a transcription model');
     const use = await runnableModel(model ?? settings.model);
     if (model !== undefined && use !== model) throw httpError(409, 'That GPU model is not verified here: run its speed test first');
-    if (!await this.models.installedPath(use)) throw httpError(409, model ? 'That model is not downloaded' : 'The model chosen in Settings > Transcription is not downloaded yet: download it there first');
+    if (!await this.models.installedPath(use)) {
+      throw httpError(409, (await untestedGpu(model ?? settings.model, this.isInstalled)) ?? (model ? 'That model is not downloaded' : 'The model chosen in Settings > Transcription is not downloaded yet: download it there first'));
+    }
     const speakers = settings.speakers === true && Boolean(await this.models.installedPath(SPEAKER_MODEL.id).catch(() => null));
     const meeting = await this.change(meetingId, file, async (r, m) => {
       // Waiting for the model it really runs as, the way the worker and the page tell it (a GPU model not verified
@@ -848,7 +856,7 @@ export class MeetingTranscriptionService {
         if (await claimTranscription(ws, w.id, identity, { generation, token, model: recorded, language: w.request.language }, expect)) {
           try {
             if (onlySpeakers) await failTranscription(ws, w.id, { generation, token }, SPEAKERS_FAILURE_TEXT.speaker_model, 'speaker_model');
-            else await failTranscription(ws, w.id, { generation, token }, 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
+            else await failTranscription(ws, w.id, { generation, token }, (await untestedGpu(w.request.model, this.isInstalled)) ?? 'The model chosen for it is not downloaded: download it in Settings > Transcription, then try again.');
           } catch (err) {
             // Not saved: recovery puts it back later; meanwhile it waits a while, and the others go on.
             setAside.set(path.join(w.dir, w.request.file), Date.now() + SET_ASIDE_MS);

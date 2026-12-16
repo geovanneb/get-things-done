@@ -133,6 +133,22 @@ export async function runnableModel(id: string, catalog: CatalogModel[] = CATALO
   return offered(entry) && ranOnGpu((await readSpeeds())[id]) ? id : entry.gpu.cpu;
 }
 
+/** What to do when a GPU model is downloaded but has not passed its speed test here (`untestedGpu`). */
+export function untestedGpuText(name: string): string {
+  return `${name} has not passed its speed test on this computer yet: run Test speed for it in Settings > Transcription, then try again.`;
+}
+
+/**
+ * Why `id` cannot run here when the real reason is its speed test, not a download: a GPU model that is offered and
+ * downloaded but has not shown it runs on the GPU runs as its CPU counterpart (`runnableModel`), and when that one is
+ * not downloaded either, "not downloaded" would send the user to download a model they did not choose. Null otherwise.
+ */
+export async function untestedGpu(id: string, installed: (id: string) => Promise<boolean>, catalog: CatalogModel[] = CATALOG): Promise<string | null> {
+  const entry = catalog.find((m) => m.id === id);
+  if (!entry?.gpu || !offered(entry) || await runnableModel(id, catalog) === id) return null;
+  return await installed(id).catch(() => false) ? untestedGpuText(entry.name) : null;
+}
+
 export interface TranscriptionView {
   models: ModelView[];
   /** The optional speaker model. It is not one of the transcription models to choose from. */

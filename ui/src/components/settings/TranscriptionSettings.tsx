@@ -67,12 +67,16 @@ function ModelCard({ model, chosen, busy, saving, elsewhere, vadMissing, vadSize
   const queued = d?.status === 'queued';
   const percent = d && d.total ? Math.floor((d.received / d.total) * 100) : 0;
   // The graphics-chip model can be chosen only after a speed test shows it runs there: said at the top, never only in a tooltip.
-  const blocked = Boolean(model.gpu) && !model.gpu_ready && !chosen;
-  const blockedWhy = !blocked ? null
-    : !model.installed ? t('transcriptionSettings.downloadItThenPressTest')
-      : model.speed ? t('transcriptionSettings.theTestRanButNot')
-        : vadMissing ? t('transcriptionSettings.downloadTheVoiceActivityModel')
-          : t('transcriptionSettings.pressTestSpeedBelowFirst');
+  // A GPU model runs only once its speed test showed the graphics chip; until then it is not what transcriptions use,
+  // even when it is the chosen one (it may have been chosen on another Mac, or its test was forgotten).
+  const untested = Boolean(model.gpu) && !model.gpu_ready;
+  const blocked = untested && !chosen;
+  const blockedWhy = !untested ? null
+    : chosen ? (model.speed ? t('transcriptionSettings.chosenNotOnGpu') : !model.installed ? t('transcriptionSettings.downloadItThenPressTest') : vadMissing ? t('transcriptionSettings.downloadTheVoiceActivityModel') : t('transcriptionSettings.chosenTestSpeedFirst'))
+      : !model.installed ? t('transcriptionSettings.downloadItThenPressTest')
+        : model.speed ? t('transcriptionSettings.theTestRanButNot')
+          : vadMissing ? t('transcriptionSettings.downloadTheVoiceActivityModel')
+            : t('transcriptionSettings.pressTestSpeedBelowFirst');
   const whyId = `model-${model.id}-why`;
   return (
     <div style={{
@@ -86,8 +90,8 @@ function ModelCard({ model, chosen, busy, saving, elsewhere, vadMissing, vadSize
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 'var(--text-sm)' }}>{model.name}</strong>
             {model.installed ? <Badge size="sm" variant="success">{t('transcriptionSettings.downloaded')}</Badge> : null}
-            {chosen ? <Badge size="sm" variant="info">{t('transcriptionSettings.usedForTranscription')}</Badge> : null}
-            {blocked && model.installed ? <Badge size="sm" variant="warning">{model.speed ? t('transcriptionSettings.notAvailableOnThisMac') : t('transcriptionSettings.testSpeedToUseIt')}</Badge> : null}
+            {chosen && !untested ? <Badge size="sm" variant="info">{t('transcriptionSettings.usedForTranscription')}</Badge> : null}
+            {untested && model.installed ? <Badge size="sm" variant="warning">{model.speed ? t('transcriptionSettings.notAvailableOnThisMac') : t('transcriptionSettings.testSpeedToUseIt')}</Badge> : null}
           </span>
           <span style={{ display: 'block', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', marginTop: 2 }}>{serverText(model.summary)}</span>
           {blockedWhy && <span id={whyId} style={{ display: 'block', fontSize: 'var(--text-sm)', color: 'var(--color-warning)', marginTop: 4 }}>{blockedWhy}</span>}
@@ -146,7 +150,7 @@ function ModelCard({ model, chosen, busy, saving, elsewhere, vadMissing, vadSize
               {model.gpu && model.gpu_ready && !chosen && <Button size="sm" variant="primary" disabled={saving} onClick={onChoose}>{t('transcriptionSettings.useItForTranscription')}</Button>}
               {vadMissing && <Button size="sm" variant={blocked ? 'primary' : 'secondary'} disabled={busy} onClick={() => onAction('download')}>{rich(t, 'transcriptionSettings.downloadTheMissingVoiceActivity', { vadSize: size(vadSize) })}</Button>}
               {!vadMissing && <Button size="sm" variant="secondary" disabled={busy || check.running || speedTest.running} loading={check.running} onClick={() => void runCheck()}>{t('transcriptionSettings.check')}</Button>}
-              {!vadMissing && <Button size="sm" variant={blocked && !model.speed ? 'primary' : 'secondary'} disabled={busy || check.running || speedTest.running} loading={speedTest.running} onClick={() => void runSpeedTest()}>{model.speed ? t('transcriptionSettings.testSpeedAgain') : t('transcriptionSettings.testSpeed')}</Button>}
+              {!vadMissing && <Button size="sm" variant={untested && !model.speed ? 'primary' : 'secondary'} disabled={busy || check.running || speedTest.running} loading={speedTest.running} onClick={() => void runSpeedTest()}>{model.speed ? t('transcriptionSettings.testSpeedAgain') : t('transcriptionSettings.testSpeed')}</Button>}
               <Button size="sm" variant="ghost" disabled={busy || check.running || speedTest.running} onClick={() => onAction('delete')}
                 title={busy || check.running || speedTest.running ? t('transcriptionSettings.notWhileADownloadCheck') : undefined}>{t('updateDetail.delete')}</Button>
             </>

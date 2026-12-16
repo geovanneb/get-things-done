@@ -71,5 +71,6 @@ assert.ok(sourceMissingText({ missing: 'x', missing_reason: { code: 'removed_for
 // Transcription errors the server sends as fixed text.
 assert.equal(serverText('No speech was found in the recording.'), ja['server.noSpeechRecording']);
 assert.equal(serverText("No words were found in more than a minute of speech. Whisper Large v3 may not know the meeting's language: choose another model or the language in Settings > Transcription, then try again."), ja['server.noWordsFound'].replace('{name}', 'Whisper Large v3'));
+assert.equal(serverText('Whisper Turbo (GPU) has not passed its speed test on this computer yet: run Test speed for it in Settings > Transcription, then try again.'), ja['server.untestedGpu'].replace('{name}', 'Whisper Turbo (GPU)'));
 
 console.log('serverText: all checks passed');

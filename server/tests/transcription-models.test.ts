@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { AddressInfo } from 'node:net';
-import { CATALOG, SPEAKER_MODEL, TranscriptionModelService, downloadLimits, settingsLimits, languageFor, languagesFor, parseTranscriptionSettings, transcriptionEvents, type CatalogModel } from '../src/services/transcriptionModels';
+import { CATALOG, SPEAKER_MODEL, TranscriptionModelService, downloadLimits, settingsLimits, languageFor, languagesFor, parseTranscriptionSettings, transcriptionEvents, type CatalogModel, untestedGpu, untestedGpuText } from '../src/services/transcriptionModels';
 import { SENSEVOICE_LANGUAGES, WHISPER_LANGUAGES, languageAt, parseLanguageChanges, withLanguageChange } from '../src/services/transcription/languages';
 import { SAME_SPEAKER } from '../src/services/transcription/voices';
 
@@ -557,6 +557,18 @@ test('a GPU model is offered only with the GPU engine, chosen only once it ran o
   await fsp.rm(path.join(dir, 'speed-test', `${GPU}.json`));
   assert.equal((await service.updateSettings({ language: 'ja' })).settings.language, 'ja');
   assert.equal((await service.view()).effective_model, 'whisper-large-v3-turbo');
+  // Downloaded but untested, with its CPU counterpart not downloaded: the reason given is the speed test, never a
+  // download of a model the user did not choose. Not downloaded itself, or offered nowhere: no such reason.
+  const installed = async (id: string) => id === GPU;
+  assert.equal(await untestedGpu(GPU, installed), untestedGpuText('Whisper Turbo (GPU)'));
+  assert.match(untestedGpuText('Whisper Turbo (GPU)'), /^Whisper Turbo \(GPU\) has not passed its speed test on this computer yet: run Test speed/);
+  assert.equal(await untestedGpu(GPU, async () => false), null, 'not downloaded: the download is what is missing');
+  assert.equal(await untestedGpu('whisper-large-v3-turbo', installed), null, 'not a GPU model');
+  await result('MTL0');
+  assert.equal(await untestedGpu(GPU, installed), null, 'tested: it runs');
+  delete process.env.GTD_WHISPER_HELPER;
+  await fsp.rm(path.join(dir, 'speed-test', `${GPU}.json`));
+  assert.equal(await untestedGpu(GPU, installed), null, 'not offered on this computer');
 });
 
 test('who chose the live model: unset only on a new install, the user for any live choice (Off too), never taken from a request', async (t) => {
