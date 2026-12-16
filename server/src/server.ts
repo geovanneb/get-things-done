@@ -27,6 +27,7 @@ import { voiceprintEvents } from './services/voiceprints/service';
 import { liveTranscriptEvents } from './services/meetingLiveTranscript';
 import { TranscriptionEngine } from './services/transcription/engine';
 import { isKaizenNote, scheduleKaizenIntake } from './services/kaizenIntake';
+import { scheduleRelearn, startRelearn, stopRelearn } from './services/voiceprints/relearn';
 
 export const HOST = '127.0.0.1';
 
@@ -148,6 +149,7 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
     watcherService.off('change', onKaizenNote);
     routineScheduler.stop();
     stopUpdateChecks();
+    stopRelearn();
     // A running analysis is stopped first, with everything it started, and its record saved.
     const runnerStopped = AgentRunnerService.stopAll().catch(() => {});
     // Chat processes too: what was answered so far is saved, marked as stopped.
@@ -187,6 +189,9 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
       watcherService.on('add', onKaizenNote);
       watcherService.on('change', onKaizenNote);
       transcriptionEvents.on('change', broadcastTranscription);
+      // Voices of an earlier speaker model are remembered again once the current one is here (voiceprints/relearn.ts).
+      transcriptionEvents.on('change', () => scheduleRelearn());
+      startRelearn();
       runEvents.on('finished', broadcastRunFinished);
       runEvents.on('change', broadcastRunChange);
       meetingTranscriptionEvents.on('change', broadcastTranscription);

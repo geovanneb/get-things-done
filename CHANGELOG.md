@@ -8,6 +8,20 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **A better speaker model.** Telling speakers apart now uses 3D-Speaker CAM++ trained on Chinese and English speech
+  (28 MB instead of 40 MB, Apache-2.0 like the earlier one). On public test recordings, with the app's own speaker
+  steps as they ship now, it put less speech under the wrong person on two- and three-person recordings (2.2% instead
+  of 4.8%), about the same on four-person meetings (1.7%), recognized the same person across meetings more surely, and
+  made about half the mistakes on Japanese voices. It is faster and needs less memory. **Settings > Transcription**
+  offers the download; until then transcripts have no speakers.
+- **Remembered voices are remembered again.** A voice is tied to the model that made it, so voices remembered with
+  the earlier model are not suggested until they are remembered again with the new one. Nothing is deleted, and no one
+  is suggested wrongly meanwhile. Where a meeting still keeps its recording, the app remembers the voice again by itself,
+  from the speakers you named, with the consent already given. The others are listed in **Voices to learn** with
+  **Remember again**, or are remembered again from the next meeting where you name that person.
+
 ### Fixed
 
 - On macOS, **Open Claude Code in this folder** opens Claude Code ready to answer its questions, such as "trust this

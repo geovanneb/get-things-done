@@ -439,8 +439,11 @@ export type RowLayout = 'row' | 'stacked' | 'compact';
  */
 export function NamingRow({ label, layout, adding = null }: {
   label: string; layout?: RowLayout;
-  /** The person's voice is remembered with too little speech: offer adding this recording, and how many seconds it still needs. */
-  adding?: { seconds: number | null } | null;
+  /**
+   * The person's voice is remembered with too little speech: offer adding this recording, and how many seconds it still
+   * needs. `again`: it was remembered with an earlier speaker model, and this recording remembers it again.
+   */
+  adding?: { seconds: number | null; again?: boolean } | null;
 }) {
   const { t } = useLanguage();
   const state = React.useContext(NamingContext);
@@ -458,7 +461,7 @@ export function NamingRow({ label, layout, adding = null }: {
     <div className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
       {layout === 'compact' && state.error && !state.busy && <Notice tone="critical" title={t('speakerNaming.thatDidNotWork')}>{state.error}</Notice>}
       <SpeakerRowControls {...props} row={unchecked ? { ...row, canRemember: false } : row} {...(layout ? { layout } : {})}
-        {...(canAdd && !unchecked ? { add: { seconds: adding!.seconds, onAdd: () => state.add(label) } } : {})} />
+        {...(canAdd && !unchecked ? { add: { seconds: adding!.seconds, again: Boolean(adding!.again), onAdd: () => state.add(label) } } : {})} />
       {failed && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.checkOnTheMeetingPage')}</p>}
     </div>
   );
@@ -484,7 +487,7 @@ export interface SpeakerRowProps {
 export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, invitee, onUseInvitee, onDismissInvitee, options, listening, canListen, onListen, onPick, onPickValue, onUse, onDismiss, onRemember, layout = 'row', add }: SpeakerRowProps & {
   layout?: RowLayout;
   /** Add this recording to the person's remembered voice (it still needs `seconds` more speech). */
-  add?: { seconds: number | null; onAdd: () => void };
+  add?: { seconds: number | null; again?: boolean; onAdd: () => void };
 }) {
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
@@ -564,7 +567,7 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
         )}
         {add && name && (
           <>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{add.again ? personWords(t, { me: row.named?.ref === 'me', name }).rememberAgain : personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
             {add.seconds !== null && add.seconds > 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.needsMore', { count: Math.ceil(add.seconds) })}</span>}
           </>
         )}

@@ -6,8 +6,9 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { AddressInfo } from 'node:net';
-import { CATALOG, TranscriptionModelService, downloadLimits, settingsLimits, languageFor, languagesFor, parseTranscriptionSettings, transcriptionEvents, type CatalogModel } from '../src/services/transcriptionModels';
+import { CATALOG, SPEAKER_MODEL, TranscriptionModelService, downloadLimits, settingsLimits, languageFor, languagesFor, parseTranscriptionSettings, transcriptionEvents, type CatalogModel } from '../src/services/transcriptionModels';
 import { SENSEVOICE_LANGUAGES, WHISPER_LANGUAGES, languageAt, parseLanguageChanges, withLanguageChange } from '../src/services/transcription/languages';
+import { SAME_SPEAKER } from '../src/services/transcription/voices';
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
@@ -463,6 +464,37 @@ test('the speaker model downloads on its own, without the voice-activity model, 
   assert.deepEqual(view.models.map((m) => m.id), ['transcribes']);
   assert.throws(() => parseTranscriptionSettings({ model: 'speaker-detection' }), /Invalid model/);
   assert.equal((await service.remove('speaker-detection')).speakers.installed, false);
+});
+
+test('the voice model is 3D-Speaker CAM++ (Chinese and English), pinned, with the clustering set for it', () => {
+  const embedding = SPEAKER_MODEL.files.find((f) => f.name === 'embedding.onnx')!;
+  assert.match(embedding.url, /^https:\/\/huggingface\.co\/csukuangfj\/speaker-embedding-models\/resolve\/[0-9a-f]{40}\/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced\.onnx$/);
+  assert.equal(embedding.size, 28281165);
+  assert.equal(embedding.sha256, '53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b');
+  // Measured for this model (voices.ts): the earlier model's 0.95 joins different people with this one.
+  assert.equal(SAME_SPEAKER, 0.85);
+});
+
+test('an earlier speaker model on this computer is outdated: not used, and Settings offers the new one', async (t) => {
+  const dir = await modelsFolder(t);
+  const { base } = await fileServer(t, files);
+  const { models: [model], vad } = catalog(base);
+  const speakers: CatalogModel = { ...model!, id: 'speaker-detection', name: 'Speaker detection' };
+  const service = new TranscriptionModelService([{ ...model!, id: 'transcribes' }], vad, fetch, speakers);
+  assert.equal((await service.view()).speakers.outdated, false, 'never installed is not outdated');
+  // What the earlier version left: its record names other hashes.
+  await fsp.mkdir(path.join(dir, 'speaker-detection'), { recursive: true });
+  for (const f of speakers.files) await fsp.writeFile(path.join(dir, 'speaker-detection', f.name), Buffer.alloc(f.size, 1));
+  await fsp.writeFile(path.join(dir, 'speaker-detection', 'installed.json'), JSON.stringify({ id: 'speaker-detection', files: speakers.files.map((f) => ({ name: f.name, sha256: 'e'.repeat(64) })) }));
+  let view = await service.view();
+  assert.equal(view.speakers.installed, false, 'the earlier model is never used');
+  assert.equal(view.speakers.outdated, true);
+  assert.equal(await service.installedPath('speaker-detection'), null);
+  await service.download('speaker-detection');
+  await TranscriptionModelService.settled();
+  view = await service.view();
+  assert.equal(view.speakers.installed, true);
+  assert.equal(view.speakers.outdated, false);
 });
 
 test('telling speakers apart is on by default, and can be turned off', () => {

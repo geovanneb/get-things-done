@@ -191,6 +191,37 @@ With the real speaker model, sherpa-onnx-node 2.0.1 and synthetic macOS voices (
 Synthetic voices are clean studio speech. **Calibrate on real meetings before changing the values**:
 `node scripts/voiceprint-calibration.mjs <manifest.json>` runs locally and prints only score distributions.
 
+### The speaker model
+
+Since Dec 2026 the voice model is 3D-Speaker CAM++ trained on Chinese and English speech (Apache-2.0, 28 MB, pinned by
+URL, size and SHA-256 in `transcriptionModels.ts`), replacing 3D-Speaker ERes2Net base (Chinese only). Compared on
+public data with the app's own pipeline (6 AMI meetings, 30 VoxConverse recordings, the Japanese JVNV corpus for
+voices alone; ten candidates, each licence checked): fewer mistakes telling two voices apart (3.2% / 1.3% / 6.8%
+against 4.5% / 6.1% / 12.7%), the same person found in another meeting more surely (0.7% against 1.5% of single
+stretches), voices embedded twice as fast and about 0.7 GB of memory instead of 1 GB while finding speakers. Measured
+again on the speaker steps as they ship (Find speakers again, a voice heard twice, moved lines), speech under the
+wrong person: VoxConverse 2.16% against 4.83%, AMI 1.73% against 1.67% (one meeting's noise). The thresholds were
+measured for it: `SAME_SPEAKER` 0.85 (`voices.ts`), `JOIN_SIMILAR` 0.65 and `EXPECTED_JOIN` 0.55 (`merge.ts`, with the
+numbers); `DUPLICATE_SIMILAR` stays 0.85 and the suggestion rules above stay. No public Japanese meeting recordings were
+available, so Japanese was measured on voices only.
+
+When the app moves to another speaker model:
+
+- **Settings > Transcription** says a better speaker model is available and offers its download. Until it is
+  downloaded the earlier one is not used, so transcripts have no speakers (the record of the earlier install is how
+  the page knows).
+- **Remembered voices** of the earlier model are stale: never compared, marked "Made with an older speaker model"
+  on the person's page, and never deleted. A print keeps only the means of the speakers that were confirmed, not
+  where in the recording each one spoke, so it cannot be converted. Instead:
+  - **By itself**, once the new model is here (a minute after the dashboard starts, and after transcription changes,
+    at most every few minutes): for each stale voice, the recordings still kept where the user named that person
+    (a queued meeting, or a reviewed one kept for remembering voices) are read again, newest first, through
+    Remember's own checks, until the voice is ready. The person consented already and every stretch is a naming the
+    user confirmed, so nothing is asked; no new person is ever learned this way.
+  - **Voices to learn** lists the rest: a stale voice with a recording to learn from shows **Remember again** (no
+    consent asked, theirs stands); one without says it is remembered again from the next meeting where they are named,
+    which naming does by itself as for any remembered voice.
+
 ## The two confirm paths
 
 - **A recording in the queue**: `PUT /api/meeting-queue/:id/recordings/:file/speakers` as before, and the
