@@ -20,6 +20,8 @@ export function serverText(text: string | null | undefined) {
   if (inherited) return tr('server.inheritedSignIn', { tool: inherited[1] });
   const words = /^No words were found in more than a minute of speech\. (.+) may not know the meeting's language: choose another model or the language in Settings > Transcription, then try again\.$/.exec(text);
   if (words) return tr('server.noWordsFound', { name: words[1] });
+  const untested = /^(.+) has not passed its speed test on this computer yet: run Test speed for it in Settings > Transcription, then try again\.$/.exec(text);
+  if (untested) return tr('server.untestedGpu', { name: untested[1] });
   const duplicate = /^This file is already in the update, as (.+)$/.exec(text);
   if (duplicate) return tr('server.duplicateMaterial', { name: duplicate[1] });
   return text;
