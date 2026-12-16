@@ -34,8 +34,9 @@ export function VoicesToLearn({ headingLevel = 2, manageLink = false }: { headin
   React.useEffect(() => { setNotNow(readNotNow(workspaceKey)); }, [workspaceKey]);
   const list = React.useRef<HTMLUListElement | null>(null);
   const shown = data?.enabled ? visibleVoices(data.items, notNow) : [];
+  const again = data?.enabled ? data.remember_again ?? [] : [];
   // A list that cannot be read is no reason to block the page: it just does not show.
-  if (!shown.length) return null;
+  if (!shown.length && !again.length) return null;
   const putOff = (item: VoiceToLearn) => {
     setNotNow(saveNotNow(workspaceKey, notNow, item));
     // The row and its button go: the keyboard stays in the list instead of falling back to the page.
@@ -47,6 +48,12 @@ export function VoicesToLearn({ headingLevel = 2, manageLink = false }: { headin
       <NamingDataProvider>
         <ul ref={list} tabIndex={-1} className="gtd-list" aria-label={t('voicesToLearn.title')}>
           {shown.map((item) => <VoiceRow key={`${item.ref}|${namingSourceKey(item.source)}`} item={item} onChanged={refetch} onNotNow={() => putOff(item)} />)}
+          {/* Voices of an earlier speaker model with no recent meeting to learn from: shown so the reset is not silent. */}
+          {again.map((p) => (
+            <li key={`again|${p.ref}`} className="gtd-list__row" style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere' }}>
+              {p.ref === 'me' ? t('voicesToLearn.yourVoiceAgainLater') : t('voicesToLearn.voiceAgainLater', { name: p.name })}
+            </li>
+          ))}
         </ul>
       </NamingDataProvider>
     </Card>
@@ -60,6 +67,7 @@ function VoiceRow({ item, onChanged, onNotNow }: { item: VoiceToLearn; onChanged
     <li className="gtd-list__row gtd-stack" style={{ gap: 'var(--space-2)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
         <span style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere' }}>
+          {item.again && <>{t('voicesToLearn.earlierModel')}{' '}</>}
           {t('voicesToLearn.namedIn')}{' '}
           <Link to={`/meetings/${encodeURIComponent(item.meeting)}`} className="gtd-link">{item.title || item.meeting}</Link>
           {item.meeting_date && <> · {formatDate(item.meeting_date)}</>}
@@ -74,7 +82,7 @@ function VoiceRow({ item, onChanged, onNotNow }: { item: VoiceToLearn; onChanged
         <SpeakerNamingProvider source={item.source} transcriptUrl={urls.transcript} audioUrl={urls.audio}
           labels={[item.label]} names={[{ label: item.label, name: item.name, ref: item.ref }]} rememberable={[item.label]}
           editable onName={async () => { throw new Error(t('voicesToLearn.nameOnTheMeetingPage')); }} onChanged={onChanged}>
-          <NamingRow label={item.label} layout="compact" adding={item.adding ? { seconds: item.seconds_needed } : null} />
+          <NamingRow label={item.label} layout="compact" adding={item.adding ? { seconds: item.seconds_needed } : item.again ? { seconds: null, again: true } : null} />
         </SpeakerNamingProvider>
       </div>
     </li>

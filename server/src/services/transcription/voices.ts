@@ -9,6 +9,14 @@ import type { SpeakerTurn } from './parts';
 /** A stretch of a recording in seconds. */
 export interface Interval { start: number; end: number }
 
+/**
+ * Where two stretches count as one voice (the clustering's distance). Set for the speaker model's voices
+ * (transcriptionModels.ts): measured in Dec 2026 on 6 AMI meetings and 30 VoxConverse recordings, 0.85 put 1.65% and
+ * 2.27% of speech under the wrong person with as many labels as the earlier model at 0.95 (1.77%, 3.71%); 0.95 joined
+ * more people on VoxConverse (4.12%). Lower splits one person, higher joins two.
+ */
+export const SAME_SPEAKER = 0.85;
+
 /** A clean sample is at least this long: shorter speech says too little about a voice. */
 export const MIN_SAMPLE_SECONDS = 1.5;
 /** Longer clean speech is cut into samples of at most this length, so one long turn is not one sample. */

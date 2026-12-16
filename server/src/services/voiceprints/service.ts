@@ -199,16 +199,32 @@ export interface VoiceToLearn {
   adding: boolean;
   /** For an addition: seconds of clean speech the voice still needs before their name is suggested. */
   seconds_needed: number | null;
+  /**
+   * Their voice was remembered with an earlier speaker model, so it is not used: remembering it again from this
+   * recording replaces it with the current model and keeps the consent they gave (none is asked again).
+   */
+  again: boolean;
 }
 
 export interface VoicesToLearnView {
   /** Recognize known voices is on (and its model is here). Off: no items. */
   enabled: boolean;
   items: VoiceToLearn[];
+  /**
+   * Voices remembered with an earlier speaker model that no recent meeting can teach again (no kept recording where
+   * the person is named): they are remembered again from the next meeting where they are named.
+   */
+  remember_again: { ref: string; name: string }[];
 }
+
+/** One recording a person's voice could be learned from, newest meeting first (`VoiceprintService.learnable`). */
+type Learnable = Omit<VoiceToLearn, 'others' | 'adding' | 'seconds_needed' | 'again'>;
 
 /** At most this many people are listed, those with the newest meetings first. */
 export const VOICES_TO_LEARN_MAX = 20;
+
+/** A pass of `relearnStale` is running in this process. */
+let relearning = false;
 
 /** Why a voice cannot be remembered yet: fixed text, which the dashboard shows in the interface language (server.*). */
 export const VOICES_OFF = {
@@ -309,20 +325,55 @@ export class VoiceprintService {
    * VOICES_TO_LEARN_MAX, with how many other meetings could teach the same voice.
    */
   async toLearn(): Promise<VoicesToLearnView> {
-    if (!await this.enabled().catch(() => false)) return { enabled: false, items: [] };
+    const found = await this.learnable();
+    if (!found) return { enabled: false, items: [], remember_again: [] };
+    const { byPerson, status, stale } = found;
+    const items = [...byPerson.values()].slice(0, VOICES_TO_LEARN_MAX).map((sources): VoiceToLearn => {
+      const item = sources[0]!;
+      const s = status.get(item.ref);
+      return { ...item, others: new Set(sources.map((x) => x.meeting)).size - 1, adding: Boolean(s?.adding), seconds_needed: s?.adding ? s.needed : null, again: Boolean(s?.again) };
+    });
+    const remember_again = stale.filter((p) => !byPerson.has(p.ref));
+    return { enabled: true, items, remember_again };
+  }
+
+  /**
+   * Everything `toLearn` lists, unshortened: per person, every recording their voice could be learned from, newest
+   * meeting first; how each person's voice stands; and the voices of an earlier speaker model. Null while Recognize
+   * known voices is off.
+   */
+  private async learnable(): Promise<{
+    byPerson: Map<string, Learnable[]>;
+    status: Map<string, { adding: boolean; needed: number | null; again: boolean }>;
+    stale: { ref: string; name: string }[];
+  } | null> {
+    if (!await this.enabled().catch(() => false)) return null;
     const ws = this.workspace();
     const people = await this.people();
     const prints = await this.store.list(ws).catch(() => []);
-    // Who can be learned, and whether as an addition: never a damaged print, one of another model, or a ready one.
-    const status = new Map<string, { adding: boolean; needed: number | null }>();
+    // Who can be learned: a first voice, an addition to one too short, or again for a voice of an earlier speaker
+    // model (its samples mean nothing to the current one). Never a damaged print or a ready one.
+    const status = new Map<string, { adding: boolean; needed: number | null; again: boolean }>();
     const learned = new Set<string>();
+    const stale: { ref: string; name: string }[] = [];
     for (const p of prints) {
-      if ('damaged' in p || p.model.sha256 !== VOICE_MODEL.sha256) { status.set(p.ref, { adding: false, needed: null }); continue; }
+      if ('damaged' in p) { status.set(p.ref, { adding: false, needed: null, again: false }); continue; }
+      if (p.model.sha256 !== VOICE_MODEL.sha256) {
+        // A former stakeholder's voice is never used, whatever its model: nothing to learn again.
+        if (p.ref !== 'me' && !people.has(p.ref)) { status.set(p.ref, { adding: false, needed: null, again: false }); continue; }
+        status.set(p.ref, { adding: false, needed: null, again: true });
+        stale.push({ ref: p.ref, name: p.ref === 'me' ? 'You' : people.get(p.ref)! });
+        continue;
+      }
       const seconds = printVoice(p).seconds;
-      status.set(p.ref, seconds < MATCH_RULES.printSeconds ? { adding: true, needed: Math.round((MATCH_RULES.printSeconds - seconds) * 10) / 10 } : { adding: false, needed: null });
+      status.set(p.ref, seconds < MATCH_RULES.printSeconds ? { adding: true, needed: Math.round((MATCH_RULES.printSeconds - seconds) * 10) / 10, again: false } : { adding: false, needed: null, again: false });
       for (const s of p.samples) learned.add(`${p.ref}|${s.source.meeting}|${s.source.audio_sha256}`);
     }
-    const eligible = (ref: string | undefined): ref is string => Boolean(ref && VOICE_REF.test(ref) && (ref === 'me' || people.has(ref)) && (!status.has(ref) || status.get(ref)!.adding));
+    const eligible = (ref: string | undefined): ref is string => {
+      if (!ref || !VOICE_REF.test(ref) || (ref !== 'me' && !people.has(ref))) return false;
+      const s = status.get(ref);
+      return !s || s.adding || s.again;
+    };
     type Candidate = Pick<VoiceToLearn, 'source' | 'audio_file' | 'transcript_file'> & { names: readonly SpeakerName[]; voices: Resolved['voices']; audio_sha256: string };
     type Meeting = { id: string; title: string; meeting_date: string; candidates: () => Promise<Candidate[]> };
     const meetings: Meeting[] = [];
@@ -394,7 +445,7 @@ export class VoiceprintService {
 
     // Every meeting, so each person's count is whole and no one person's many recordings crowd the others out.
     meetings.sort((a, b) => b.meeting_date.localeCompare(a.meeting_date) || b.id.localeCompare(a.id));
-    const byPerson = new Map<string, { item: Omit<VoiceToLearn, 'others' | 'adding' | 'seconds_needed'>; meetings: Set<string> }>();
+    const byPerson = new Map<string, Learnable[]>();
     for (const m of meetings) {
       for (const c of await m.candidates().catch(() => [])) {
         for (const n of c.names) {
@@ -402,23 +453,51 @@ export class VoiceprintService {
           if (!eligible(ref) || learned.has(`${ref}|${m.id}|${c.audio_sha256}`)) continue;
           const voice = c.voices.find((v) => v.label === n.label);
           if (!voice?.intervals.length) continue;
-          const known = byPerson.get(ref);
-          if (known) { known.meetings.add(m.id); continue; }
-          byPerson.set(ref, {
-            meetings: new Set([m.id]),
-            item: {
-              ref, name: ref === 'me' ? 'You' : people.get(ref)!, meeting: m.id, title: m.title, meeting_date: m.meeting_date,
-              source: c.source, label: n.label, seconds: Math.round(voice.seconds * 10) / 10, audio_file: c.audio_file, transcript_file: c.transcript_file,
-            },
+          const list = byPerson.get(ref) ?? [];
+          list.push({
+            ref, name: ref === 'me' ? 'You' : people.get(ref)!, meeting: m.id, title: m.title, meeting_date: m.meeting_date,
+            source: c.source, label: n.label, seconds: Math.round(voice.seconds * 10) / 10, audio_file: c.audio_file, transcript_file: c.transcript_file,
           });
+          byPerson.set(ref, list);
         }
       }
     }
-    const items = [...byPerson.values()].slice(0, VOICES_TO_LEARN_MAX).map(({ item, meetings: seen }): VoiceToLearn => {
-      const s = status.get(item.ref);
-      return { ...item, others: seen.size - 1, adding: Boolean(s?.adding), seconds_needed: s?.adding ? s.needed : null };
-    });
-    return { enabled: true, items };
+    return { byPerson, status, stale };
+  }
+
+  /**
+   * After the speaker model changed: remembers again, by itself, each voice of an earlier model from the recordings
+   * still kept where the user named that person (newest first), until the voice is ready to suggest their name. The
+   * person consented already and every sample is a naming the user confirmed, read through `remember` with all its
+   * checks; nothing is asked and no new person is learned. A voice no kept recording can teach stays listed under
+   * Voices to learn. One pass at a time; never throws. Returns how many voices were remembered again.
+   */
+  async relearnStale(): Promise<number> {
+    if (relearning) return 0;
+    relearning = true;
+    try {
+      const found = await this.learnable().catch(() => null);
+      if (!found?.stale.length) return 0;
+      let done = 0;
+      for (const { ref } of found.stale) {
+        for (const item of found.byPerson.get(ref) ?? []) {
+          const now = await this.store.read(this.workspace(), ref).catch(() => null);
+          // Forgotten meanwhile (never brought back), or ready: stop for this person.
+          if (!now) break;
+          if (now.model.sha256 === VOICE_MODEL.sha256 && printVoice(now).seconds >= MATCH_RULES.printSeconds) break;
+          try {
+            await this.remember({ source: item.source, label: item.label });
+          } catch (err) {
+            console.error(`[voiceprints] Remembering a voice again: ${(err as Error).message}`);
+            continue;
+          }
+          if (now.model.sha256 !== VOICE_MODEL.sha256) done++;
+        }
+      }
+      return done;
+    } finally {
+      relearning = false;
+    }
   }
 
   /** Removes one sample of a person's voice; the last one forgets the voice. */

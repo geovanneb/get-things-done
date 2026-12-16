@@ -17,7 +17,7 @@ const sha = (c: string) => c.repeat(64);
 const item = (ref: string, meeting: string, date: string, extra: Partial<VoiceToLearn> = {}): VoiceToLearn => ({
   ref, name: ref === 'STK-0001' ? 'Jane Doe' : 'Kim Park', meeting, title: `Fictional ${meeting}`, meeting_date: date,
   source: { kind: 'queue', meeting, file: 'call.wav', transcript_sha256: sha('a') }, label: 'Speaker 1', seconds: 12,
-  audio_file: 'call.wav', transcript_file: 'call.transcript.md', others: 0, adding: false, seconds_needed: null, ...extra,
+  audio_file: 'call.wav', transcript_file: 'call.transcript.md', others: 0, adding: false, seconds_needed: null, again: false, ...extra,
 });
 
 /** A fictional browser storage. */
