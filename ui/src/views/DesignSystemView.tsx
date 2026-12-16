@@ -2,6 +2,7 @@ import { useState } from 'react';
 import Button from '@/components/common/Button';
 import IconButton, { icons } from '@/components/common/IconButton';
 import Input, { Checkbox, Field, FieldRow, FormSection, SearchInput, Select, Textarea } from '@/components/common/Input';
+import SearchSelect from '@/components/common/SearchSelect';
 import Notice from '@/components/common/Notice';
 import Card, { CardGrid } from '@/components/common/Card';
 import Page, { PageHeader, Section } from '@/components/common/Page';
@@ -46,6 +47,7 @@ export default function DesignSystemView() {
   const [tab, setTab] = useState<'one' | 'two' | 'three'>('one');
   const [range, setRange] = useState<'7' | '30' | '90'>('30');
   const [text, setText] = useState('');
+  const [owner, setOwner] = useState('STK-0001');
   const [toggle, setToggle] = useState(true);
   const [modal, setModal] = useState<null | 'sm' | 'md' | 'lg'>(null);
   const confirm = useConfirm();
@@ -128,6 +130,8 @@ export default function DesignSystemView() {
             <Field label="Search" htmlFor="showcase-search">
               <SearchInput id="showcase-search" value="" onChange={() => {}} placeholder="Search templates" width="100%" />
             </Field>
+            <SearchSelect label="Owner" hint="Type a name, role or organization." value={owner} onChange={(v) => setOwner(v)}
+              options={[{ value: '', label: 'Nobody yet', pinned: true }, { value: 'STK-0001', label: 'Jane Smith', group: 'Expected', keywords: ['Design lead'] }, { value: 'STK-0002', label: 'Kim Park', group: 'Everyone else', keywords: ['Finance'] }]} />
             <Textarea label="Notes" hint="Markdown is supported." value="" onChange={() => {}} style={{ gridColumn: '1 / -1' }} />
           </div>
           <div className="gtd-stack" style={{ marginTop: 'var(--space-5)' }}>

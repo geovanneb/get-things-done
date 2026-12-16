@@ -8,6 +8,7 @@ import Button from '@/components/common/Button';
 import Input, { Select } from '@/components/common/Input';
 import Modal, { FormActions } from '@/components/common/Modal';
 import Notice from '@/components/common/Notice';
+import SearchSelect from '@/components/common/SearchSelect';
 import Popover from '@/components/common/Popover';
 import { useApi } from '@/hooks/useApi';
 import { useDataVersion } from '@/store';
@@ -19,15 +20,13 @@ import { transcriptParts } from '@/utils/transcriptReading';
 import { applyLineMoves, labelsOfLines, moveLineBody, moveTargets, type LineMoveBody, type MovedPart } from '@/utils/lineMoves';
 import {
   consentWording, currentSuggestions, NOT_NAMED, personOf, personOptions, personValue, secondsOfTime, SOMEONE_ELSE, speakerEvidence, speakerRows, speakersSummary, suggestedName,
-  type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
+  type PersonOption, type SpeakerEvidence, type SpeakerRow, personWords, remainingInvitee } from '@/utils/voiceprints';
 import type { LineMove, MeetingParticipant, SpeakerName, SpeakerSuggestion, Stakeholder, VoiceSource, Voiceprints } from '@/types';
 
 type Person = Omit<SpeakerName, 'label'>;
 
 /** How long Listen plays of a speaker, from the start of the first thing they said. */
 const CLIP_SECONDS = 8;
-
-type Option = { value: string; label: string; group?: string };
 
 /** What a source's naming needs: the same for the panel, for a label in the transcript and for a single row. */
 export interface SpeakerNamingOptions {
@@ -276,20 +275,24 @@ function NamingCore({ children, data, ...options }: SpeakerNamingOptions & { chi
  * people it is always clear which suggestion or action belongs to whom. Used for a recording in the queue, for a
  * Transcribe again version of a kept meeting and for a reviewed meeting's original transcript; `source` says which.
  *
- * Inside a `SpeakerNamingProvider` it shows that provider's source. With `foldWhenReadable`, it starts folded to its
- * summary line once the transcript below can be named line by line.
+ * Inside a `SpeakerNamingProvider` it shows that provider's source. It is open, above the transcript, while a speaker
+ * can still be named (or a suggestion waits), so the speakers are named in one place without scrolling; once it opened
+ * that way it stays open until it is hidden, so naming the last speaker does not take away its Remember voice. A
+ * meeting whose speakers are all named starts folded. With `nameableBelow` (the transcript under it can be named line
+ * by line too), it says so.
  */
-export function SpeakerNamingPanel({ foldWhenReadable = false }: { foldWhenReadable?: boolean }) {
+export function SpeakerNamingPanel({ nameableBelow = false }: { nameableBelow?: boolean }) {
   const { t } = useLanguage();
   const state = React.useContext(NamingContext);
   const [open, setOpen] = React.useState<boolean | null>(null);
+  const wanted = Boolean(state?.options.editable && (state.rows.some((r) => !r.named) || state.pending.length > 0));
+  const [stays, setStays] = React.useState(false);
+  React.useEffect(() => { if (wanted) setStays(true); }, [wanted]);
   if (!state) return null;
   const { options: { title, hint, voiceNote, editable }, rows, pending, busy, error } = state;
   if (rows.length === 0) return null;
-  const readable = foldWhenReadable && editable && state.naming.verified;
-  // Folded once everyone is named and nothing waits, or when the transcript itself names: the transcript is what is
-  // left to read.
-  const expanded = open ?? (!readable && (rows.some((r) => !r.named) || pending.length > 0));
+  const readable = nameableBelow && editable && state.naming.verified;
+  const expanded = open ?? (wanted || stays);
   return (
     <section aria-label={title ?? t('updateDetail.speakers2')} className="gtd-stack" style={{ gap: 'var(--space-2)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
@@ -472,7 +475,7 @@ export interface SpeakerRowProps {
   row: SpeakerRow; evidence: SpeakerEvidence | undefined; editable: boolean; busy: boolean;
   /** The only expected person not named yet, offered for this speaker (from the meeting's people, not a voice). */
   invitee: Person | null; onUseInvitee: () => void; onDismissInvitee: () => void;
-  options: Option[];
+  options: PersonOption[];
   listening: boolean; canListen: boolean; onListen: (at: number) => void;
   onPick: (person: Person | null) => void; onPickValue: (value: string) => Person | null;
   onUse: () => void; onDismiss: () => void; onRemember: () => void;
@@ -492,18 +495,29 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
   const { t } = useLanguage();
   const [typing, setTyping] = React.useState(false);
   const hintId = React.useId();
+  const rememberId = React.useId();
   const [typed, setTyped] = React.useState('');
   const at = evidence ? secondsOfTime(evidence.first.time) : null;
   const stacked = layout === 'stacked';
   const compact = layout === 'compact';
   // Naming (the picker, a suggestion, the expected person left) only where a name is given; Remember voice either way.
   const editable = canEdit && !compact;
-  const pick = (value: string) => {
-    if (value === SOMEONE_ELSE) { setTyped(''); setTyping(true); return; }
+  const pick = (value: string, search = '') => {
+    // What was typed to look for the person, kept as the name to save: someone not in the list is often found that way.
+    if (value === SOMEONE_ELSE) { setTyped(search); setTyping(true); return; }
     setTyping(false);
     onPick(value === NOT_NAMED ? null : onPickValue(value));
   };
-  const saveTyped = () => { if (typed.trim()) { onPick({ name: typed.trim() }); setTyping(false); } };
+  const saveTyped = () => { if (typed.trim() && !busy) { onPick({ name: typed.trim() }); setTyping(false); } };
+  // Cancelling a new name gives the focus back to the picker it was chosen from.
+  const pickerBox = React.useRef<HTMLDivElement>(null);
+  const [refocus, setRefocus] = React.useState(false);
+  React.useEffect(() => {
+    if (!refocus || typing) return;
+    setRefocus(false);
+    pickerBox.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+  }, [refocus, typing]);
+  const cancelTyped = () => { setTyping(false); setRefocus(true); };
   const name = row.named?.ref === 'me' ? t('updateDetail.you2') : row.named?.name;
   // A compact row shows the person, not the speaker number: its controls are named after who is shown.
   const heard = compact && name ? name : row.label;
@@ -551,20 +565,27 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
           </div>
         )}
         {editable && (typing ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 'var(--space-2)' }}>
+          // Escape here cancels the new name only; the popover it may be in stays open.
+          <div data-own-escape style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 'var(--space-2)' }}>
             <Input size="sm" label={t('speakerNaming.nameOf', { label: row.label })} value={typed} autoFocus placeholder={t('speakerNaming.aNameNotAStakeholder')} onChange={setTyped}
-              onKeyDown={(e) => { if (e.key === 'Enter') saveTyped(); if (e.key === 'Escape') setTyping(false); }} style={{ flex: '1 1 160px' }} />
-            <Button size="sm" variant="ghost" onClick={() => setTyping(false)}>{t('cancel')}</Button>
+              onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') saveTyped(); if (e.key === 'Escape') cancelTyped(); }} style={{ flex: '1 1 160px' }} />
+            <Button size="sm" variant="ghost" onClick={cancelTyped}>{t('cancel')}</Button>
             <Button size="sm" variant="secondary" disabled={!typed.trim() || busy} onClick={saveTyped}>{t('speakerNaming.saveName')}</Button>
           </div>
         ) : (
-          <Select size="sm" aria-label={t('speakerNaming.whoIs', { label: row.label })} value={personValue(row.named)} options={options} disabled={busy} onChange={pick} />
+          <div ref={pickerBox}><SearchSelect size="sm" aria-label={t('speakerNaming.whoIs', { label: row.label })} placeholder={t('speakerNaming.typeToFind')} value={personValue(row.named)} options={options} disabled={busy} onChange={pick} /></div>
         ))}
-        {row.canRemember && (
-          <Button size="sm" variant={compact ? 'secondary' : 'ghost'} disabled={busy} aria-label={personWords(t, { me: row.named?.ref === 'me', name: row.named!.name }).rememberTheVoiceOf} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
+        {row.canRemember && (compact ? (
+          <Button size="sm" variant="secondary" disabled={busy} aria-label={personWords(t, { me: row.named?.ref === 'me', name: row.named!.name }).rememberTheVoiceOf} onClick={onRemember} style={{ alignSelf: 'flex-start' }}>
             {t('speakerNaming.rememberVoice')}
           </Button>
-        )}
+        ) : (
+          // Right after naming, where the eye is: what remembering gives, and the button that asks for consent.
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', fontSize: 'var(--text-sm)' }}>
+            <span id={rememberId} style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{row.named?.ref === 'me' ? t('speakerNaming.rememberYourPrompt') : t('speakerNaming.rememberPrompt', { name: row.named!.name })}</span>
+            <Button size="sm" variant="secondary" disabled={busy} aria-label={personWords(t, { me: row.named?.ref === 'me', name: row.named!.name }).rememberTheVoiceOf} aria-describedby={rememberId} onClick={onRemember}>{t('speakerNaming.rememberVoice')}</Button>
+          </div>
+        ))}
         {add && name && (
           <>
             <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{add.again ? personWords(t, { me: row.named?.ref === 'me', name }).rememberAgain : personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
