@@ -411,15 +411,35 @@ export function killTree(child: ChildProcess, hard: boolean): void {
 
 const gone = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
-/** Stops a process tree: a polite request first, then a hard stop. Resolves once the process has exited. */
-export function stopTree(child: ChildProcess): Promise<void> {
-  if (gone(child)) return Promise.resolve();
-  return new Promise((resolve) => {
-    const hard = setTimeout(() => killTree(child, true), KILL_GRACE_MS);
-    const giveUp = setTimeout(() => resolve(), KILL_GRACE_MS * 2);
-    child.once('exit', () => { clearTimeout(hard); clearTimeout(giveUp); resolve(); });
-    killTree(child, false);
-  });
+/**
+ * Whether anything the process started is still there. On macOS and Linux its whole process group (children stay in
+ * it after the main process exits); on Windows only the main process can be checked.
+ */
+export function treeAlive(child: ChildProcess): boolean {
+  if (!child.pid) return false;
+  if (process.platform === 'win32') return !gone(child);
+  try { process.kill(-child.pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/** Resolves once nothing the process started is left, or after `ms` (then it may still be there). */
+async function treeGone(child: ChildProcess, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+    if (!treeAlive(child)) return true;
+  }
+  return !treeAlive(child);
+}
+
+/**
+ * Stops a process tree: a polite request first, then a hard stop for whatever is still there after the grace time,
+ * even when the main process already left (a child that ignored the request is stopped too). Resolves once the tree is
+ * gone, or after twice the grace time.
+ */
+export async function stopTree(child: ChildProcess): Promise<void> {
+  if (!treeAlive(child)) return;
+  killTree(child, false);
+  if (await treeGone(child, KILL_GRACE_MS)) return;
+  killTree(child, true);
+  await treeGone(child, KILL_GRACE_MS);
 }
 
 /**
@@ -581,10 +601,13 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       finished = true;
       clearTimeout(timer);
       if (pending) onLine(pending);
-      // Whatever the run started goes with it, even when the main process ended on its own.
+      // Whatever the run started goes with it, even when the main process ended on its own; the run is reported ended
+      // (and the next one may start) only once that is gone, or after the grace time.
       killTree(child, true);
-      release();
-      done({ exit_code: exit, result, stderr, stopped });
+      void treeGone(child, KILL_GRACE_MS).then(() => {
+        release();
+        done({ exit_code: exit, result, stderr, stopped });
+      });
     };
     child.on('error', () => finish(null));
     // A descendant can keep the output pipes open after the main process exits: do not wait for them forever.
