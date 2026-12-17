@@ -139,6 +139,7 @@ Skills, loaded when relevant to the task:
 - `stakeholder-communication`: communication frameworks, tone calibration by audience type, Japanese business conventions
 - `decision-brief`: one-page decision brief structure, option framing, recommendation writing
 - `risk-analysis`: risk identification, priority matrix, risk narrative for executive audiences, risk comparison across options
+- `gtd-brainstorm`: team review of a deck in a Claude Slides artifact. It needs Claude Code with Claude's artifact tools: without them, say so and stop
 
 ## Context updates
 

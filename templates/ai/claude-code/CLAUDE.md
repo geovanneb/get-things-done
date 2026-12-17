@@ -272,3 +272,4 @@ Load these when relevant to the task:
 - `stakeholder-communication`: communication frameworks, tone calibration by audience type, Japanese business conventions
 - `decision-brief`: one-page decision brief structure, option framing, recommendation writing
 - `risk-analysis`: risk identification, priority matrix, risk narrative for executive audiences, risk comparison across options
+- `gtd-brainstorm`: team review of a deck: open a finished .pptx as a private Claude Slides artifact for comments, and bring the feedback back into the deck (from the dashboard's Open for team review and Bring back feedback buttons). Bringing feedback back only reads until the executive approves the changes
