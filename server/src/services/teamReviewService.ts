@@ -139,14 +139,20 @@ interface Found { dir: string; data: Record<string, unknown>; body: string }
 /** The reviews of one deliverable in the task's brainstorm folder, newest first. Folders reached through a link are skipped. */
 /** The team review record in a folder, when it is a valid one for this task and deliverable. */
 async function readRecord(r: Resolved, dir: string): Promise<Found | null> {
+  const found = await readAnyRecord(r.ws, r.taskId, dir);
+  return found && found.data['deliverable'] === r.deliverableId ? found : null;
+}
+
+/** The team review record in a folder, when it is a valid one for this task (any of its deliverables). */
+async function readAnyRecord(ws: string, taskId: string, dir: string): Promise<Found | null> {
   const file = path.join(dir, RECORD);
   try {
-    await workspaceEntry(r.ws, file);
+    await workspaceEntry(ws, file);
     const stat = await fsp.lstat(file);
     if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return null;
     const { data, content } = parseMarkdown(await fsp.readFile(file, 'utf-8'));
     const rec = data as Record<string, unknown>;
-    if (rec['type'] !== 'team-review' || rec['task'] !== r.taskId || rec['deliverable'] !== r.deliverableId) return null;
+    if (rec['type'] !== 'team-review' || rec['task'] !== taskId || typeof rec['deliverable'] !== 'string' || !DELIVERABLE_ID.test(rec['deliverable'])) return null;
     if (!STATUSES.includes(rec['status'] as ReviewStatus) || typeof rec['converted_at'] !== 'string') return null;
     return { dir, data: rec, body: content };
   } catch {
@@ -159,16 +165,25 @@ const MAX_ENTRIES = 2000;
 
 /** The reviews of one deliverable in the task's brainstorm folder, newest first. Folders reached through a link are skipped. */
 async function reviewsOf(r: Resolved): Promise<Found[]> {
-  const root = path.join(r.taskDir, 'brainstorm');
-  if (!await workspaceEntry(r.ws, root).catch(() => null)) return [];
+  return newestFirst((await taskReviews(r.ws, r.taskId, r.taskDir)).filter((f) => f.data['deliverable'] === r.deliverableId));
+}
+
+/** Every valid review record of a task, any deliverable, read once each. */
+async function taskReviews(ws: string, taskId: string, taskDir: string): Promise<Found[]> {
+  const root = path.join(taskDir, 'brainstorm');
+  if (!await workspaceEntry(ws, root).catch(() => null)) return [];
   const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
   if (entries.length > MAX_ENTRIES) throw httpError(409, `This task's brainstorm folder holds over ${MAX_ENTRIES} items. Move older reviews out of it, then try again.`);
   const found: Found[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !FOLDER.test(entry.name)) continue;
-    const rec = await readRecord(r, path.join(root, entry.name));
+    const rec = await readAnyRecord(ws, taskId, path.join(root, entry.name));
     if (rec) found.push(rec);
   }
+  return found;
+}
+
+function newestFirst(found: Found[]): Found[] {
   return found.sort((x, y) => String(y.data['converted_at']).localeCompare(String(x.data['converted_at'])) || y.dir.localeCompare(x.dir));
 }
 
@@ -337,4 +352,34 @@ function record(r: Resolved, hash: string, report: SlidesReport, now: Date): str
     '',
   ].join('\n');
   return stringifyMarkdown(body, data);
+}
+
+/**
+ * Every deliverable of an active task with a current team review, for the board: `{ task, deliverable, status }`.
+ * Each record is read once; only deliverables still on the saved task count. Reads no deck.
+ */
+export async function activeTeamReviews(): Promise<{ task: string; deliverable: string; status: ReviewStatus }[]> {
+  const ws = workspace.getWorkspacePath();
+  const active = path.join(ws, 'tasks', 'active');
+  if (!await workspaceEntry(ws, active).catch(() => null)) return [];
+  const out: { task: string; deliverable: string; status: ReviewStatus }[] = [];
+  for (const t of await fsp.readdir(active, { withFileTypes: true }).catch(() => [])) {
+    if (!t.isDirectory() || !TASK_ID.test(t.name)) continue;
+    const taskDir = path.join(active, t.name);
+    const found = await taskReviews(ws, t.name, taskDir).catch(() => [] as Found[]);
+    if (!found.length) continue;
+    const task = await tasks.getTask(t.name).catch(() => null) as unknown as Record<string, unknown> | null;
+    const onTask = new Set((Array.isArray(task?.['deliverables']) ? task!['deliverables'] as { id?: unknown }[] : []).map((d) => d?.id).filter((id): id is string => typeof id === 'string'));
+    const byDeliverable = new Map<string, Found[]>();
+    for (const f of found) {
+      const id = f.data['deliverable'] as string;
+      byDeliverable.set(id, [...(byDeliverable.get(id) ?? []), f]);
+    }
+    for (const [deliverable, rounds] of byDeliverable) {
+      if (!onTask.has(deliverable)) continue;
+      const current = currentOf(newestFirst(rounds));
+      if (current) out.push({ task: t.name, deliverable, status: current.data['status'] as ReviewStatus });
+    }
+  }
+  return out;
 }

@@ -6,16 +6,31 @@
 
 export type AssistantTool = 'claude-code' | 'codex' | 'copilot';
 
-export type AssistantRequest = 'task' | 'analyze' | 'apply';
+export type AssistantRequest = 'task' | 'analyze' | 'apply' | 'review-open' | 'review-pull';
 
-export const ASSISTANT_REQUESTS: readonly AssistantRequest[] = ['task', 'analyze', 'apply'];
+export const ASSISTANT_REQUESTS: readonly AssistantRequest[] = ['task', 'analyze', 'apply', 'review-open', 'review-pull'];
 
-const SLASH: Record<AssistantRequest, string> = { task: '/gtd-task', analyze: '/gtd-context-analyze', apply: '/gtd-context-apply' };
+/** Team review of a deck (#578): open it in a Claude artifact, or bring the feedback back. Claude Code only. */
+export const REVIEW_REQUESTS: readonly AssistantRequest[] = ['review-open', 'review-pull'];
+
+const SLASH: Record<AssistantRequest, string> = {
+  task: '/gtd-task', analyze: '/gtd-context-analyze', apply: '/gtd-context-apply',
+  'review-open': '/gtd-brainstorm open', 'review-pull': '/gtd-brainstorm pull',
+};
 /** Codex and Copilot have no slash commands: the workspace instructions and skills answer to these words. */
-const WORDS: Record<AssistantRequest, string> = { task: 'Execute task', analyze: 'Analyze context update', apply: 'Apply context update' };
+const WORDS: Record<AssistantRequest, string> = {
+  task: 'Execute task', analyze: 'Analyze context update', apply: 'Apply context update',
+  'review-open': 'Open for team review', 'review-pull': 'Bring back team feedback for',
+};
 
-/** The ID each request takes: a task for `task`, a context update for the others. */
-const ID: Record<AssistantRequest, RegExp> = { task: /^TASK-\d{4}-\d{4}$/, analyze: /^CU-\d{4}-\d{4}$/, apply: /^CU-\d{4}-\d{4}$/ };
+/**
+ * The ID each request takes: a task for `task`, a context update for `analyze` and `apply`, and a task and one of its
+ * deliverables (letters, digits, _ and -), separated by one space, for a team review ("TASK-2026-0001 DEL-01").
+ */
+const ID: Record<AssistantRequest, RegExp> = {
+  task: /^TASK-\d{4}-\d{4}$/, analyze: /^CU-\d{4}-\d{4}$/, apply: /^CU-\d{4}-\d{4}$/,
+  'review-open': /^TASK-\d{4}-\d{4} [A-Za-z0-9][A-Za-z0-9_-]{0,31}$/, 'review-pull': /^TASK-\d{4}-\d{4} [A-Za-z0-9][A-Za-z0-9_-]{0,31}$/,
+};
 
 /** The text to type into `tool` so it runs the request for `id`. */
 export function requestText(tool: AssistantTool, request: AssistantRequest, id: string): string {

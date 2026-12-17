@@ -28,6 +28,7 @@ import OfficeCheckBadge from '../components/common/OfficeCheckBadge';
 import MarkdownEditor from '../components/common/MarkdownEditor';
 import StakeholderPicker from '../components/task-form/StakeholderPicker';
 import DeliverableList from '../components/task-form/DeliverableList';
+import TeamReview from '../components/task-form/TeamReview';
 import { useRecordLauncher } from '../components/recording/RecordLauncher';
 import { useRecorder } from '../components/recording/RecordingProvider';
 import { apiDelete, apiGet, errorMessage } from '../utils/api';
@@ -201,6 +202,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             readOnly={readOnly}
             files={readOnly ? undefined : (taskFiles ?? []).map((f) => f.name)}
             noFilesHint={t('taskDetail.addTheFileOnTheFilesTab')}
+            renderActions={readOnly ? undefined : (item) => <TeamReview taskId={task.id} item={item} dirty={dirty} />}
           />
         </div>
         <NameCheck task={task} dirty={dirty} />

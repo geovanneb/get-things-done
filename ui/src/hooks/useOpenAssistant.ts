@@ -6,6 +6,7 @@ import { openAssistant, type OpenAssistantResult, type StartRequest } from '../u
 import { ASSISTANT_LABELS } from '../utils/assistant';
 import type { AiToolId } from '../utils/setup';
 import { useAssistant } from './useAssistant';
+import { serverText } from '../i18n/serverText';
 
 /**
  * Opens the workspace's assistant at the workspace folder and says how it went (see utils/openAssistant).
@@ -39,6 +40,8 @@ export function useOpenAssistant() {
           : result.text ? (result.copied ? t('assistantStartedInEditor', { text: result.text }) : t('assistantStartedInEditorNoCopy', { text: result.text }))
             : result.via === 'editor' ? t('assistantOpenedInEditor') : t('assistantOpened', { label });
         dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'success', message } });
+      } else if (result.reason === 'refused') {
+        dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'warning', message: serverText(result.message) || t('teamReview.couldNotOpen') } });
       } else if (result.reason === 'failed') {
         // The launch failed: fall back to handing the user the command (with the request, when there is one).
         const message = start
