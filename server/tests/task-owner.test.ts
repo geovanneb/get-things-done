@@ -215,15 +215,43 @@ test('a save or a run from an older read is refused when the file changed withou
   assert.equal(saved.file_revision, (await tasks.getTask(task.id)).file_revision);
 });
 
-test('a save answers with the revision of the bytes it wrote, so a later direct edit is never taken for it', async (t) => {
+test('a save answers with the revision of the bytes it wrote, even when another writer replaces them at once', async (t) => {
   const { ws, tasks, task } = await workspace(t);
   const file = path.join(ws, 'tasks', 'active', task.id, 'task.md');
   const read = await tasks.getTask(task.id);
+  // Another writer replaces the file right after the save's own write, before the save answers, keeping the timestamp.
+  const { FileService } = await import('../src/services/fileService');
+  const original = FileService.prototype.writeMarkdown;
+  let written = '';
+  FileService.prototype.writeMarkdown = async function (this: InstanceType<typeof FileService>, ...args: Parameters<typeof original>) {
+    const body = await original.apply(this, args);
+    if (args[0] === file) {
+      written = await fsp.readFile(file, 'utf-8');
+      await fsp.writeFile(file, written + '\nAnother writer.\n');
+    }
+    return body;
+  } as typeof original;
+  t.after(() => { FileService.prototype.writeMarkdown = original; });
   const saved = await tasks.updateTask(task.id, { title: 'Saved', expected_updated_at: read.updated_at, expected_revision: read.file_revision } as never);
+  FileService.prototype.writeMarkdown = original;
   const { createHash } = await import('node:crypto');
-  assert.equal(saved.file_revision, createHash('sha256').update(await fsp.readFile(file)).digest('hex').slice(0, 32));
-  // Another writer replaces the file right after, keeping the timestamp: a save from the answer above is refused.
-  await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')) + '\nAnother writer.\n');
+  assert.equal(saved.file_revision, createHash('sha256').update(Buffer.from(written, 'utf-8')).digest('hex').slice(0, 32), 'the revision of what the save wrote');
   await assert.rejects(tasks.updateTask(task.id, { title: 'Again', expected_updated_at: saved.updated_at, expected_revision: saved.file_revision } as never),
     (err: { statusCode?: number }) => err.statusCode === 409);
+  assert.match(await fsp.readFile(file, 'utf-8'), /Another writer/);
+});
+
+test('a revision that is not text is refused before anything is written or launched', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  const file = path.join(ws, 'tasks', 'active', task.id, 'task.md');
+  const before = await fsp.readFile(file);
+  const bad = (err: { statusCode?: number }) => err.statusCode === 400;
+  await assert.rejects(tasks.updateTask(task.id, { title: 'Stale', expected_updated_at: task.updated_at, expected_revision: 123 } as never), bad);
+  await assert.rejects(tasks.updateTask(task.id, { expected_revision: (await tasks.getTask(task.id)).file_revision } as never), bad, 'a revision alone is no edit');
+  await assert.rejects(tasks.updateTask(task.id, { file_revision: 'x', expected_updated_at: task.updated_at } as never), bad);
+  let launched = false;
+  await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at, seenRevision: 123 }, async () => { launched = true; }), bad);
+  assert.equal(launched, false);
+  assert.equal((await tasks.taskOwner(task.id)).state, 'free');
+  assert.deepEqual(await fsp.readFile(file), before);
 });

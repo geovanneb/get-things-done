@@ -634,7 +634,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {
     checkTaskInput(data as Record<string, unknown>);
-    if (!Object.keys(data).some((key) => key !== 'expected_updated_at')) throw httpError(400, 'Send at least one task field to update.');
+    if (!Object.keys(data).some((key) => !['expected_updated_at', 'expected_revision', 'file_revision'].includes(key))) throw httpError(400, 'Send at least one task field to update.');
+    const sentRevision = (data as { expected_revision?: unknown }).expected_revision;
+    if (sentRevision !== undefined && typeof sentRevision !== 'string') throw httpError(400, 'Send expected_revision as the file_revision of the task you edited.');
     checkBoardColumn(data.board_column, true);
     if (data.expected_updated_at !== undefined && typeof data.expected_updated_at !== 'string') {
       throw httpError(400, 'Send expected_updated_at as the timestamp of the task you edited.');
@@ -731,6 +733,7 @@ If the executive comes back with feedback on a task that is already \`in_review\
    */
   async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown; seenRevision?: unknown }, launch: () => Promise<T>, limitMs = 4000): Promise<{ owner: TaskOwner; result: T }> {
     if (typeof input.seen !== 'string') throw httpError(400, 'Say which version of the task you saw.');
+    if (input.seenRevision !== undefined && typeof input.seenRevision !== 'string') throw httpError(400, 'Say which version of the task you saw.');
     const ws = workspaceService.getWorkspacePath();
     return this.withTaskLock(id, async () => {
       const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
