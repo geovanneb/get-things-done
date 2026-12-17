@@ -1,4 +1,6 @@
-import * as zlib from 'zlib';
+import { zipIndex, zipRead, ZIP_SIGNATURE } from './zipReader';
+
+export { crc32 } from './zip';
 
 /**
  * The text of a Word document (.docx), paragraph by paragraph, for a readable copy next to it: Teams can export a
@@ -17,10 +19,6 @@ import * as zlib from 'zlib';
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const MAX_DEPTH = 256;
 
-const ZIP_LOCAL = 0x04034b50;
-const ZIP_CENTRAL = 0x02014b50;
-const ZIP_END = 0x06054b50;
-const ZIP_DESCRIPTOR = 0x08074b50;
 const CFB_SIGNATURE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 const NS_W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -34,103 +32,14 @@ export interface DocxText {
 
 export type DocxResult = { ok: true; text: DocxText } | { ok: false; problem: string };
 
-let CRC_TABLE: Uint32Array | null = null;
-
-/** CRC-32 as ZIP uses it. */
-export function crc32(data: Buffer): number {
-  if (!CRC_TABLE) {
-    CRC_TABLE = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-      let c = n;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      CRC_TABLE[n] = c >>> 0;
-    }
-  }
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-/**
- * One file from a ZIP package, unpacked within `max` bytes and checked against its CRC-32, or a reason it cannot be
- * read. The whole package is validated: the directory and every entry's local header, data and data descriptor
- * inside the file, before the directory and not overlapping; local and central headers agreeing; the target present
- * exactly once, and its compressed data used to the last byte.
- */
-function zipEntry(buffer: Buffer, name: string, max: number): Buffer | string {
-  let end = -1;
-  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 22 - 65535); i--) {
-    if (buffer.readUInt32LE(i) === ZIP_END && i + 22 + buffer.readUInt16LE(i + 20) === buffer.length) { end = i; break; }
-  }
-  if (end < 0) return 'it is not a complete Word package';
-  if (buffer.readUInt16LE(end + 4) !== 0 || buffer.readUInt16LE(end + 6) !== 0) return 'it is split over several files';
-  const count = buffer.readUInt16LE(end + 10);
-  const dirSize = buffer.readUInt32LE(end + 12);
-  const dirStart = buffer.readUInt32LE(end + 16);
-  if (count === 0xffff || dirStart === 0xffffffff || dirSize === 0xffffffff) return 'it uses a ZIP64 package, which is not read here';
-  if (count !== buffer.readUInt16LE(end + 8) || dirStart + dirSize !== end) return 'its package directory is damaged';
-
-  let at = dirStart;
-  let found: { flags: number; method: number; crc: number; packed: number; size: number; data: number } | null = null;
-  const ranges: [number, number][] = [];
-  for (let n = 0; n < count; n++) {
-    if (at + 46 > end || buffer.readUInt32LE(at) !== ZIP_CENTRAL) return 'its package directory is damaged';
-    const nameLength = buffer.readUInt16LE(at + 28);
-    const next = at + 46 + nameLength + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
-    if (next > end || buffer.readUInt16LE(at + 34) !== 0) return 'its package directory is damaged';
-    const entryName = buffer.toString('latin1', at + 46, at + 46 + nameLength);
-    const flags = buffer.readUInt16LE(at + 8);
-    const method = buffer.readUInt16LE(at + 10);
-    const crc = buffer.readUInt32LE(at + 16);
-    const packed = buffer.readUInt32LE(at + 20);
-    const size = buffer.readUInt32LE(at + 24);
-    const local = buffer.readUInt32LE(at + 42);
-    at = next;
-
-    // The entry's local header, data and data descriptor, all before the directory.
-    if (local + 30 > dirStart || buffer.readUInt32LE(local) !== ZIP_LOCAL) return 'its package is damaged';
-    const localNameLength = buffer.readUInt16LE(local + 26);
-    const data = local + 30 + localNameLength + buffer.readUInt16LE(local + 28);
-    if (buffer.readUInt16LE(local + 6) !== flags || buffer.readUInt16LE(local + 8) !== method
-      || local + 30 + localNameLength > dirStart || buffer.toString('latin1', local + 30, local + 30 + localNameLength) !== entryName) return 'its package headers disagree';
-    let stop = data + packed;
-    if (flags & 0x8) {
-      // A data descriptor follows the data, with or without its signature, and must state what the directory states.
-      const states = (o: number) => o + 12 <= dirStart && buffer.readUInt32LE(o) === crc && buffer.readUInt32LE(o + 4) === packed && buffer.readUInt32LE(o + 8) === size;
-      if (stop + 16 <= dirStart && buffer.readUInt32LE(stop) === ZIP_DESCRIPTOR && states(stop + 4)) stop += 16;
-      else if (states(stop)) stop += 12;
-      else return 'its package headers disagree';
-    } else if (buffer.readUInt32LE(local + 14) !== crc || buffer.readUInt32LE(local + 18) !== packed || buffer.readUInt32LE(local + 22) !== size) {
-      return 'its package headers disagree';
-    }
-    if (stop > dirStart) return 'its package is damaged';
-    ranges.push([local, stop]);
-    if (entryName === name) {
-      if (found) return `it holds ${name} twice`;
-      found = { flags, method, crc, packed, size, data };
-    }
-  }
-  if (at !== end) return 'its package directory is damaged';
-  ranges.sort((a, b) => a[0] - b[0]);
-  for (let n = 1; n < ranges.length; n++) if (ranges[n]![0] < ranges[n - 1]![1]) return 'its package entries overlap';
-  if (!found) return 'it has no document body (word/document.xml)';
-  if (found.flags & 0x41) return 'its text is encrypted';
-  if (found.size > max) return `its text is over ${Math.round(max / 1024 / 1024)} MB unpacked`;
-  if (found.method !== 0 && found.method !== 8) return 'its package uses a compression that is not read here';
-
-  const data = buffer.subarray(found.data, found.data + found.packed);
-  let out: Buffer;
-  if (found.method === 0) out = data;
-  else {
-    try {
-      const inflated = zlib.inflateRawSync(data, { maxOutputLength: max, info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
-      if (inflated.engine.bytesWritten !== data.length) return 'its text does not fill the space the package states';
-      out = inflated.buffer;
-    } catch { return 'its text could not be unpacked'; }
-  }
-  if (out.length !== found.size) return 'its text did not unpack to the size the package states';
-  if (crc32(out) !== found.crc) return 'its text does not match its checksum';
-  return out;
+/** The document body's bytes, or why they cannot be read. */
+function documentBody(buffer: Buffer): Buffer | string {
+  const index = zipIndex(buffer, 'Word');
+  if (!index.ok) return index.problem;
+  const member = index.members.get('word/document.xml');
+  if (!member) return 'it has no document body (word/document.xml)';
+  if (index.duplicates.has('word/document.xml')) return 'it holds word/document.xml twice';
+  return zipRead(buffer, member, MAX_BODY_BYTES, 'its text');
 }
 
 const ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
@@ -139,12 +48,12 @@ const NS_XMLNS = 'http://www.w3.org/2000/xmlns/';
 const MAX_DECLARATIONS = 1024;
 
 /** A character XML allows. */
-function xmlChar(n: number): boolean {
+export function xmlChar(n: number): boolean {
   return n === 0x9 || n === 0xa || n === 0xd || (n >= 0x20 && n <= 0xd7ff) || (n >= 0xe000 && n <= 0xfffd) || (n >= 0x10000 && n <= 0x10ffff);
 }
 
 /** Decodes the five XML entities and character references; anything else makes the document malformed. */
-function decodeXml(text: string): string {
+export function decodeXml(text: string): string {
   return text.replace(/&(?:(#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z_][\w.-]*);)?/g, (whole, code: string | undefined) => {
     if (code === undefined) throw new Error('a stray "&"');
     if (code[0] === '#') {
@@ -195,8 +104,8 @@ export function docxText(buffer: Buffer): DocxResult {
   if (buffer.subarray(0, 8).equals(CFB_SIGNATURE)) {
     return { ok: false, problem: 'The Word file is encrypted (for example by a sensitivity label or a password) or in the old .doc format, so it cannot be read. Export the transcript as .vtt or .txt, or save a copy without the label.' };
   }
-  if (buffer.length < 4 || buffer.readUInt32LE(0) !== ZIP_LOCAL) return { ok: false, problem: 'The file is not a Word package (.docx), so no readable copy was made.' };
-  const body = zipEntry(buffer, 'word/document.xml', MAX_BODY_BYTES);
+  if (buffer.length < 4 || buffer.readUInt32LE(0) !== ZIP_SIGNATURE) return { ok: false, problem: 'The file is not a Word package (.docx), so no readable copy was made.' };
+  const body = documentBody(buffer);
   if (typeof body === 'string') return { ok: false, problem: `No readable copy was made: ${body}.` };
   let xml: string;
   const encoding = body[0] === 0xff && body[1] === 0xfe ? 'utf-16le' : body[0] === 0xfe && body[1] === 0xff ? 'utf-16be' : 'utf-8';

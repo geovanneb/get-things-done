@@ -10,6 +10,7 @@ import { pinTaskMeetings } from '../services/taskMeetingPins';
 import { actionNotice } from '../services/meetingActionNotice';
 import { utf8FileNames } from '../utils/uploadNames';
 import { runNameCheck, setDismissed } from '../services/nameCheckService';
+import { openTeamReview, teamReviewState } from '../services/teamReviewService';
 
 const upload = multer({ storage: multer.memoryStorage(), ...utf8FileNames, limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -150,6 +151,16 @@ router.post('/:id/deliverables/:deliverable/name-check', async (req: Request, re
 // PUT /api/tasks/:id/deliverables/:deliverable/name-check/dismissed  { key, dismissed }  remembered for this deliverable only
 router.put('/:id/deliverables/:deliverable/name-check/dismissed', async (req: Request, res: Response) => {
   res.json(await setDismissed(param(req, 'id'), param(req, 'deliverable'), req.body));
+});
+
+// GET /api/tasks/:id/deliverables/:deliverable/team-review  whether the deck can be opened for team review, and its current review
+router.get('/:id/deliverables/:deliverable/team-review', async (req: Request, res: Response) => {
+  res.json(await teamReviewState(param(req, 'id'), param(req, 'deliverable')));
+});
+
+// POST /api/tasks/:id/deliverables/:deliverable/team-review  convert the deck for a Claude Slides artifact (#578); changes no task file
+router.post('/:id/deliverables/:deliverable/team-review', async (req: Request, res: Response) => {
+  res.json(await openTeamReview(param(req, 'id'), param(req, 'deliverable')));
 });
 
 // GET /api/tasks/:id/folder  the task's folder (active or archived), relative to the workspace, for Open folder
