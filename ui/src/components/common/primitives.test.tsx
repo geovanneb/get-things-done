@@ -37,6 +37,7 @@ check('a loading button tells assistive technology it is busy', attr(busy, 'aria
 check('the spinner is hidden from screen readers', /class="gtd-spin"[^>]*aria-hidden="true"/.test(busy));
 check('a submit button keeps its type', attr(html(<Button type="submit">Go</Button>), 'type') === 'submit');
 check('extra attributes reach the element', attr(html(<Button form="f1">Go</Button>), 'form') === 'f1');
+check('a wrap button lets a long label wrap', /class="[^"]*gtd-btn--wrap/.test(html(<Button wrap>Remember a long name again</Button>)) && !/gtd-btn--wrap/.test(plain));
 
 // ---- IconButton ----------------------------------------------------------
 const icon = html(<IconButton label="Delete Q3 memo" icon={icons.trash} tone="danger" />);

@@ -73,6 +73,9 @@ Any change under `ui/` follows [docs/design-system.md](docs/design-system.md): t
 7. Follow the content rules: the header is the only h1, sentence case, verb + object on buttons,
    errors that say what to do.
 8. Check affected screens at 390, 768 and 1280px, in light and dark, and with the keyboard only.
+   Open what the change shows (popovers, dialogs, panels) with real-length content: long names and
+   long lines. Nothing inside them may scroll sideways either; a page-level check cannot see a box
+   that scrolls by itself, so measure the box (`scripts/speaker-popover-check.mjs` shows how).
 9. When you change a shared standard, update docs/design-system.md, the showcase, the tests and,
    if the change is intended, the visual baselines (`npm run test:visual -- --update`).
 10. Record any exception with `// design-exception: <reason>` on the line, or in the lists at the

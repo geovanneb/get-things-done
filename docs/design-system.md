@@ -179,7 +179,9 @@ The target is WCAG 2.2 AA. The shared components cover most of it; when you buil
 - Keep the focus outline. `outline: none` fails the checks.
 - Icon-only controls have a name; targets are at least 24×24px (use `IconButton`).
 - Check every change at 390px, 768px and 1280px wide, in light and dark, and with the keyboard
-  only. Nothing may scroll the page sideways; a wide table scrolls inside its card.
+  only. Nothing may scroll the page sideways; a wide table scrolls inside its card. Nor may a
+  popover, dialog or panel scroll sideways inside itself: check them open, with long names and long
+  lines, since real content is longer than test fixtures.
 - Respect reduced motion: animations use the shared classes, which slow down for it.
 
 ## Adding or changing a pattern
