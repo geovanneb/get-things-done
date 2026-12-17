@@ -547,6 +547,52 @@ try {
       JSON.stringify({ status: res.status, office: office.status, findings: runBody.findings?.map((f) => f.key) }));
   }
 
+  // Team review (#578): a finished deck is converted into its own folder; another workspace and an unfinished deck are
+  // refused; task.md and the deck are never changed.
+  {
+    const { buildZip } = require(path.join(root, 'dist/server/utils/zip.js'));
+    const NSX = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    const rel = (items) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map(([id, type, target]) =>
+      `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`).join('')}</Relationships>`;
+    const tree = (inner) => `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${inner}</p:spTree></p:cSld>`;
+    const parts = {
+      'ppt/presentation.xml': `<p:presentation ${NSX}><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': rel([['rId2', 'slide', 'slides/slide1.xml']]),
+      'ppt/slides/slide1.xml': `<p:sld ${NSX}>${tree('<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6350000" cy="635000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Smoke deck</a:t></a:r></a:p></p:txBody></p:sp>')}</p:sld>`,
+      'ppt/slides/_rels/slide1.xml.rels': rel([['rId1', 'slideLayout', '../slideLayouts/slideLayout1.xml']]),
+      'ppt/slideLayouts/slideLayout1.xml': `<p:sldLayout ${NSX}>${tree('')}</p:sldLayout>`,
+      'ppt/slideLayouts/_rels/slideLayout1.xml.rels': rel([['rId1', 'slideMaster', '../slideMasters/slideMaster1.xml']]),
+      'ppt/slideMasters/slideMaster1.xml': `<p:sldMaster ${NSX}>${tree('')}<p:clrMap bg1="lt1" tx1="dk1"/></p:sldMaster>`,
+      'ppt/slideMasters/_rels/slideMaster1.xml.rels': rel([['rId1', 'theme', '../theme/theme1.xml']]),
+      'ppt/theme/theme1.xml': `<a:theme ${NSX}><a:themeElements><a:clrScheme name="c"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1></a:clrScheme><a:fontScheme name="f"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`,
+    };
+    const pptx = buildZip(Object.entries(parts).map(([name, text]) => ({ name, data: Buffer.from(text), modified: new Date() })));
+    const created = await (await fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Smoke team review', status: 'backlog', priority: 'low' }) })).json();
+    const dir = path.join(ws, 'tasks', 'active', created.id, 'deliverables');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'smoke-deck-en_261217.pptx'), pptx);
+    await fetch(`${base}/api/tasks/${created.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deliverables: [
+        { id: 'DEL-01', status: 'complete', file_path: `tasks/active/${created.id}/deliverables/smoke-deck-en_261217.pptx` },
+        { id: 'DEL-02', status: 'pending' },
+      ], expected_updated_at: created.updated_at }) });
+    const taskFile = path.join(ws, 'tasks', 'active', created.id, 'task.md');
+    const before = fs.readFileSync(taskFile, 'utf-8');
+    const url = (del) => `${base}/api/tasks/${created.id}/deliverables/${del}/team-review`;
+    const state = await (await fetch(url('DEL-01'))).json();
+    const other = await fetch(url('DEL-01'), { method: 'POST', headers: { 'X-GTD-Workspace': encodeURIComponent(path.join(ws, 'elsewhere')) } });
+    const pending = await fetch(url('DEL-02'), { method: 'POST' });
+    const opened = await fetch(url('DEL-01'), { method: 'POST', headers: { 'X-GTD-Workspace': encodeURIComponent(ws) } });
+    const body = await opened.json();
+    const slide = body.review ? path.join(ws, body.review.folder, 'conv', 'project', 'slides', 's01.html') : '';
+    check('team review: a finished deck is converted into its own folder, other workspaces and unfinished decks are refused, task.md and the deck are unchanged',
+      state.review === null && !state.unavailable && other.status === 409 && pending.status === 409 && opened.status === 200
+        && body.review?.status === 'converted' && fs.existsSync(slide) && fs.readFileSync(slide, 'utf-8').includes('Smoke deck')
+        && fs.readFileSync(taskFile, 'utf-8') === before && fs.readFileSync(path.join(dir, 'smoke-deck-en_261217.pptx')).equals(pptx),
+      JSON.stringify({ state, other: other.status, pending: pending.status, opened: opened.status, body }).slice(0, 400));
+  }
+
   // Creating a task through the API keeps the optional schema fields it is given (they used to be dropped).
   const contextRef = (await (await fetch(`${base}/api/context`)).json())[0]?.id;
   const fields = {
