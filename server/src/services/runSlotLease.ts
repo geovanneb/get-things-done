@@ -79,7 +79,7 @@ async function underLock<T>(ws: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** What holds the workspace's lease elsewhere, when another dashboard (or a stopped one) may still be running there. */
-export type LeaseRefusal = { holder: string | null };
+export type LeaseRefusal = { holder: string | null; unreadable?: true };
 
 /**
  * Takes the workspace's lease for `holder`, after checking under the shared lock that nobody else's is live: the
@@ -90,7 +90,7 @@ export async function acquireLease(ws: string, holder: string, check?: () => Pro
   if (mine.has(ws)) return { holder: mine.get(ws)!.lease.holder };
   return underLock(ws, async () => {
     const now = await readLease(ws);
-    if (now.state === 'unreadable') return { holder: null };
+    if (now.state === 'unreadable') return { holder: null, unreadable: true };
     if (now.state === 'ok' && leaseLive(now.lease) && !given.has(now.lease.lease_id)) return { holder: now.lease.holder };
     const other = await check?.();
     if (other) return { holder: other };

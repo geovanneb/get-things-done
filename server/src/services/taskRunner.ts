@@ -280,6 +280,8 @@ export class TaskRunService {
         const orphan = await new AgentRunnerService(this.adapter).orphan(ws);
         return orphan ? orphan.update_id : taskRunElsewhere(ws);
       });
+      // The lease file cannot be read: nobody can tell whether a run goes elsewhere. Said as such (the waiting line pauses).
+      if (refused?.unreadable) throw httpError(409, 'The record of runs in this workspace cannot be read. Check .situation-board/run-slot.json, then try again.', 'lease_unreadable');
       if (refused) throw httpError(409, 'A run started elsewhere may still be going. Wait for it to end.', 'running_elsewhere');
       leased = true;
       const check = await this.adapter.status(ws);

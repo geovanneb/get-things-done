@@ -173,7 +173,7 @@ function runRefusal(err: unknown): never {
 router.post('/:id/run', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   // One way in: a task waiting in this dashboard's line starts from the line (or is removed from it first).
-  if (TaskQueueService.queued(workspaces.getWorkspacePath(), param(req, 'id'))) {
+  if (await TaskQueueService.queued(workspaces.getWorkspacePath(), param(req, 'id'))) {
     throw Object.assign(new Error('This task is waiting in line. Remove it from the line to start it now.'), { statusCode: 409, details: { code: 'already_queued' } });
   }
   const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'] }).catch(runRefusal);

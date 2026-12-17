@@ -7,6 +7,7 @@ import { AgentRunnerService, accountFingerprint, type AgentRunnerAdapter, type R
 import { TaskRunService } from '../src/services/taskRunner';
 import { TaskQueueService, restartForTests, setQueueMover } from '../src/services/taskQueue';
 import { TaskService } from '../src/services/taskService';
+import { writeTaskRun } from '../src/services/taskRunRecord';
 import { writeOwner } from '../src/services/taskOwner';
 import { stringifyMarkdown, parseMarkdown } from '../src/utils/markdown';
 
@@ -103,8 +104,8 @@ test('tasks added while a run goes wait in order; each starts when the previous 
   const queue = new TaskQueueService(runs);
   setQueueMover(queue);
   await startA(fake, runs);
-  let view = await queue.add(await seen(B, fake.fingerprint));
-  view = await queue.add(await seen(C, fake.fingerprint));
+  await queue.add(await seen(B, fake.fingerprint));
+  const view = await queue.add(await seen(C, fake.fingerprint));
   assert.deepEqual(view.items.map((i) => [i.task_id, i.state, i.position]), [[B, 'waiting', 1], [C, 'waiting', 2]]);
   assert.equal(fake.runs.length, 1, 'nothing starts beside the run going');
 
@@ -196,7 +197,7 @@ test('Remove and Pause: a removed task never starts; a paused line starts nothin
   assert.ok(await idle());
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(fake.runs.length, 1, 'paused: nothing started');
-  await queue.resume();
+  await queue.resume((await queue.get()).generation);
   assert.ok(await eventually(() => fake.runs.length === 2));
   assert.equal(fake.runs[1]!.prompt, `/gtd-task ${C}`, 'the removed task never started');
   endRun(fake, 1);
@@ -253,7 +254,7 @@ test('one way in, and the shown file carries no version or account', posix, asyn
   await startA(fake, runs);
   const added = await seen(B, fake.fingerprint);
   await queue.add(added);
-  assert.equal(TaskQueueService.queued(ws, B), true, 'a direct Start of B is refused while it waits');
+  assert.equal(await TaskQueueService.queued(ws, B), true, 'a direct Start of B is refused while it waits');
   await assert.rejects(queue.add(added), (err: Error & { details?: { code?: string } }) => err.details?.code === 'already_queued');
   // A task that cannot run in the background never waits in line.
   await writeTask(ws, C, { status: 'in_progress' });
@@ -265,4 +266,92 @@ test('one way in, and the shown file carries no version or account', posix, asyn
   assert.ok(await eventually(() => fake.runs.length === 2));
   endRun(fake, 1);
   assert.ok(await idle());
+});
+
+test('an old Start the line again never undoes a newer pause', posix, async (t) => {
+  await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  await queue.add(await seen(B, fake.fingerprint));
+  const pausedOnce = await queue.pause();
+  await queue.resume(pausedOnce.generation);
+  await queue.pause();
+  // The request a page sent from the first pause arrives late.
+  await assert.rejects(queue.resume(pausedOnce.generation), (err: Error & { details?: { code?: string } }) => err.details?.code === 'stale');
+  endRun(fake, 0);
+  assert.ok(await idle());
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(fake.runs.length, 1, 'still paused: nothing started');
+});
+
+test('a run started directly that ended for the plan pauses a waiting line too', posix, async (t) => {
+  await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  await queue.add(await seen(B, fake.fingerprint));
+  endRun(fake, 0, { result: { subtype: 'success', is_error: true, result: "You've hit your usage limit · resets 3pm", num_turns: 1, permission_denials: [] }, exit_code: 1 });
+  assert.ok(await idle());
+  assert.ok(await eventually(async () => (await queue.get()).paused));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(fake.runs.length, 1, 'B did not start after a plan limit');
+  assert.equal((await queue.get()).paused_reason, 'plan_limit');
+});
+
+test('an unreadable run lease pauses the line instead of retrying in a loop', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  let starts = 0;
+  const runs = new TaskRunService(fake.adapter);
+  const start = runs.start.bind(runs);
+  runs.start = (...args) => { starts += 1; return start(...args); };
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await fsp.mkdir(path.join(ws, '.situation-board'), { recursive: true });
+  await fsp.writeFile(path.join(ws, '.situation-board', 'run-slot.json'), '{');
+  await queue.add(await seen(B, fake.fingerprint));
+  assert.ok(await eventually(async () => (await queue.get()).paused));
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal((await queue.get()).paused_reason, 'lease_unreadable');
+  assert.ok(starts <= 2, `tried ${starts} times`);
+  assert.equal(fake.runs.length, 0);
+});
+
+test('a task run from elsewhere after it was added is not run again from the line', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  await queue.add(await seen(B, fake.fingerprint));
+  // Another dashboard (or a stale page) ran B meanwhile and it ended without touching the task.
+  await new Promise((r) => setTimeout(r, 5));
+  const at = new Date().toISOString();
+  await writeTaskRun(ws, { task_id: B, run_id: 'f'.repeat(32), status: 'failed', reason: 'did_not_finish', started_at: at, ended_at: at, heartbeat_at: at, pid: null });
+  endRun(fake, 0);
+  assert.ok(await eventually(async () => (await queue.get()).items[0]?.state === 'not_started'));
+  assert.equal((await queue.get()).items[0]!.reason, 'ran_meanwhile');
+  assert.equal(fake.runs.length, 1, 'B was not run a second time');
+});
+
+test('a line another open dashboard keeps: no second line here, and a direct Start of its task is refused', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const queue = new TaskQueueService(new TaskRunService(fake.adapter));
+  setQueueMover(queue);
+  // The file of another dashboard whose process is open (this test's parent process stands in for it).
+  await fsp.mkdir(path.join(ws, '.situation-board'), { recursive: true });
+  await fsp.writeFile(path.join(ws, '.situation-board', 'task-queue.json'), JSON.stringify({
+    session: 'a'.repeat(32), pid: process.ppid, heartbeat_at: '2026-01-01T00:00:00.000Z', paused: false,
+    items: [{ queue_id: 'b'.repeat(32), task_id: B, state: 'waiting', queued_at: '2026-01-01T00:00:00.000Z' }],
+  }));
+  assert.equal((await queue.get()).where, 'elsewhere', 'a quiet heartbeat does not make an open dashboard closed');
+  assert.equal(await TaskQueueService.queued(ws, B), true);
+  await assert.rejects(queue.add(await seen(C, fake.fingerprint)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'line_elsewhere');
 });

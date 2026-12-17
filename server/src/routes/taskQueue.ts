@@ -29,9 +29,10 @@ router.post('/', async (req: Request, res: Response) => {
   res.status(201).json(await queue.add({ task_id: b['task_id'], seen: b['seen'], seen_revision: b['seen_revision'], account: b['account'] }).catch(refusal));
 });
 
-// POST /api/task-queue/resume  start the line again
-router.post('/resume', async (_req: Request, res: Response) => {
-  res.json(await queue.resume().catch(refusal));
+// POST /api/task-queue/resume  { generation }  start the line again (only the line state the page showed)
+router.post('/resume', async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  res.json(await queue.resume(b['generation']).catch(refusal));
 });
 
 // POST /api/task-queue/pause  nothing new starts from the line

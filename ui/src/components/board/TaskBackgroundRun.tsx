@@ -216,7 +216,7 @@ function InLine({ entry, line, busy, onChange }: {
         {!here ? t('taskQueue.elsewhere') : entry.state === 'starting' ? t('taskQueue.starting') : t('taskQueue.waiting', { position: entry.position ?? 1 })}
       </p>
       {here && line.paused && (
-        <Notice tone="warning" action={<Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('resume')}>{t('taskQueue.resume')}</Button>}>
+        <Notice tone="warning" action={<Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('resume', { generation: line.generation })}>{t('taskQueue.resume')}</Button>}>
           {t(pausedKey(line.paused_reason))}
         </Notice>
       )}
