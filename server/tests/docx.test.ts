@@ -279,3 +279,10 @@ test('readable size: a copy alone when it holds all the text, the original too w
   // A photo of a whiteboard or a slide counts as about one look at a picture, not as its megabytes.
   for (const name of ['board.jpg', 'Board.JPEG', 'slide.png', 'photo.heic', 'shot.webp']) assert.equal(readableSize(name, Buffer.alloc(3_000_000)), IMAGE_CHARACTERS, name);
 });
+
+test('another file present twice in the package does not stop reading the body, as before', () => {
+  const body = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><w:document ${W}><w:body>${p(t('Kept'))}</w:body></w:document>`);
+  const read = docxText(zip([{ name: 'word/document.xml', data: body }, { name: 'docProps/app.xml', data: Buffer.from('<a/>') }, { name: 'docProps/app.xml', data: Buffer.from('<b/>') }]));
+  assert.ok(read.ok, read.ok ? '' : read.problem);
+  assert.equal(reason(zip([{ name: 'word/document.xml', data: body }, { name: 'word/document.xml', data: body }])), 'No readable copy was made: it holds word/document.xml twice.');
+});
