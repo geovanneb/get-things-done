@@ -6,6 +6,8 @@ import ChangeRequests from '@/components/board/ChangeRequests';
 import TaskWaiting from '@/components/board/TaskWaiting';
 import NameCheck from '@/components/board/NameCheck';
 import TaskOwnerNotice, { useTaskOwner } from '@/components/board/TaskOwnerNotice';
+import TaskOutputCheck from '@/components/board/TaskOutputCheck';
+import { showOutputCheck } from '@/utils/outputCheck';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { sectionLabelStyle } from '@/components/task-form/styles';
 import Input, { Select } from '@/components/common/Input';
@@ -211,6 +213,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             progress={readOnly ? undefined : progress}
           />
         </div>
+        {showOutputCheck(task, { dirty, readOnly }) && <TaskOutputCheck task={task} />}
         <NameCheck task={task} dirty={dirty} />
       </div>
 
