@@ -24,7 +24,7 @@ export function searchWords(query: string): string[] {
 export function matchesSearch(words: string[], label: string, keywords: string[] = []): boolean {
   if (words.length === 0) return true;
   const haystack = searchForm([label, ...keywords].join(' '));
-  // Also without spaces: "岡部陽翔" finds "岡部 陽翔", and "okabeharu" finds "Okabe Haruto".
+  // Also without spaces: "佐藤花" finds "佐藤 花", and "satoha" finds "Sato Hana".
   const joined = haystack.replace(/ /g, '');
   return words.every((w) => haystack.includes(w) || joined.includes(w));
 }

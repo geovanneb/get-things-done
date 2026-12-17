@@ -476,6 +476,10 @@ export class VoiceprintService {
     if (relearning) return 0;
     relearning = true;
     try {
+      // Most passes have nothing to do (every voice is the current model's): decided from the prints alone, before
+      // `learnable` reads the queue and every kept meeting.
+      const prints = await this.store.list(this.workspace()).catch(() => []);
+      if (!prints.some((p) => !('damaged' in p) && p.model.sha256 !== VOICE_MODEL.sha256)) return 0;
       const found = await this.learnable().catch(() => null);
       if (!found?.stale.length) return 0;
       let done = 0;

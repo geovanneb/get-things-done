@@ -1114,6 +1114,28 @@ test('a voice of an earlier speaker model: listed to remember again, and remembe
   assert.deepEqual(await offService.toLearn(), { enabled: false, items: [], remember_again: [] });
 });
 
+test('a relearn pass with no voice of an earlier speaker model reads no meeting', async (t) => {
+  const { ws, queue, id, sha } = await transcribedMeeting(t);
+  const store = new VoiceprintStore(() => path.join(ws, '.private-voices'));
+  const f = fakes(ws);
+  const transcription = new MeetingTranscriptionService(queue, f.models, {} as TranscriptionEngine);
+  // Kim is named but not remembered: Voices to learn lists them, so a pass that scanned meetings would read this one.
+  await transcription.nameSpeakers(id, 'call.wav', { transcript_sha256: sha, names: { 'Speaker 1': { name: 'Kim Park', ref: 'STK-0002' } } });
+  let reads = 0;
+  const counted = new Proxy(queue, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (key === 'readQueue' && typeof value === 'function') return (...args: unknown[]) => { reads++; return value.apply(target, args); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const service = new VoiceprintService(store, f.engine, f.models, counted, f.stakeholders, () => ws, async () => []);
+  assert.equal((await service.toLearn()).items.length, 1);
+  reads = 0;
+  assert.equal(await service.relearnStale(), 0);
+  assert.equal(reads, 0, 'nothing to remember again: the queue is not read');
+});
+
 test('voices to learn: one person\'s many recordings never crowd out the others, and counts are whole', async (t) => {
   const { ws, queue } = await transcribedMeeting(t);
   const f = fakes(ws);
