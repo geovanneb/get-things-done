@@ -500,7 +500,9 @@ export default function BoardView() {
       dispatch({ type: 'DATA_CHANGED', payload: 'tasks' });
     } catch (err) {
       // The card goes back to its column on the next refresh; say why it did not move.
-      if ((err as { status?: number }).status === 409) notify.error(new Error(t('board.taskChangedNotMoved')), t('board.couldNotMoveTheTask'));
+      // An assistant works on the task (#585): the server's reason, not "changed elsewhere".
+      if ((err as { code?: string }).code === 'task_owned') notify.error(err, t('board.couldNotMoveTheTask'));
+      else if ((err as { status?: number }).status === 409) notify.error(new Error(t('board.taskChangedNotMoved')), t('board.couldNotMoveTheTask'));
       else notify.error(err, t('board.couldNotMoveTheTask'));
       dispatch({ type: 'DATA_CHANGED', payload: 'tasks' });
     }
