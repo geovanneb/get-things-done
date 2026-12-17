@@ -36,7 +36,7 @@ export interface TaskProgress {
   rows: Map<string, DeliverableProgress>;
   /** Files in `deliverables/` named after no deliverable and not a finished one's: said once, for the task. */
   other_files: { count: number; saved_at: string } | null;
-  /** In Progress, and no file in the task's folder changed for this long (minutes); null otherwise. */
+  /** In Progress, and none of the files the app follows (task.md, deliverables/, executions/, notes/) changed for this long (minutes); null otherwise. */
   quiet_minutes: number | null;
 }
 
@@ -86,7 +86,7 @@ export function taskProgress(task: ProgressTask, progress: TaskWorkProgress, now
         rows.set(d.id, {
           step: newer.length ? 'draft_saved' : 'in_progress',
           file_saved_at: newest(newer.map((f) => f.modified)),
-          previous_version: !newer.length, missing_file: false,
+          previous_version: !newer.length, missing_file: !fileThere,
         });
       } else {
         rows.set(d.id, { step: 'complete', file_saved_at: null, previous_version: false, missing_file: !fileThere });

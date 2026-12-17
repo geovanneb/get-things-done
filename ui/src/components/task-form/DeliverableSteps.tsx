@@ -19,7 +19,8 @@ export default function DeliverableSteps({ progress }: { progress: DeliverablePr
   const finished = progress.step === 'complete';
 
   let sentence: string;
-  if (progress.previous_version) sentence = t('deliverableSteps.previousVersionHint');
+  if (progress.previous_version && progress.missing_file) sentence = t('deliverableSteps.previousVersionMissingHint');
+  else if (progress.previous_version) sentence = t('deliverableSteps.previousVersionHint');
   else if (progress.missing_file) sentence = t('deliverableSteps.missingFileHint');
   else if (progress.step === 'not_started') sentence = t('deliverableSteps.notStartedHint');
   else if (progress.step === 'in_progress') sentence = t('deliverableSteps.inProgressHint');

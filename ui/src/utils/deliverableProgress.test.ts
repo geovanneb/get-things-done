@@ -82,6 +82,8 @@ const pending = (id: string) => ({ id, status: 'pending' });
   check('rework, nothing new: previous version', before.rows.get('DEL-01')!.step === 'in_progress' && before.rows.get('DEL-01')!.previous_version);
   const after = taskProgress(task('in_progress', [done], asked), disk([['DEL-01_260601.pdf', 5]]), NOW);
   check('rework, newer file: draft saved', after.rows.get('DEL-01')!.step === 'draft_saved' && !after.rows.get('DEL-01')!.previous_version);
+  const goneInRework = taskProgress(task('in_progress', [done], asked), disk([]), NOW);
+  check('rework, file gone: said', goneInRework.rows.get('DEL-01')!.previous_version && goneInRework.rows.get('DEL-01')!.missing_file);
   const addressed = taskProgress(task('in_review', [done], { change_requests: [{ requested_at: ago(20), status: 'addressed' }] }), disk([['DEL-01_260601.pdf', 5]]), NOW);
   check('addressed: complete again', addressed.rows.get('DEL-01')!.step === 'complete');
 }

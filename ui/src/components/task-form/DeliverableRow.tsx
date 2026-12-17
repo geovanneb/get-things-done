@@ -59,7 +59,8 @@ function fileType(name: string): string {
 export default function DeliverableRow({ item, index, templates, onChange, onRemove, files, noFilesHint, actions, progress }: DeliverableRowProps) {
   const { t } = useLanguage();
   const isComplete = item.status === 'complete';
-  const outputUrl = item.file_path ? `/api/workspace/files/${item.file_path}` : null;
+  // A file the task's folder shows is not there gets no Open or Show in folder (nothing to open).
+  const outputUrl = item.file_path && !progress?.missing_file ? `/api/workspace/files/${item.file_path}` : null;
   const hasStatus = !!item.status;
 
   const filling = item.fill_file !== undefined;
@@ -114,13 +115,15 @@ export default function DeliverableRow({ item, index, templates, onChange, onRem
             </span>
           )}
           {hasStatus && (
-            <Badge size="sm" variant={isComplete ? 'success' : item.status === 'in_progress' ? 'warning' : 'default'}>
+            progress?.previous_version ? (
+              <Badge size="sm" variant="warning">{t('deliverableSteps.changesRequested')}</Badge>
+            ) : <Badge size="sm" variant={isComplete ? 'success' : item.status === 'in_progress' ? 'warning' : 'default'}>
               {isComplete ? t('deliverableRow.complete') : item.status === 'in_progress' ? t('deliverableRow.inProgress') : item.status === 'cancelled' ? t('deliverableRow.cancelled') : t('deliverableRow.pending')}
             </Badge>
           )}
           <div style={{ flex: 1 }} />
           {/* file_path is already relative to the workspace: the file is shown selected in its folder, never opened. */}
-          {item.file_path && <ShowInFolderButton path={item.file_path} label={t('showInFolder.showFile')} iconOnly />}
+          {item.file_path && !progress?.missing_file && <ShowInFolderButton path={item.file_path} label={t('showInFolder.showFile')} iconOnly />}
           {outputUrl && effectiveFormat?.toUpperCase() !== 'TXT' && (
             <a
               href={outputUrl}
