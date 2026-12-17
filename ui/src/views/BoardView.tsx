@@ -188,12 +188,13 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
         (e.currentTarget as HTMLElement).style.boxShadow = 'none';
       }}
     >
-      {/* Row 1: priority + type + task ID */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {/* Row 1: priority + type + task ID. Wraps on a narrow card, so the ID moves to its own line instead of
+          running out of the card. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
         <Badge variant={`priority-${task.priority}` as 'priority-critical'} size="sm">
           {formatPriorityLabel(task.priority)}
         </Badge>
-        <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{task.task_type}</span>
+        <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', minWidth: 0, overflowWrap: 'anywhere' }}>{task.task_type}</span>
         {task.routine_ref && (
           <span title={t('board.createdByRoutine', { routine_ref: task.routine_ref })} aria-label={t('board.createdByRoutine', { routine_ref: task.routine_ref })} style={{ display: 'inline-flex', color: 'var(--color-text-muted)' }}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
