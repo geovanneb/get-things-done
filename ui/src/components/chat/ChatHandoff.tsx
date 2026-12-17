@@ -73,6 +73,8 @@ export default function ChatHandoff({ isOpen, onClose, messages, workspace, draf
     const result = await assistant.open({ keepClipboard: true, workspace });
     if (result.opened) return;
     if (result.reason === 'other_workspace') setStatus({ tone: 'critical', text: t('chat.handoff.otherWorkspace', { tool: assistant.label }) });
+    // The chat never starts a team review, so a refusal does not come here; its reason is shown all the same.
+    else if (result.reason === 'refused') setStatus({ tone: 'warning', text: result.message });
     else setStatus({ tone: 'warning', text: t('chat.handoff.openFailed', { tool: assistant.label, command: result.command }) });
   };
 

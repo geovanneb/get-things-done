@@ -73,4 +73,14 @@ assert.equal(serverText('No speech was found in the recording.'), ja['server.noS
 assert.equal(serverText("No words were found in more than a minute of speech. Whisper Large v3 may not know the meeting's language: choose another model or the language in Settings > Transcription, then try again."), ja['server.noWordsFound'].replace('{name}', 'Whisper Large v3'));
 assert.equal(serverText('Whisper Turbo (GPU) has not passed its speed test on this computer yet: run Test speed for it in Settings > Transcription, then try again.'), ja['server.untestedGpu'].replace('{name}', 'Whisper Turbo (GPU)'));
 
+// Team review (#578): what a converted deck shows differently, and why a deck could not be converted, in Japanese.
+setCurrentLanguage(translator(ja), 'ja');
+assert.equal(serverText('slide 3: a chart is shown as a placeholder box'), 'スライド 3: chart は仮の枠で表示されます');
+assert.equal(serverText('slide 2: a "star5" shape is drawn as a rectangle'), 'スライド 2: 図形「star5」は四角形で表示されます');
+assert.equal(serverText('and 7 more differences'), 'ほかに 7 件の違いがあります');
+assert.equal(serverText('The deck could not be converted: slide 2 is missing from the file.'), '資料をチームレビュー用に変換できませんでした。詳細: slide 2 is missing from the file');
+assert.equal(serverText('The deck changed since it was prepared. Prepare it for team review again.'), '準備した後で資料が変わりました。もう一度チームレビュー用に準備してください。');
+assert.equal(serverText('slide 1: something new'), 'slide 1: something new', 'an unknown difference stays as sent');
+setCurrentLanguage(translator(en), 'en');
+
 console.log('serverText: all checks passed');

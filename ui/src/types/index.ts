@@ -433,6 +433,8 @@ export interface WorkspaceConfig {
   app_version?: string;
   /** The assistants the workspace was set up for, first the one the dashboard opens. Older servers leave it out. */
   ai_tools?: string[];
+  /** Set up for Claude Code (not only defaulted to it): team review of a deck needs it. */
+  team_review?: boolean;
 }
 
 /** A workspace opened on this machine before, as listed by `GET /api/workspace/recent`. */

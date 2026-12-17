@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import Badge from '@/components/common/Badge';
 import type { OutputTemplate } from '@/types';
@@ -29,6 +30,8 @@ interface DeliverableRowProps {
   files?: string[];
   /** Shown in place of the file select when no file is attached yet: where to add one. */
   noFilesHint?: string;
+  /** Actions on the saved deliverable (team review), shown at the bottom of the row. */
+  actions?: React.ReactNode;
 }
 
 /** The select value for "Answer in an attached file"; never a template id (those are slugs). */
@@ -49,7 +52,7 @@ function fileType(name: string): string {
  * brand-new, unsaved task) — everything else about the row is identical in
  * the New Task modal and the Edit Task overlay.
  */
-export default function DeliverableRow({ item, index, templates, onChange, onRemove, files, noFilesHint }: DeliverableRowProps) {
+export default function DeliverableRow({ item, index, templates, onChange, onRemove, files, noFilesHint, actions }: DeliverableRowProps) {
   const { t } = useLanguage();
   const isComplete = item.status === 'complete';
   const outputUrl = item.file_path ? `/api/workspace/files/${item.file_path}` : null;
@@ -219,6 +222,7 @@ export default function DeliverableRow({ item, index, templates, onChange, onRem
           {item.file_path}
         </div>
       )}
+      {actions}
     </div>
   );
 }
