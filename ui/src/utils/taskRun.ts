@@ -1,0 +1,74 @@
+import type { PlainMessageKey } from '../../../server/src/i18n/messages';
+
+/**
+ * A task's background run as the page sees it (#585 part 5, GET /api/tasks/:id/run), and the catalog key that words
+ * each fixed code. The server sends codes, ids, counts and times only; every sentence is said here.
+ */
+
+export type TaskRunStatus = 'starting' | 'running' | 'ending' | 'succeeded' | 'incomplete' | 'failed' | 'cancelled';
+export type StepKind = 'read' | 'search' | 'list' | 'write' | 'edit' | 'command' | 'skill' | 'other';
+
+export interface TaskRunView {
+  task_id: string;
+  run_id: string;
+  status: TaskRunStatus;
+  started_at: string;
+  ended_at: string | null;
+  reason?: string;
+  findings?: Array<{ code: string; deliverable?: string }>;
+  steps?: Array<{ kind: StepKind; deliverable?: string }>;
+  step_count?: number;
+  last_step_at?: string | null;
+  /** True while this dashboard runs it (Stop is offered); false for a run recorded by another dashboard. */
+  local?: boolean;
+}
+
+export interface TaskRunState {
+  run: TaskRunView | null;
+  eligible: { ok: boolean; code?: string; format?: string };
+}
+
+/** After this long without a new step the page says so (long steps happen; it never stops a run by itself). */
+export const QUIET_MS = 10 * 60 * 1000;
+
+export function unfinished(run: TaskRunView | null): boolean {
+  return run !== null && (run.status === 'starting' || run.status === 'running' || run.status === 'ending');
+}
+
+const STEP: Record<StepKind, PlainMessageKey> = {
+  read: 'runSteps.reading', search: 'runSteps.searching', list: 'runSteps.listing', write: 'runSteps.writing',
+  edit: 'runSteps.editing', command: 'runSteps.running', skill: 'runSteps.using', other: 'runSteps.working',
+};
+
+/** The verb for a step's kind ("Reading", "Writing", …); an unknown kind is "Working". */
+export function stepKey(kind: string): PlainMessageKey {
+  return STEP[kind as StepKind] ?? 'runSteps.working';
+}
+
+const NOT_ELIGIBLE = new Set([
+  'windows', 'not_found', 'status', 'rework', 'meeting', 'no_deliverables', 'bad_row', 'cancelled_rows', 'not_pending',
+  'fill_file', 'no_template', 'format', 'format_mismatch', 'existing_work', 'no_command', 'owned', 'running_elsewhere',
+]);
+
+/** Why the task cannot run in the background now; an unknown code gets the general sentence. */
+export function notEligibleKey(code: string | undefined): PlainMessageKey {
+  return (code && NOT_ELIGIBLE.has(code) ? `taskRun.no.${code}` : 'taskRun.no.other') as PlainMessageKey;
+}
+
+const FAILED = new Set(['shutdown', 'timeout', 'max_turns', 'plan_limit', 'sign_in', 'api_key', 'not_trusted', 'did_not_finish', 'cleanup_uncertain', 'launch_failed']);
+const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside', 'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed']);
+
+/** How a run ended, from its status and reason code. */
+export function reasonKey(status: TaskRunStatus, reason: string | undefined): PlainMessageKey {
+  if (status === 'succeeded') return 'taskRun.succeeded';
+  if (status === 'cancelled') return 'taskRun.end.stopped';
+  if (reason && FAILED.has(reason)) return `taskRun.end.${reason}` as PlainMessageKey;
+  if (reason && INCOMPLETE.has(reason)) return `taskRun.incomplete.${reason}` as PlainMessageKey;
+  return status === 'incomplete' ? 'taskRun.incomplete.other' : 'taskRun.end.did_not_finish';
+}
+
+/** Every catalog key this file can return, for the catalog check. */
+export const TASK_RUN_KEYS: readonly string[] = [
+  ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
+  ...[...NOT_ELIGIBLE].map((c) => `taskRun.no.${c}`), ...[...FAILED].map((c) => `taskRun.end.${c}`), ...[...INCOMPLETE].map((c) => `taskRun.incomplete.${c}`),
+];

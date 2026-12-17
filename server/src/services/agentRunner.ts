@@ -189,13 +189,23 @@ export interface RunOutcome {
   /** The end of what the tool wrote to stderr. */
   stderr: string;
   stopped?: StopReason;
+  /**
+   * Whether everything the run started was seen gone before `done` was called (#585): `uncertain` when the bounded wait
+   * ended with part of the tree still there (or it cannot be told, on Windows after the main process exited).
+   */
+  cleanup?: 'verified' | 'uncertain';
 }
 
 export interface RunHandle {
   pid: number | null;
   /** Ends the run and everything it started; resolves once it is gone (or after a bounded wait). */
   stop(reason: StopReason): Promise<void>;
+  /** Whether anything the run started may still be there (see treeAlive); false once it is gone. */
+  alive?(): boolean;
 }
+
+/** Limits for one run; update runs use the defaults (MAX_TURNS, TIMEOUT_MS). */
+export interface RunLimits { maxTurns: number; timeoutMs: number }
 
 /** One AI tool that can run a workspace command unattended. */
 export interface AgentRunnerAdapter {
@@ -207,7 +217,7 @@ export interface AgentRunnerAdapter {
    * call as the run makes it (#246), as a step with no contents. `launchKey` is the `launch_key` of the check that
    * approved this run: the start is refused when the account changed since.
    */
-  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string): RunHandle;
+  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits): RunHandle;
 }
 
 const MAX_TURNS = 80;
@@ -532,7 +542,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     return { ...base, installed: true, logged_in: loggedIn, trusted, problems, account, config_folder: folder, account_fingerprint: accountFingerprint({ account, config_folder: folder }), launch_key: launchKey };
   }
 
-  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string): RunHandle {
+  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits): RunHandle {
     const bin = this.binary();
     if (!bin) throw httpError(409, 'Claude Code is not installed on this computer.');
     // Without a gate every prompt is refused (dontAsk). With one, prompts go to it: the only MCP server loaded.
@@ -541,7 +551,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       : ['--permission-mode', 'dontAsk'];
     const args = ['-p', prompt, '--setting-sources', 'project', ...permissions,
       '--strict-mcp-config', '--settings', runnerSettingsFile(workspace),
-      '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--max-turns', String(MAX_TURNS)];
+      '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--max-turns', String(limits?.maxTurns ?? MAX_TURNS)];
     const env = this.env();
     // The account changed (another one chosen, or a sign-in or sign-out) since the check that approved this run.
     if (launchKey !== undefined && launchKey !== accountKey('claude-code', env)) {
@@ -598,7 +608,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       // Checked on what was collected, so a message split across chunks is still seen.
       if (/has not been\s+trusted/i.test(stderr)) void stop('not_trusted');
     });
-    const timer = setTimeout(() => void stop('timeout'), TIMEOUT_MS);
+    const timer = setTimeout(() => void stop('timeout'), limits?.timeoutMs ?? TIMEOUT_MS);
     const finish = (exit: number | null) => {
       if (finished) return;
       finished = true;
@@ -607,16 +617,16 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       // Whatever the run started goes with it, even when the main process ended on its own; the run is reported ended
       // (and the next one may start) only once that is gone, or after the grace time.
       killTree(child, true);
-      void treeGone(child, KILL_GRACE_MS).then(() => {
+      void treeGone(child, KILL_GRACE_MS).then((gone) => {
         release();
-        done({ exit_code: exit, result, stderr, stopped });
+        done({ exit_code: exit, result, stderr, stopped, cleanup: gone ? 'verified' : 'uncertain' });
       });
     };
     child.on('error', () => finish(null));
     // A descendant can keep the output pipes open after the main process exits: do not wait for them forever.
     child.on('exit', (code) => setTimeout(() => finish(code), 2000).unref());
     child.on('close', (code) => finish(code));
-    return { pid: child.pid ?? null, stop };
+    return { pid: child.pid ?? null, stop, alive: () => treeAlive(child) };
   }
 }
 
@@ -724,9 +734,51 @@ const queue: Queued[] = [];
 /** While the dashboard stops: nothing in line starts. */
 let closing = false;
 
+/**
+ * A task run (#585, taskRunner.ts) holding the same one-run slot: while it is set no update run starts, and an analysis
+ * asked for waits in line as behind any run. Taken and freed synchronously, so the two kinds never both start.
+ */
+let taskSlot: { workspace: string; task_id: string } | null = null;
+/** Stops the task run at shutdown (set by the task runner). */
+let stopTaskRun: (() => Promise<void>) | null = null;
+
+/** Whether a run of either kind holds the slot. */
+function slotTaken(): boolean {
+  return active !== null || taskSlot !== null;
+}
+
+/** Takes the one-run slot for a task run; false when any run holds it, or the dashboard is stopping. */
+export function takeTaskSlot(workspace: string, taskId: string): boolean {
+  if (slotTaken() || closing) return false;
+  taskSlot = { workspace, task_id: taskId };
+  return true;
+}
+
+/** Frees the slot a task run held, and starts the next analysis in line. */
+export function freeTaskSlot(): void {
+  taskSlot = null;
+  startNext();
+}
+
+/** Registers how the task runner stops its run at shutdown. */
+export function onStopTaskRun(fn: () => Promise<void>): void {
+  stopTaskRun = fn;
+}
+
+/** A task run recorded as going (or ending) elsewhere, in another dashboard or before a restart: its task id. */
+let taskRunElsewhere: ((workspace: string) => Promise<string | null>) | null = null;
+export function onTaskRunElsewhere(fn: (workspace: string) => Promise<string | null>): void {
+  taskRunElsewhere = fn;
+}
+
+/** What holds the slot, for a refusal: an update id or a task id. */
+function slotHolder(): string {
+  return active ? active.run.update_id : taskSlot ? taskSlot.task_id : '';
+}
+
 /** Starts the first queued run when nothing is going. Synchronous up to the slot being taken, so it never starts two. */
 function startNext(): void {
-  if (active || closing) return;
+  if (slotTaken() || closing) return;
   const next = queue.shift();
   if (next) void next.service.startQueued(next);
 }
@@ -787,7 +839,7 @@ export class AgentRunnerService {
   }
 
   /** A run recorded as going whose process still exists: from before a restart of the dashboard. */
-  private async orphan(workspace: string): Promise<AgentRun | null> {
+  async orphan(workspace: string): Promise<AgentRun | null> {
     const dir = await workspaceEntry(workspace, this.runDir(workspace), true).catch(() => null);
     const names = dir ? await fsp.readdir(dir).catch(() => [] as string[]) : [];
     for (const name of names) {
@@ -800,7 +852,7 @@ export class AgentRunnerService {
 
   /** For tests: true while a run holds the one-run slot. It is freed last, after the run's outcome is set and saved. */
   static busy(): boolean {
-    return active !== null;
+    return slotTaken();
   }
 
   /** For tests: the updates waiting in line, in order. */
@@ -903,9 +955,9 @@ export class AgentRunnerService {
     const workspace = workspaceService.getWorkspacePath();
     const waiting = this.queuedView(workspace, uid);
     if (waiting && command === 'analyze') return waiting;
-    if (active) {
-      const same = active.workspace === workspace && active.run.update_id === uid;
-      if (same || command === 'apply' || options.queue === false) throw httpError(409, `Another run is going (${active.run.update_id}). Wait for it, or stop it first.`);
+    if (slotTaken()) {
+      const same = active !== null && active.workspace === workspace && active.run.update_id === uid;
+      if (same || command === 'apply' || options.queue === false) throw httpError(409, `Another run is going (${slotHolder()}). Wait for it, or stop it first.`);
       return this.enqueue(workspace, uid);
     }
     return this.begin(workspace, uid, command, false, options.expect_account);
@@ -922,8 +974,8 @@ export class AgentRunnerService {
     // Things moved during the check: the run may have ended, or the same request came twice.
     const waiting = this.queuedView(workspace, uid);
     if (waiting) return waiting;
-    if (!active) return this.begin(workspace, uid, 'analyze');
-    if (active.workspace === workspace && active.run.update_id === uid) throw httpError(409, `Another run is going (${uid}). Wait for it, or stop it first.`);
+    if (!slotTaken()) return this.begin(workspace, uid, 'analyze');
+    if (active && active.workspace === workspace && active.run.update_id === uid) throw httpError(409, `Another run is going (${uid}). Wait for it, or stop it first.`);
     queue.push({
       workspace, service: this,
       run: {
@@ -964,7 +1016,7 @@ export class AgentRunnerService {
   private async begin(workspace: string, uid: string, command: RunCommand, queued = false, expect?: string): Promise<AgentRun> {
     // An apply that stopped half way (status "applying") can continue: the apply command resumes and skips what is done.
     const allowedStatus = command === 'analyze' ? ['ready'] : ['approved', 'applying'];
-    if (active) throw httpError(409, `Another run is going (${active.run.update_id}). Wait for it, or stop it first.`);
+    if (slotTaken() || closing) throw httpError(409, `Another run is going (${slotHolder()}). Wait for it, or stop it first.`);
     // Reserved before the first await, so two starts can never both pass the checks.
     let resolveDone!: () => void;
     const done = new Promise<void>((r) => { resolveDone = r; });
@@ -992,6 +1044,8 @@ export class AgentRunnerService {
       await new ContextUpdateService().settled(uid);
       const orphan = await this.orphan(workspace);
       if (orphan) throw httpError(409, `A run started before the dashboard restarted may still be going (${orphan.update_id}, process ${orphan.pid}). Wait for it to end first.`);
+      const taskElsewhere = await taskRunElsewhere?.(workspace);
+      if (taskElsewhere) throw httpError(409, `A background run of ${taskElsewhere} may still be going. Wait for it to end first.`);
       const before = await this.updateStatus(workspace, uid);
       if (before === null) throw httpError(404, `Context update not found: ${uid}`);
       if (!allowedStatus.includes(before)) throw httpError(409, `Cannot ${command} while the update is "${before}"`);
@@ -1096,6 +1150,7 @@ export class AgentRunnerService {
     closing = true;
     queue.length = 0;
     try {
+      await stopTaskRun?.();
       const current = active;
       if (!current) return;
       current.stopRequested ??= 'shutdown';

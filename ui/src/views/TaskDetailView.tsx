@@ -39,6 +39,7 @@ import { isMeetingPrepTask, recordPrefillFromTask } from '../utils/meetingPartic
 import { formatDate, formatPriorityLabel, formatStatusLabel } from '../utils/format';
 import { canSave, emptyDraft, hasEdits, isArchived, taskDraftReducer } from '../utils/taskDraft';
 import RunInAssistant from '../components/assistant/RunInAssistant';
+import TaskBackgroundRun from '../components/board/TaskBackgroundRun';
 import ShowInFolderButton from '../components/common/ShowInFolderButton';
 import { folderFromServer } from '../utils/desktop';
 import { useAssistant } from '../hooks/useAssistant';
@@ -159,7 +160,7 @@ function nextDeliverableId(deliverables: Task['deliverables']): string {
   return `DEL-${String(next).padStart(2, '0')}`;
 }
 
-function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, onRequested, onRun, readOnly = false }: { task: Task; onFieldChange: (field: string, value: unknown) => void; savedCount: number; pinError: string | null; onPinned: () => void; dirty: boolean; onRequested: () => void; onRun: () => void; readOnly?: boolean }) {
+function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, onRequested, onRun, readOnly = false, archived = false }: { task: Task; onFieldChange: (field: string, value: unknown) => void; savedCount: number; pinError: string | null; onPinned: () => void; dirty: boolean; onRequested: () => void; onRun: () => void; readOnly?: boolean; archived?: boolean }) {
   const { t } = useLanguage();
   const assistant = useAssistant();
   const { data: allStakeholders } = useApi<Stakeholder[]>('/api/stakeholders');
@@ -229,9 +230,16 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             {/* The request sent for the user, or copied to paste: the same text either way. Started only from the
                 version on screen: unsaved edits are saved or discarded first, so the run never works from a version
                 the user did not see, and the edits never overwrite what it does. */}
-            {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} revision={task.file_revision} onDone={onRun} size="sm" hint
-              disabledReason={dirty ? t('taskOwner.saveFirst') : undefined} />}
-            <AssistantCommandField command={assistant.request('task', task.id)} />
+            {/* Run in the background (#585 part 5): the main way, with progress and Stop also while the task is paused for
+                it. Running it yourself in a window stays, folded, for technical users. */}
+            {!archived ? (
+              <TaskBackgroundRun taskId={task.id} seen={task.updated_at} revision={task.file_revision} dirty={dirty} onChanged={onRun}
+                manual={<>
+                  {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} revision={task.file_revision} onDone={onRun} size="sm" hint
+                    disabledReason={dirty ? t('taskOwner.saveFirst') : undefined} />}
+                  <AssistantCommandField command={assistant.request('task', task.id)} />
+                </>} />
+            ) : <AssistantCommandField command={assistant.request('task', task.id)} />}
           </div>
         </SidebarField>
         {readOnly ? (
@@ -601,7 +609,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
             </Notice>
           </div>
         )}
-        {(tab === 'work' || readOnly) && <WorkTab task={localTask} onFieldChange={handleFieldChange} savedCount={savedCount} pinError={pinError} onPinned={() => setPinError(null)} dirty={isDirty} onRequested={() => { refetch(); refetchTasks(); }} onRun={() => { refetchOwner(); refetchTasks(); }} readOnly={locked} />}
+        {(tab === 'work' || readOnly) && <WorkTab task={localTask} onFieldChange={handleFieldChange} savedCount={savedCount} pinError={pinError} onPinned={() => setPinError(null)} dirty={isDirty} onRequested={() => { refetch(); refetchTasks(); }} onRun={() => { refetchOwner(); refetch(); refetchTasks(); }} readOnly={locked} archived={readOnly} />}
         {tab === 'files' && !readOnly && id && <FilesTab taskId={id} paused={owner.paused} />}
       </div>
     </>,

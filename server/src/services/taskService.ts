@@ -15,6 +15,7 @@ import { lock, unlock } from '../utils/fileLock';
 import { StakeholderService } from './stakeholderService';
 import { requireList, requireText, textList, textOf } from '../utils/loose';
 import { readOwner, removeOwner, writeOwner, type OwnerState, type OwnerTool, type TaskOwner } from './taskOwner';
+import { localKey, localTaskRuns, mayBeLive, readTaskRun } from './taskRunRecord';
 
 const fileService = new FileService();
 
@@ -728,6 +729,32 @@ If the executive comes back with feedback on a task that is already \`in_review\
     }, false, true);
   }
 
+  /**
+   * For a background run (#585 part 5): under the task's lock (refused while another owner holds it), reads the task file
+   * once and gives `fn` what it says, its `updated_at` as the page compares it, and the revision of those bytes. `fn`
+   * decides and claims in the same step (writes the owner record).
+   */
+  async underTaskLockWithFile<T>(id: string, fn: (file: { data: Task; stamp: unknown; revision: string }) => Promise<T>): Promise<T> {
+    return this.withTaskLock(id, async () => {
+      const { data, revision } = await readTaskFile(path.join(this.getActiveDir(), topLevelName(id), 'task.md'));
+      return fn({ data, stamp: stampText(data.updated_at), revision });
+    });
+  }
+
+  /**
+   * Removes a background run's owner record (#585 part 5), only the one it wrote (`ownerId`), under the task's lock. The
+   * runner calls this once its run ended and everything it started is gone; a record that is another's stays.
+   */
+  async releaseBackgroundOwner(id: string, ownerId: string): Promise<boolean> {
+    const ws = workspaceService.getWorkspacePath();
+    return this.withTaskLock(id, async () => {
+      const state = await readOwner(ws, topLevelName(id));
+      if (state.state !== 'owned' || state.owner.kind !== 'background' || state.owner.owner_id !== ownerId) return false;
+      await removeOwner(ws, topLevelName(id));
+      return true;
+    }, false, true);
+  }
+
   /** Who was asked to work on the task from the dashboard (#585): read only, never changes the record. */
   async taskOwner(id: string): Promise<OwnerState> {
     return readOwner(workspaceService.getWorkspacePath(), topLevelName(id));
@@ -772,7 +799,7 @@ If the executive comes back with feedback on a task that is already \`in_review\
    * Resumes editing (#585): removes the record, only when it is the one the user saw (`owner_id`), so a release meant
    * for an earlier run never removes a newer one. A record that cannot be read is never removed here.
    */
-  async releaseTask(id: string, ownerId: unknown): Promise<void> {
+  async releaseTask(id: string, ownerId: unknown, recover: unknown = false): Promise<void> {
     if (typeof ownerId !== 'string' || !ownerId) throw httpError(400, 'Say which run to release.');
     const ws = workspaceService.getWorkspacePath();
     await this.withTaskLock(id, async () => {
@@ -784,6 +811,19 @@ If the executive comes back with feedback on a task that is already \`in_review\
       }
       if (dispatching.get(topLevelName(id)) === ownerId) {
         throw Object.assign(httpError(409, 'The assistant is still being opened. Try again in a moment.'), { details: { code: 'task_starting' } });
+      }
+      // A background run (#585 part 5) is released by its runner once it ended and everything it started is gone. Here:
+      // never while it may still be going (this dashboard's, or one another dashboard keeps fresh); after an interruption
+      // only when the user confirms it as a recovery, having checked the task's files.
+      if (state.state === 'owned' && state.owner.kind === 'background') {
+        const run = await readTaskRun(ws, topLevelName(id));
+        const sameRun = run !== null && run.run_id === state.owner.run_id;
+        if (localTaskRuns.get(localKey(ws, id)) === state.owner.run_id || (sameRun && mayBeLive(run))) {
+          throw Object.assign(httpError(409, 'A background run is working on this task. Stop it first, or wait for it to end.'), { details: { code: 'task_run_going' } });
+        }
+        if (recover !== true) {
+          throw Object.assign(httpError(409, 'The background run of this task was interrupted before it could finish. Check the task and its files, then confirm to resume editing.'), { details: { code: 'task_run_interrupted' } });
+        }
       }
       await removeOwner(ws, topLevelName(id));
     }, false, true);

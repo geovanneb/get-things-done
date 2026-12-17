@@ -13,7 +13,7 @@ import type { AiToolId } from '@/utils/setup';
 /** The task's owner record as the server reads it (GET /api/tasks/:id/owner, #585). */
 export type TaskOwnerState =
   | { state: 'free' }
-  | { state: 'owned'; owner: { owner_id: string; kind: 'terminal' | 'editor'; tool: AiToolId; started_at: string } }
+  | { state: 'owned'; owner: { owner_id: string; kind: 'terminal' | 'editor' | 'background'; tool: AiToolId; started_at: string; run_id?: string } }
   | { state: 'unreadable'; file: string };
 
 /**
@@ -71,7 +71,19 @@ export default function TaskOwnerNotice({ taskId, owner, failed, dirty, onChange
     if (!ok) return;
     setReleasing(true);
     try {
-      await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/owner/release`, { owner_id: ownerId });
+      try {
+        await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/owner/release`, { owner_id: ownerId });
+      } catch (err) {
+        // A background run that was interrupted (#585 part 5): resumed only as a recovery the user confirms.
+        if ((err as { code?: string }).code !== 'task_run_interrupted') throw err;
+        const recover = await confirm({
+          title: t('taskOwner.recoverTitle'),
+          message: t('taskOwner.recoverBody'),
+          confirmLabel: t('taskOwner.recover'),
+          cancelLabel: t('taskOwner.keepPaused'),
+        });
+        if (recover) await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/owner/release`, { owner_id: ownerId, recover: true });
+      }
     } catch (err) {
       notify.error(err, t('taskOwner.couldNotResume'));
     } finally {
@@ -95,9 +107,11 @@ export default function TaskOwnerNotice({ taskId, owner, failed, dirty, onChange
     notice = (
       <Notice tone="warning" title={t('taskOwner.title')}
         action={<Button size="sm" variant="secondary" loading={releasing} onClick={() => void resume(o.owner_id)}>{t('taskOwner.resume')}</Button>}>
-        {o.kind === 'editor'
-          ? t('taskOwner.bodyEditor', { time, label: ASSISTANT_LABELS[o.tool] ?? o.tool })
-          : t('taskOwner.bodyTerminal', { time, label: ASSISTANT_LABELS[o.tool] ?? o.tool })}
+        {o.kind === 'background'
+          ? t('taskOwner.bodyBackground', { time, label: ASSISTANT_LABELS[o.tool] ?? o.tool })
+          : o.kind === 'editor'
+            ? t('taskOwner.bodyEditor', { time, label: ASSISTANT_LABELS[o.tool] ?? o.tool })
+            : t('taskOwner.bodyTerminal', { time, label: ASSISTANT_LABELS[o.tool] ?? o.tool })}
       </Notice>
     );
   } else if (owner?.state === 'unreadable') {
