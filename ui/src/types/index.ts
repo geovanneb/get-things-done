@@ -20,6 +20,8 @@ export interface ChangeRequest { id: string; requested_at: string; feedback: str
 export interface TaskWaiting { for: string; party: { ref: string } | { name: string } | null; since: string; follow_up?: string; set_at?: string }
 
 export interface Task {
+  /** A hash of task.md as the server read it: a save or a run from an older read is refused (#585). */
+  file_revision?: string;
   waiting?: TaskWaiting | null;
   /** Written by the server and agents only; a task save never changes it. */
   change_requests?: ChangeRequest[];

@@ -190,3 +190,27 @@ test('a refused execution package writes nothing: building it happens under the 
   assert.equal(built, false);
   assert.deepEqual(await fsp.readdir(path.join(ws, 'tasks', 'active', task.id)), before);
 });
+
+test('a save or a run from an older read is refused when the file changed without a newer timestamp', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  const read = await tasks.getTask(task.id);
+  assert.match(read.file_revision ?? '', /^[0-9a-f]{32}$/);
+  // An assistant edits the body and leaves updated_at as it was.
+  const file = path.join(ws, 'tasks', 'active', task.id, 'task.md');
+  await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')) + '\nWork the assistant wrote.\n');
+  const stale = { ...read, title: 'Edited in an old tab', expected_updated_at: read.updated_at, expected_revision: read.file_revision };
+  await assert.rejects(tasks.updateTask(task.id, stale as never), (err: { statusCode?: number }) => err.statusCode === 409);
+  let launched = false;
+  await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: read.updated_at, seenRevision: read.file_revision }, async () => { launched = true; }),
+    (err: { statusCode?: number }) => err.statusCode === 409);
+  assert.equal(launched, false);
+  assert.match(await fsp.readFile(file, 'utf-8'), /Work the assistant wrote/);
+
+  // From a fresh read it saves, the revision is never written into the task, and the answer carries the new one.
+  const fresh = await tasks.getTask(task.id);
+  const saved = await tasks.updateTask(task.id, { ...fresh, title: 'Edited', expected_updated_at: fresh.updated_at, expected_revision: fresh.file_revision } as never);
+  const onDisk = await fsp.readFile(file, 'utf-8');
+  assert.doesNotMatch(onDisk, /file_revision|expected_revision/);
+  assert.match(onDisk, /Work the assistant wrote/);
+  assert.equal(saved.file_revision, (await tasks.getTask(task.id)).file_revision);
+});

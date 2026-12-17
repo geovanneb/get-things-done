@@ -177,6 +177,15 @@ const title = (s: TaskDraft) => s.draft?.title;
   check('loading the latest version drops the draft', reset.draft === v2 && reset.baseline === v2 && !hasEdits(reset));
 }
 
+// The saved file's revision becomes the next save's check, also for edits typed while the save ran.
+{
+  const edited = run(refresh({ ...v1, file_revision: 'r1' } as never), edit('title', 'Fictional title A'));
+  const sent = edited.draft!;
+  const during = step(edited, edit('priority', 'high'));
+  const saved = step(during, { type: 'saved', sent, updatedAt: SAVED_AT, revision: 'r2' });
+  check('a save carries the new file revision to the baseline and the draft', saved.baseline!.file_revision === 'r2' && saved.draft!.file_revision === 'r2' && saved.draft!.priority === 'high');
+}
+
 if (failures) {
   console.error(`\n${failures} check(s) failed.`);
   process.exit(1);

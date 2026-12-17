@@ -221,7 +221,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             {/* The request sent for the user, or copied to paste: the same text either way. Started only from the
                 version on screen: unsaved edits are saved or discarded first, so the run never works from a version
                 the user did not see, and the edits never overwrite what it does. */}
-            {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} onDone={onRun} size="sm" hint
+            {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} revision={task.file_revision} onDone={onRun} size="sm" hint
               disabledReason={dirty ? t('taskOwner.saveFirst') : undefined} />}
             <AssistantCommandField command={assistant.request('task', task.id)} />
           </div>
@@ -388,9 +388,6 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   const [pinError, setPinError] = useState<string | null>(null);
   // The task changed since editing began, so the save was refused: the draft stays until the user loads the latest.
   const [conflict, setConflict] = useState(false);
-  // Unsaved edits that were on the page while an assistant worked on the task: it may have changed the task without a
-  // newer timestamp, so they are never saved over its work. Once editing resumes they are shown as a conflict instead.
-  const [pausedDraft, setPausedDraft] = useState(false);
 
   // Re-read the task when it changes on disk (agent updating status, deliverables)
   const tasksVersion = useDataVersion('tasks');
@@ -437,14 +434,15 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
       // The version editing started from: a save from an older one is refused rather than undoing what changed meanwhile.
       const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ ...sent, expected_updated_at: sent.updated_at }),
+        // And the file as it was read: an assistant may have changed it without a newer timestamp (#585).
+        body: JSON.stringify({ ...sent, expected_updated_at: sent.updated_at, ...(sent.file_revision ? { expected_revision: sent.file_revision } : {}) }),
       });
       if (res.status === 409) {
         // A busy task (saved elsewhere at this moment) is not a newer version: keep the draft and say to try again.
         const body = await res.json().catch(() => null) as { details?: { code?: string } } | null;
         if (body?.details?.code === 'task_busy') { notify.error(new Error(t('taskDetail.busyTryAgain')), t('taskDetail.couldNotSave')); return; }
         // Not a newer version either: an assistant now works on the task. The page pauses and keeps the draft.
-        if (body?.details?.code === 'task_owned') { setPausedDraft(true); refetchOwner(); return; }
+        if (body?.details?.code === 'task_owned') { refetchOwner(); return; }
         setConflict(true);
         return;
       }
@@ -455,7 +453,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
       setConflict(false);
       // The saved version is the new start at once, before the refresh: edits made while saving keep going from it,
       // so the next save never claims the old version and is never refused for it.
-      dispatch({ type: 'saved', sent, updatedAt: saved.updated_at });
+      dispatch({ type: 'saved', sent, updatedAt: saved.updated_at, revision: saved.file_revision });
       setSavedCount((n) => n + 1);
       refetch();
       refetchTasks();
@@ -502,13 +500,6 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   const readOnly = archived || gone;
   // Paused while an assistant works on the task, or while that is not known: shown, never edited or saved.
   const locked = readOnly || owner.paused;
-  useEffect(() => {
-    if (!isDirty) { setPausedDraft(false); return; }
-    if (owner.paused && owner.state !== null) setPausedDraft(true);
-  }, [isDirty, owner.paused, owner.state]);
-  useEffect(() => {
-    if (pausedDraft && isDirty && !owner.paused) setConflict(true);
-  }, [pausedDraft, isDirty, owner.paused]);
   const tabs: { key: TaskTab; label: string }[] = [
     { key: 'work', label: t('groupWork') },
     ...(readOnly ? [] : [{ key: 'files' as TaskTab, label: t('newTaskModal.files') }]),
@@ -550,7 +541,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
               {t('taskDetail.recordThisMeeting')}
             </Button>
           )}
-          {isDirty && canSave(draftState) && !owner.paused && !pausedDraft && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
+          {isDirty && canSave(draftState) && !owner.paused && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
           {!locked && <IconButton label={t('taskDetail.deleteTask')} icon={icons.trash} tone="danger" outline onClick={handleDelete} disabled={deleting} />}
           <IconButton label={t('taskDetail.closeTask')} icon={icons.close} onClick={close} />
         </div>

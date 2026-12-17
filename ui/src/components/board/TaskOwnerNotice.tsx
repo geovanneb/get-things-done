@@ -22,9 +22,14 @@ export type TaskOwnerState =
  */
 export function useTaskOwner(id: string | undefined, version: number) {
   const { data, error, refetch } = useApi<TaskOwnerState>(`/api/tasks/${encodeURIComponent(id ?? '')}/owner`, [id, version]);
-  const state: TaskOwnerState | null = data;
   // A failed check is never taken as free, even after an earlier answer said so: the task may have been started since.
-  return { state, failed: !!error, paused: state?.state !== 'free' || !!error, refetch };
+  // It stays failed through a retry (which clears the error while it runs) until a new answer arrives.
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => { if (error) setFailed(true); }, [error]);
+  React.useEffect(() => { setFailed(false); }, [data]);
+  const state: TaskOwnerState | null = data;
+  const unsure = failed || !!error;
+  return { state, failed: unsure, paused: state?.state !== 'free' || unsure, refetch };
 }
 
 /** When the run was started, as a day and a time in the interface language. */
@@ -75,7 +80,15 @@ export default function TaskOwnerNotice({ taskId, owner, failed, dirty, onChange
   };
 
   let notice: React.ReactNode = null;
-  if (owner?.state === 'owned') {
+  if (failed) {
+    // Not known (the check failed, or an earlier answer could not be confirmed again): retry from here.
+    notice = (
+      <Notice tone="warning" title={t('taskOwner.uncheckedTitle')}
+        action={<Button size="sm" variant="secondary" onClick={onChanged}>{t('taskOwner.checkAgain')}</Button>}>
+        {t('taskOwner.unchecked')}
+      </Notice>
+    );
+  } else if (owner?.state === 'owned') {
     const { owner: o } = owner;
     const time = startedAt(o.started_at);
     notice = (
@@ -90,14 +103,6 @@ export default function TaskOwnerNotice({ taskId, owner, failed, dirty, onChange
     notice = (
       <Notice tone="critical" title={t('taskOwner.uncheckedTitle')}>
         {t('taskOwner.unreadable')} <span className="mono" style={{ overflowWrap: 'anywhere' }}>{owner.file}</span>
-      </Notice>
-    );
-  } else if (failed) {
-    // Not known (the check failed, or an earlier "free" could not be confirmed again).
-    notice = (
-      <Notice tone="warning" title={t('taskOwner.uncheckedTitle')}
-        action={<Button size="sm" variant="secondary" onClick={onChanged}>{t('taskOwner.checkAgain')}</Button>}>
-        {t('taskOwner.unchecked')}
       </Notice>
     );
   }

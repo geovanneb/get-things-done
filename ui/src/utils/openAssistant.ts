@@ -6,7 +6,7 @@ import type { AiToolId } from './setup';
  * A request the assistant starts with: run a task, analyze or apply a context update. A task run says which version
  * of the task the user saw (`seen`, its updated_at): the server refuses to start from another one.
  */
-export interface StartRequest { request: AssistantRequest; id: string; seen?: string }
+export interface StartRequest { request: AssistantRequest; id: string; seen?: string; revision?: string }
 
 export type OpenAssistantResult =
   /**
@@ -55,7 +55,7 @@ export async function openAssistant({ tool, workspace, fallbackPath, windows, ke
     }
   };
   try {
-    const body = start ? { tool, request: { request: start.request, id: start.id }, ...(start.seen !== undefined ? { seen_updated_at: start.seen } : {}) } : { tool };
+    const body = start ? { tool, request: { request: start.request, id: start.id }, ...(start.seen !== undefined ? { seen_updated_at: start.seen } : {}), ...(start.revision !== undefined ? { seen_revision: start.revision } : {}) } : { tool };
     const opened = await post('/api/workspace/open-assistant', body, workspace);
     if (!start) return { opened: true, via: opened.via, typed: false };
     // A team review is only ever started with the text the server checked: nothing is made up or copied here.

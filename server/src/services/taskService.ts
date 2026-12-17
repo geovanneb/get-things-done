@@ -2,6 +2,7 @@ import { mapLimit } from '../utils/mapLimit';
 import { deleteAttachment, safeFileName, saveAttachment, topLevelName, workspaceEntry, workspaceFolder, withOfficeCheck, FolderFile } from '../utils/files';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
+import { createHash } from 'crypto';
 import { Task, TaskStatus, Priority } from '../types';
 import { DONE_STATUSES } from './taskStatus';
 import { BOARD_COLUMN_ID } from './boardColumns';
@@ -94,6 +95,15 @@ function httpError(status: number, message: string): Error {
  * its run is not released while it may still open a window.
  */
 const dispatching = new Map<string, string>();
+
+/** A hash of the task file's bytes, or null when it cannot be read. */
+async function fileRevision(file: string): Promise<string | null> {
+  try {
+    return createHash('sha256').update(await fsp.readFile(file)).digest('hex').slice(0, 32);
+  } catch {
+    return null;
+  }
+}
 
 /** Refuses a dashboard change while the task has an owner record, or one that cannot be read (#585). */
 function refuseOwned(state: OwnerState): void {
@@ -390,8 +400,11 @@ export class TaskService {
       return buildTask({ ...data, deliverables: inArchive(data.deliverables, id) } as Task, content, archiveFile);
     }
 
+    // Read before the parse: when the file changes in between, the revision is the older one, so a save from this read
+    // is refused rather than let through.
+    const revision = await fileRevision(taskFile);
     const { data, content } = await fileService.readMarkdown<Task>(taskFile);
-    return buildTask(data, content, taskFile);
+    return { ...buildTask(data, content, taskFile), ...(revision ? { file_revision: revision } : {}) };
   }
 
   private async generateSlashCommand(): Promise<void> {
@@ -631,11 +644,13 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // `expected_updated_at`: the version the user started editing from (the task page sends it). A save made from an
     // older version is refused, so it can never undo what happened meanwhile (a Request changes, an agent's update).
     // Scripts can still omit it for an unconditional edit.
-    const { expected_updated_at: expected, ...data } = input as Partial<Task> & { expected_updated_at?: unknown };
+    const { expected_updated_at: expected, expected_revision: expectedRevision, file_revision: _revision, ...data } = input as Partial<Task> & { expected_updated_at?: unknown; expected_revision?: unknown };
     const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
     const { data: read, content: existingContent } = await fileService.readMarkdown<Task>(taskFile);
     const existing = readable(read, id, existingContent, taskFile);
-    if (typeof expected === 'string' && expected !== existing.updated_at) {
+    // The file itself, not only its timestamp: an assistant may change the task without a newer updated_at.
+    if ((typeof expected === 'string' && expected !== existing.updated_at)
+      || (typeof expectedRevision === 'string' && expectedRevision !== await fileRevision(taskFile))) {
       throw httpError(409, 'The task changed since you started editing. Your edits are not saved: load the latest version, then make them again.');
     }
     const now = nextUpdatedAt(existing.updated_at);
@@ -669,7 +684,8 @@ If the executive comes back with feedback on a task that is already \`in_review\
     const { path: _path, body: newBody, ...frontmatter } = updated;
     const content = typeof newBody === 'string' ? newBody : existingContent;
     await fileService.writeMarkdown(taskFile, frontmatter as Record<string, unknown>, content);
-    const savedTask = { ...updated, path: taskFile };
+    const revision = await fileRevision(taskFile);
+    const savedTask = { ...updated, path: taskFile, ...(revision ? { file_revision: revision } : {}) };
     await this.generateSlashCommand();
     return savedTask;
   }
@@ -711,13 +727,16 @@ If the executive comes back with feedback on a task that is already \`in_review\
    * the user did not see. The record stays when the launch fails or times out: the window may still have opened, or the
    * user runs the command by hand; the user releases it on the task page.
    */
-  async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown }, launch: () => Promise<T>, limitMs = 4000): Promise<{ owner: TaskOwner; result: T }> {
+  async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown; seenRevision?: unknown }, launch: () => Promise<T>, limitMs = 4000): Promise<{ owner: TaskOwner; result: T }> {
     if (typeof input.seen !== 'string') throw httpError(400, 'Say which version of the task you saw.');
     const ws = workspaceService.getWorkspacePath();
     return this.withTaskLock(id, async () => {
       const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
       const { data } = await fileService.readMarkdown<Task>(taskFile);
-      if (stampText(data.updated_at) !== input.seen) throw httpError(409, 'The task changed since you opened it. Read it again, then try again.');
+      if (stampText(data.updated_at) !== input.seen
+        || (typeof input.seenRevision === 'string' && input.seenRevision !== await fileRevision(taskFile))) {
+        throw httpError(409, 'The task changed since you opened it. Read it again, then try again.');
+      }
       const owner = await writeOwner(ws, topLevelName(id), input.tool, input.kind);
       const key = topLevelName(id);
       try {

@@ -549,7 +549,7 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
     // until the user resumes editing on the task page: the app cannot see when a terminal session ends.
     let reserved;
     try {
-      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'] }, open, LAUNCH_LIMIT_MS);
+      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'], seenRevision: body?.['seen_revision'] }, open, LAUNCH_LIMIT_MS);
     } catch (err) {
       const owner = (err as { owner?: unknown }).owner;
       const status = (err as { statusCode?: unknown }).statusCode;

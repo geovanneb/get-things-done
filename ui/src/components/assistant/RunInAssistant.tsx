@@ -11,11 +11,13 @@ import type { AiToolId } from '@/utils/setup';
  * they see, under the tool's usual permission prompts. Copilot without its CLI opens VS Code and the request is copied.
  * How it went (or the command to run by hand) is said in a notification.
  */
-export default function RunInAssistant({ request, id, seen, disabledReason, onDone, tool, workspace, variant = 'secondary', size = 'md', hint = false, nextAction = false }: {
+export default function RunInAssistant({ request, id, seen, revision, disabledReason, onDone, tool, workspace, variant = 'secondary', size = 'md', hint = false, nextAction = false }: {
   request: AssistantRequest;
   id: string;
   /** A task run: the version of the task the user sees (its updated_at); the server starts it only from that one. */
   seen?: string;
+  /** And the task file as it was read (its file_revision). */
+  revision?: string;
   /** Why the button cannot be used now (unsaved edits), said under it instead of the hint. */
   disabledReason?: string;
   /** After every attempt, whatever happened (the task page reads again who works on the task). */
@@ -37,7 +39,7 @@ export default function RunInAssistant({ request, id, seen, disabledReason, onDo
   const target = tool ?? assistant.tool;
   const name = ASSISTANT_LABELS[target];
   const run = async () => {
-    const result = await assistant.open({ start: { request, id, ...(seen !== undefined ? { seen } : {}) }, tool: target, workspace });
+    const result = await assistant.open({ start: { request, id, ...(seen !== undefined ? { seen } : {}), ...(revision !== undefined ? { revision } : {}) }, tool: target, workspace });
     onDone?.();
     // Pinned to this page's workspace while another tab switched the dashboard: nothing was launched.
     if (!result.opened && result.reason === 'other_workspace') notify.warning(t('assistantOtherWorkspace', { label: name }));

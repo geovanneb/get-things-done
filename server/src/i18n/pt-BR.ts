@@ -3801,7 +3801,7 @@ export default {
   "taskOwner.unsavedEdits": "Suas edições ainda estão aqui, mas não foram salvas. Copie-as antes de sair desta página.",
   "taskOwner.saveFirst": "Salve suas alterações primeiro, para que o assistente comece pela tarefa como você a vê.",
   "taskOwner.couldNotStart": "Não conseguimos confirmar se o assistente começou. A janela dele ainda pode abrir: procure-a antes de tentar de novo.",
-  "taskOwner.pausedHint": "Pausado enquanto um assistente trabalha nesta tarefa.",
+  "taskOwner.pausedHint": "As alterações nesta tarefa estão pausadas.",
   "server.taskStarting": "O assistente ainda está sendo aberto. Tente de novo em instantes.",
   "taskOwner.filesPaused": "Não é possível adicionar nem remover arquivos enquanto as alterações nesta tarefa estiverem pausadas.",
   "server.taskOwned": "Um assistente foi chamado para trabalhar nesta tarefa, então as alterações aqui estão pausadas para proteger o trabalho dele.",
