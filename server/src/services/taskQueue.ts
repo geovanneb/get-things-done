@@ -1,0 +1,428 @@
+import * as path from 'path';
+import * as fsp from 'fs/promises';
+import { randomBytes } from 'crypto';
+import { AgentRunnerService, runEvents } from './agentRunner';
+import { TaskRunService, onBeforeTaskRunStop, onTaskRunClosed } from './taskRunner';
+import type { TaskRun } from './taskRunRecord';
+import { processAlive } from './runState';
+import { WorkspaceService, selectedWorkspacePath, withWorkspacePath } from './workspace';
+import { topLevelName, workspaceEntry, writeWorkspaceFile } from '../utils/files';
+
+/**
+ * The waiting line of background task runs (#585 part 5b).
+ *
+ * Tasks added while another run goes wait in line, first in, first out; when a run the line started ends (however it
+ * ends), the next one is started exactly as a click on its Start would, with the task version and account the page
+ * showed when it was added. A task that changed since, is no longer eligible or that someone else works on is **not
+ * started** (said, kept in the list for the user); anything that would refuse every next task too pauses the line.
+ *
+ * The line lives in this dashboard process only: that list is the only thing that can start a task. A small file
+ * (`.situation-board/task-queue.json`) shows it to the pages and to other dashboards: task ids, states, positions and
+ * codes, never a version or an account, so nothing written there can start anything. After a restart, or when its
+ * dashboard closed, the file only says those tasks were not started; each needs a fresh Start.
+ */
+
+export type QueueState = 'waiting' | 'starting' | 'not_started';
+
+interface Item {
+  queue_id: string;
+  task_id: string;
+  seen: string;
+  seen_revision: string;
+  account: string;
+  queued_at: string;
+  state: QueueState;
+  reason?: string;
+}
+
+interface Line {
+  ws: string;
+  items: Item[];
+  /** Paused: nothing new starts. `pausedReason`: why the line paused itself (none when the user paused it). */
+  paused: boolean;
+  pausedReason?: string;
+  /** Changes on every pause, resume and removal of the item being started: a start decided before is not launched. */
+  token: number;
+  /** The run the line started last and has not seen end yet: nothing else starts from the line until it has. */
+  barrier: { id: string; runId: string } | null;
+  retry: NodeJS.Timeout | null;
+  retryMs: number;
+  heartbeat: NodeJS.Timeout | null;
+}
+
+/** An entry as the page sees it. */
+export interface QueueEntryView { queue_id: string; task_id: string; state: QueueState; reason?: string; position: number | null; queued_at: string }
+
+/** The line as the page sees it. */
+export interface TaskQueueView {
+  /** Where the line is kept: this dashboard, another one still open, or one that closed (nothing will start). */
+  where: 'here' | 'elsewhere' | 'closed' | 'none';
+  paused: boolean;
+  paused_reason: string | null;
+  items: QueueEntryView[];
+}
+
+export const MAX_ITEMS = 50;
+const RETRY_MIN_MS = 15_000;
+const RETRY_MAX_MS = 60_000;
+const HEARTBEAT_MS = 10_000;
+const FRESH_MS = 35_000;
+/** A start refused for these: something is still going. Only these put the item back, first in line. */
+const WAIT_CODES = new Set(['busy', 'running_elsewhere']);
+/** A start refused for these would refuse every next task too: the item goes back first, and the line pauses. */
+const PAUSE_CODES = new Set(['account_changed', 'runner_problem', 'workspace_changed', 'windows', 'no_command', 'line_paused']);
+/** A run that ended for these: the next would end the same way, so the line pauses. */
+const PAUSE_REASONS = new Set(['sign_in', 'plan_limit', 'api_key', 'not_trusted', 'cleanup_uncertain']);
+/** Codes said for a task not started from the line; anything else is "other". */
+const NOT_STARTED = new Set([
+  'changed', 'owned', 'status', 'rework', 'meeting', 'no_deliverables', 'bad_row', 'cancelled_rows', 'not_pending', 'fill_file',
+  'no_template', 'format', 'format_mismatch', 'existing_work', 'not_found', 'stopped', 'task_busy', 'restarted', 'other',
+]);
+
+const QUEUE_ID = /^[0-9a-f]{32}$/;
+const TASK_ID = /^TASK-\d{4}-\d{4}$/;
+const STAMP = /^[0-9A-Za-z:.+\- ]{1,64}$/;
+const REVISION = /^[0-9a-f]{8,64}$/;
+const ACCOUNT = /^[0-9a-f]{64}$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const CODE = /^[a-z_]{1,40}$/;
+const STATES: readonly QueueState[] = ['waiting', 'starting', 'not_started'];
+const QUEUE_FILE = '.situation-board/task-queue.json';
+
+/** This dashboard process. */
+let SESSION = randomBytes(16).toString('hex');
+const lines = new Map<string, Line>();
+let disarmed = false;
+const workspaceService = new WorkspaceService();
+
+function httpError(status: number, message: string, code?: string): Error {
+  return Object.assign(new Error(message), { statusCode: status }, code ? { details: { code } } : {});
+}
+
+function lineOf(ws: string): Line {
+  let line = lines.get(ws);
+  if (!line) {
+    line = { ws, items: [], paused: false, token: 0, barrier: null, retry: null, retryMs: RETRY_MIN_MS, heartbeat: null };
+    lines.set(ws, line);
+  }
+  return line;
+}
+
+function entries(items: Array<Pick<Item, 'queue_id' | 'task_id' | 'state' | 'reason' | 'queued_at'>>): QueueEntryView[] {
+  let n = 0;
+  return items.map((i) => ({
+    queue_id: i.queue_id, task_id: i.task_id, state: i.state, queued_at: i.queued_at,
+    ...(i.reason ? { reason: i.reason } : {}),
+    position: i.state === 'not_started' ? null : ++n,
+  }));
+}
+
+function viewHere(line: Line): TaskQueueView {
+  return { where: line.items.length ? 'here' : 'none', paused: line.paused, paused_reason: line.pausedReason ?? null, items: entries(line.items) };
+}
+
+// ---- The display file: what the pages and other dashboards may know. Never a version or an account. ----
+
+interface Shown { session: string; pid: number; heartbeat_at: string; paused: boolean; paused_reason?: string; items: QueueEntryView[] }
+
+function cleanShown(value: unknown): Shown | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (typeof r['session'] !== 'string' || !QUEUE_ID.test(r['session'])) return null;
+  if (typeof r['heartbeat_at'] !== 'string' || !ISO.test(r['heartbeat_at'])) return null;
+  if (!Number.isInteger(r['pid']) || (r['pid'] as number) <= 0) return null;
+  if (typeof r['paused'] !== 'boolean' || !Array.isArray(r['items']) || r['items'].length > MAX_ITEMS) return null;
+  const items: QueueEntryView[] = [];
+  for (const raw of r['items']) {
+    if (!raw || typeof raw !== 'object') return null;
+    const i = raw as Record<string, unknown>;
+    if (typeof i['queue_id'] !== 'string' || !QUEUE_ID.test(i['queue_id'])) return null;
+    if (typeof i['task_id'] !== 'string' || !TASK_ID.test(i['task_id'])) return null;
+    if (typeof i['state'] !== 'string' || !STATES.includes(i['state'] as QueueState)) return null;
+    if (typeof i['queued_at'] !== 'string' || !ISO.test(i['queued_at'])) return null;
+    const reason = typeof i['reason'] === 'string' && NOT_STARTED.has(i['reason']) ? i['reason'] : undefined;
+    items.push({ queue_id: i['queue_id'], task_id: i['task_id'], state: i['state'] as QueueState, queued_at: i['queued_at'], ...(reason ? { reason } : {}), position: null });
+  }
+  const shown: Shown = { session: r['session'], pid: r['pid'] as number, heartbeat_at: r['heartbeat_at'], paused: r['paused'], items: entries(items) };
+  if (typeof r['paused_reason'] === 'string' && CODE.test(r['paused_reason'])) shown.paused_reason = r['paused_reason'];
+  return shown;
+}
+
+/**
+ * Whether another dashboard that is still open keeps this line: its process is there (probed, never signalled) and it
+ * refreshed the file lately. This process under another session (a restart) or a process that is gone: closed.
+ */
+function keptElsewhere(shown: Shown): boolean {
+  if (shown.pid === process.pid) return false;
+  return processAlive(shown.pid) && Date.now() - Date.parse(shown.heartbeat_at) < FRESH_MS;
+}
+
+async function shownFile(ws: string): Promise<string> {
+  return workspaceEntry(ws, path.join(ws, ...QUEUE_FILE.split('/')), true);
+}
+
+async function readShown(ws: string): Promise<Shown | null> {
+  try {
+    const file = await shownFile(ws);
+    if (!(await fsp.lstat(file)).isFile()) return null;
+    return cleanShown(JSON.parse(await fsp.readFile(file, 'utf-8')));
+  } catch {
+    return null;
+  }
+}
+
+/** Writes this dashboard's line for the pages (or removes it when empty). Best effort: the line never depends on it. */
+async function publish(line: Line): Promise<void> {
+  try {
+    const file = await shownFile(line.ws);
+    if (!line.items.length) {
+      const now = await readShown(line.ws);
+      if (now?.session === SESSION) await fsp.rm(file, { force: true });
+      return;
+    }
+    const shown: Shown = {
+      session: SESSION, pid: process.pid, heartbeat_at: new Date().toISOString(), paused: line.paused,
+      ...(line.pausedReason ? { paused_reason: line.pausedReason } : {}), items: entries(line.items),
+    };
+    await writeWorkspaceFile(line.ws, file, `${JSON.stringify(shown, null, 2)}\n`);
+  } catch { /* the pages then see less; nothing starts or stops because of it */ }
+}
+
+function keepFresh(line: Line): void {
+  if (line.items.length && !line.heartbeat) {
+    line.heartbeat = setInterval(() => void publish(line), HEARTBEAT_MS);
+    line.heartbeat.unref?.();
+  }
+  if (!line.items.length && line.heartbeat) {
+    clearInterval(line.heartbeat);
+    line.heartbeat = null;
+  }
+}
+
+function changed(line: Line): void {
+  keepFresh(line);
+  void publish(line);
+}
+
+export class TaskQueueService {
+  constructor(private readonly runs: TaskRunService = new TaskRunService()) {}
+
+  /** The line of the workspace shown: this dashboard's, or another dashboard's as its file says (read only). */
+  async get(): Promise<TaskQueueView> {
+    const ws = workspaceService.getWorkspacePath();
+    const line = lines.get(ws);
+    if (line?.items.length) return viewHere(line);
+    const shown = await readShown(ws);
+    if (!shown || shown.session === SESSION || !shown.items.length) return { where: 'none', paused: false, paused_reason: null, items: [] };
+    if (keptElsewhere(shown)) return { where: 'elsewhere', paused: shown.paused, paused_reason: shown.paused_reason ?? null, items: shown.items };
+    // The dashboard that kept it closed (a restart, too): those tasks were not started and never will be by themselves.
+    return {
+      where: 'closed', paused: true, paused_reason: 'restarted',
+      items: entries(shown.items.map((i) => ({ ...i, state: 'not_started' as const, reason: i.state === 'not_started' ? i.reason : 'restarted' }))),
+    };
+  }
+
+  /** Whether the task waits in this dashboard's line (a direct Start of it is then refused: one way in). */
+  static queued(ws: string, id: string): boolean {
+    return lines.get(ws)?.items.some((i) => i.task_id === id && i.state !== 'not_started') ?? false;
+  }
+
+  /**
+   * Adds the task to the line with the version and account the page showed. Checked like a start (eligible now, not
+   * already in line). A paused line stays paused.
+   */
+  async add(input: { task_id: unknown; seen: unknown; seen_revision: unknown; account: unknown }): Promise<TaskQueueView> {
+    if (disarmed) throw httpError(409, 'The dashboard is closing.', 'closing');
+    const ws = workspaceService.getWorkspacePath();
+    const id = typeof input.task_id === 'string' ? input.task_id : '';
+    if (!TASK_ID.test(id) || topLevelName(id) !== id) throw httpError(400, 'Invalid task id.');
+    if (typeof input.seen !== 'string' || !STAMP.test(input.seen) || typeof input.seen_revision !== 'string' || !REVISION.test(input.seen_revision)) {
+      throw httpError(400, 'Say which version of the task you saw.');
+    }
+    if (typeof input.account !== 'string' || !ACCOUNT.test(input.account)) throw httpError(400, 'Say which Claude account you saw.');
+    // A line another dashboard keeps open: one place per workspace, so this one does not start a second.
+    const shown = await readShown(ws);
+    if (shown && shown.session !== SESSION && shown.items.length && keptElsewhere(shown)) {
+      throw httpError(409, 'Another dashboard window keeps the waiting line of this workspace. Add the task there.', 'line_elsewhere');
+    }
+    await this.runs.eligibility(ws, id);
+    const line = lineOf(ws);
+    if (line.items.some((i) => i.task_id === id && i.state !== 'not_started')) throw httpError(409, 'This task is already waiting in line.', 'already_queued');
+    if (TaskRunService.going() === id) throw httpError(409, 'This task is running now.', 'already_running');
+    if (line.items.length >= MAX_ITEMS) throw httpError(409, 'The waiting line is full. Remove a task from it first.', 'queue_full');
+    line.items = line.items.filter((i) => i.task_id !== id);
+    line.items.push({
+      queue_id: randomBytes(16).toString('hex'), task_id: id, seen: input.seen, seen_revision: input.seen_revision,
+      account: input.account, queued_at: new Date().toISOString(), state: 'waiting',
+    });
+    changed(line);
+    this.wake(line);
+    return viewHere(line);
+  }
+
+  /** Start the line again after it paused (by the user or by itself). */
+  async resume(): Promise<TaskQueueView> {
+    if (disarmed) throw httpError(409, 'The dashboard is closing.', 'closing');
+    const line = lineOf(workspaceService.getWorkspacePath());
+    line.paused = false;
+    delete line.pausedReason;
+    line.token += 1;
+    line.retryMs = RETRY_MIN_MS;
+    changed(line);
+    this.wake(line);
+    return viewHere(line);
+  }
+
+  /** Pause the line: nothing new starts (a start decided just before is not launched); a run going goes on. */
+  async pause(): Promise<TaskQueueView> {
+    const line = lineOf(workspaceService.getWorkspacePath());
+    this.pauseLine(line);
+    return viewHere(line);
+  }
+
+  /** Removes one task from the line (waiting or not started; one being started right now is not launched). */
+  async remove(queueId: unknown): Promise<TaskQueueView> {
+    if (typeof queueId !== 'string' || !QUEUE_ID.test(queueId)) throw httpError(400, 'Say which task to remove from the line.');
+    const line = lineOf(workspaceService.getWorkspacePath());
+    const item = line.items.find((i) => i.queue_id === queueId);
+    if (!item) throw httpError(409, 'That task is not in the line any more. Read the page again.', 'not_queued');
+    if (item.state === 'starting') line.token += 1;
+    line.items = line.items.filter((i) => i !== item);
+    changed(line);
+    return viewHere(line);
+  }
+
+  private pauseLine(line: Line, reason?: string): void {
+    line.paused = true;
+    if (reason) line.pausedReason = reason; else delete line.pausedReason;
+    line.token += 1;
+    if (line.retry) { clearTimeout(line.retry); line.retry = null; }
+    changed(line);
+  }
+
+  /** A run this dashboard ran ended (or never launched): the line's barrier, and whether the line pauses. */
+  closed(ws: string, id: string, run: TaskRun): void {
+    const line = lines.get(ws);
+    if (!line || !line.barrier || line.barrier.id !== id || line.barrier.runId !== run.run_id) {
+      // Any run ending frees the slot: a line that waited for it moves on.
+      if (line) setImmediate(() => this.wake(line));
+      return;
+    }
+    line.barrier = null;
+    if (run.reason && PAUSE_REASONS.has(run.reason)) this.pauseLine(line, run.reason);
+    else if (run.status === 'starting' || run.status === 'running' || run.status === 'ending') this.pauseLine(line, 'uncertain');
+    setImmediate(() => this.wake(line));
+  }
+
+  /** Moves the line on if it may. */
+  wakeLine(line: Line): void { this.wake(line); }
+
+  private wake(line: Line): void {
+    if (disarmed || line.paused) return;
+    void this.dispatch(line);
+  }
+
+  private dispatching = new Set<string>();
+
+  /**
+   * Starts the next waiting task when nothing runs and the line runs. One at a time per workspace; it loops only over
+   * tasks it did not start (each then marked or the line paused), so it always ends.
+   */
+  async dispatch(line: Line): Promise<void> {
+    if (this.dispatching.has(line.ws)) return;
+    this.dispatching.add(line.ws);
+    try {
+      for (let guard = 0; guard <= MAX_ITEMS; guard++) {
+        if (disarmed || line.paused || line.barrier) return;
+        let selected: string | null = null;
+        try { selected = selectedWorkspacePath(); } catch { /* none */ }
+        if (selected !== line.ws) return;
+        if (AgentRunnerService.busy() || TaskRunService.going() !== null) return;
+        const item = line.items.find((i) => i.state === 'waiting');
+        if (!item) return;
+        item.state = 'starting';
+        const token = line.token;
+        changed(line);
+        const mayLaunch = () => !disarmed && !line.paused && line.token === token && line.items.includes(item);
+        let outcome: { started: string } | { code: string };
+        try {
+          const run = await withWorkspacePath(line.ws, () => this.runs.start(item.task_id, { seen: item.seen, seenRevision: item.seen_revision, account: item.account, mayLaunch }));
+          outcome = { started: run.run_id };
+        } catch (err) {
+          // A start that throws after its launch is still a run: the runner keeps it as going until it ends.
+          const d = (err as { details?: { code?: unknown } }).details;
+          outcome = TaskRunService.going() === item.task_id ? { started: '' } : { code: typeof d?.code === 'string' && CODE.test(d.code) ? d.code : 'other' };
+        }
+        if ('started' in outcome) {
+          // Out of the line; nothing else starts from it until this run has ended.
+          line.barrier = { id: item.task_id, runId: outcome.started || (TaskRunService.runIdOf(item.task_id) ?? '') };
+          line.items = line.items.filter((i) => i !== item);
+          line.retryMs = RETRY_MIN_MS;
+          changed(line);
+          return;
+        }
+        const code = outcome.code;
+        if (!line.items.includes(item)) continue; // removed while it was being started: never launched
+        if (WAIT_CODES.has(code)) {
+          item.state = 'waiting';
+          changed(line);
+          this.retryLater(line, code === 'running_elsewhere');
+          return;
+        }
+        if (PAUSE_CODES.has(code)) {
+          item.state = 'waiting';
+          if (code !== 'line_paused') this.pauseLine(line, code); else changed(line);
+          return;
+        }
+        item.state = 'not_started';
+        item.reason = code === 'task_owned' ? 'owned' : NOT_STARTED.has(code) ? code : 'other';
+        changed(line);
+      }
+    } finally {
+      this.dispatching.delete(line.ws);
+    }
+  }
+
+  /** Tried again later: after the slot frees (a run ends) or, for a run elsewhere, on a timer that slows down. */
+  private retryLater(line: Line, elsewhere: boolean): void {
+    if (!elsewhere || line.retry) return;
+    line.retry = setTimeout(() => { line.retry = null; this.wake(line); }, line.retryMs);
+    line.retry.unref?.();
+    line.retryMs = Math.min(line.retryMs * 2, RETRY_MAX_MS);
+  }
+}
+
+/** For tests: a fresh process, as after a restart (this process's lines are forgotten). */
+export function restartForTests(): void {
+  for (const line of lines.values()) {
+    if (line.retry) clearTimeout(line.retry);
+    if (line.heartbeat) clearInterval(line.heartbeat);
+  }
+  lines.clear();
+  SESSION = randomBytes(16).toString('hex');
+  disarmed = false;
+}
+
+/**
+ * The service whose line moves on when a run ends: registered by the server's routes (and by tests with their own
+ * runner). None registered: nothing is started from a line.
+ */
+let mover: TaskQueueService | null = null;
+export function setQueueMover(service: TaskQueueService | null): void { mover = service; }
+
+onTaskRunClosed((ws, id, run) => { mover?.closed(ws, id, run); });
+// Shutdown: no new start from any line, before anything is stopped.
+onBeforeTaskRunStop(() => {
+  disarmed = true;
+  for (const line of lines.values()) {
+    line.token += 1;
+    if (line.retry) clearTimeout(line.retry);
+    line.retry = null;
+  }
+});
+// Anything about runs changed (an analysis or apply ending frees the slot too): a waiting line looks again. Cheap: it
+// returns at once while anything runs, while paused, or while the run it started has not ended.
+runEvents.on('change', (ws: unknown) => {
+  const line = typeof ws === 'string' ? lines.get(ws) : undefined;
+  if (line && mover && line.items.some((i) => i.state === 'waiting')) { const m = mover; setImmediate(() => m.wakeLine(line)); }
+});

@@ -1,6 +1,7 @@
 import { Express } from 'express';
 import { WorkspaceService, withWorkspacePath } from '../services/workspace';
 import tasksRouter from './tasks';
+import taskQueueRouter from './taskQueue';
 import stakeholdersRouter from './stakeholders';
 import contextRouter from './context';
 import contextUpdatesRouter from './contextUpdates';
@@ -52,6 +53,7 @@ export function registerRoutes(app: Express): void {
     next();
   });
   app.use('/api/tasks', tasksRouter);
+  app.use('/api/task-queue', taskQueueRouter);
   app.use('/api/stakeholders', stakeholdersRouter);
   app.use('/api/context', contextRouter);
   app.use('/api/context-updates', contextUpdatesRouter);

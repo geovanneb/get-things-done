@@ -11,6 +11,8 @@ import type { RunnerStatus } from '@/types';
 import type { TaskRunState, TaskRunView } from '@/utils/taskRun';
 import { reasonKey, refusalKey, stepKey, unfinished, notEligibleKey, QUIET_MS } from '@/utils/taskRun';
 import { formatDate } from '@/utils/format';
+import type { QueueEntry, TaskQueueView } from '@/utils/taskQueue';
+import { joinsLine, notStartedKey, pausedKey, queueRefusalKey } from '@/utils/taskQueue';
 
 const POLL_MS = 3000;
 
@@ -38,17 +40,25 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
   const { data: runner } = useApi<RunnerStatus>('/api/runner');
   const [state, setState] = React.useState<TaskRunState | null>(null);
   const [failed, setFailed] = React.useState(false);
-  const [busy, setBusy] = React.useState<'start' | 'stop' | null>(null);
+  const [busy, setBusy] = React.useState<'start' | 'stop' | 'line' | null>(null);
+  // The waiting line (#585 part 5b): where this task is in it, if it is.
+  const [line, setLine] = React.useState<TaskQueueView | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const run = state?.run ?? null;
   const going = unfinished(run);
+  const mine: QueueEntry | null = line?.items.find((i) => i.task_id === taskId) ?? null;
+  const inLine = !!mine && mine.state !== 'not_started' && !going;
   // The page passes a new function each render: kept in a ref, so reading never re-runs because of it.
   const changed = React.useRef(onChanged);
   changed.current = onChanged;
 
   const read = React.useCallback(async () => {
     try {
-      const next = await apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace);
+      const [next, queue] = await Promise.all([
+        apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace),
+        apiGet<TaskQueueView>('/api/task-queue', workspace).catch(() => null),
+      ]);
+      setLine(queue);
       setState((old) => {
         // An earlier run going in this page ended: the task and its owner changed too.
         if (unfinished(old?.run ?? null) && !unfinished(next.run)) queueMicrotask(() => changed.current());
@@ -67,13 +77,13 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
     const poll = setInterval(() => void read(), 1000);
     return () => clearInterval(poll);
   }, [busy, read]);
-  // While a run goes: checked one request at a time, and the clock ticks.
+  // While a run goes (or the task waits in line): checked one request at a time, and the clock ticks.
   React.useEffect(() => {
-    if (!going) return;
+    if (!going && !inLine) return;
     const poll = setInterval(() => void read(), POLL_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => { clearInterval(poll); clearInterval(tick); };
-  }, [going, read]);
+  }, [going, inLine, read]);
 
   const label = runner?.label ?? 'Claude Code';
   const runnerProblem = runner && runner.problems.length ? runner.problems[0]!.message : null;
@@ -85,9 +95,42 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
       await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/run`, { seen, seen_revision: revision, account: runner.account_fingerprint }, workspace);
       changed.current();
     } catch (err) {
-      const key = refusalKey((err as { code?: unknown }).code);
+      const code = (err as { code?: unknown }).code;
+      // Another run is going: the task waits in line instead, in the same click.
+      if (joinsLine(code)) {
+        await addToLine();
+        return;
+      }
+      const key = refusalKey(code);
       if (key) notify.error(new Error(t(key)), t('taskRun.couldNotStart'));
       else notify.error(err, t('taskRun.couldNotStart'));
+    } finally {
+      setBusy(null);
+      void read();
+    }
+  };
+  const addToLine = async () => {
+    if (!seen || !revision || !runner?.account_fingerprint) return;
+    try {
+      const view = await apiPost<TaskQueueView>('/api/task-queue', { task_id: taskId, seen, seen_revision: revision, account: runner.account_fingerprint }, workspace);
+      setLine(view);
+      const position = view.items.find((i) => i.task_id === taskId)?.position ?? 1;
+      notify.info(t('taskQueue.added', { position }));
+    } catch (err) {
+      const code = (err as { code?: unknown }).code;
+      const key = queueRefusalKey(code) ?? (typeof code === 'string' ? (refusalKey(code) ?? notEligibleKey(code)) : null);
+      if (key) notify.error(new Error(t(key)), t('taskQueue.couldNotAdd'));
+      else notify.error(err, t('taskQueue.couldNotAdd'));
+    }
+  };
+  const changeLine = async (pathname: string, body?: Record<string, unknown>) => {
+    setBusy('line');
+    try {
+      setLine(await apiPost<TaskQueueView>(`/api/task-queue/${pathname}`, body, workspace));
+    } catch (err) {
+      const key = queueRefusalKey((err as { code?: unknown }).code);
+      if (key) notify.error(new Error(t(key)), t('taskQueue.couldNotChange'));
+      else notify.error(err, t('taskQueue.couldNotChange'));
     } finally {
       setBusy(null);
       void read();
@@ -116,12 +159,23 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
 
   if (going && run) return <Going run={run} label={label} now={now} stopping={busy === 'stop'} onStop={() => void stop()} />;
 
+  if (inLine && mine && line) {
+    return <InLine entry={mine} line={line} busy={busy === 'line'} onChange={(p, b) => void changeLine(p, b)} />;
+  }
+
   const eligible = state.eligible.ok && !runnerProblem;
   const reason = !state.eligible.ok
     ? (state.eligible.code === 'format' ? t('taskRun.no.format', { format: state.eligible.format ?? '' }) : t(notEligibleKey(state.eligible.code)))
     : runnerProblem;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
+      {mine && mine.state === 'not_started' && (
+        <Notice tone="warning" action={line?.where === 'here' ? (
+          <Button size="sm" variant="secondary" loading={busy === 'line'} onClick={() => void changeLine('remove', { queue_id: mine.queue_id })}>{t('taskQueue.remove')}</Button>
+        ) : undefined}>
+          {t('taskQueue.notStartedTitle')} {t(notStartedKey(mine.reason))}
+        </Notice>
+      )}
       {run && <Ended run={run} />}
       {eligible ? (
         <>
@@ -145,6 +199,32 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
           {reason && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}>{reason}</p>}
           {manual}
         </>
+      )}
+    </div>
+  );
+}
+
+/** The task waits in line: its number, Remove, and the line's pause state with its action. */
+function InLine({ entry, line, busy, onChange }: {
+  entry: QueueEntry; line: TaskQueueView; busy: boolean; onChange: (path: string, body?: Record<string, unknown>) => void;
+}) {
+  const { t } = useLanguage();
+  const here = line.where === 'here';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
+      <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', overflowWrap: 'anywhere' }}>
+        {!here ? t('taskQueue.elsewhere') : entry.state === 'starting' ? t('taskQueue.starting') : t('taskQueue.waiting', { position: entry.position ?? 1 })}
+      </p>
+      {here && line.paused && (
+        <Notice tone="warning" action={<Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('resume')}>{t('taskQueue.resume')}</Button>}>
+          {t(pausedKey(line.paused_reason))}
+        </Notice>
+      )}
+      {here && entry.state === 'waiting' && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          <Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('remove', { queue_id: entry.queue_id })}>{t('taskQueue.remove')}</Button>
+          {!line.paused && <Button size="sm" variant="ghost" disabled={busy} onClick={() => onChange('pause')}>{t('taskQueue.pause')}</Button>}
+        </div>
       )}
     </div>
   );

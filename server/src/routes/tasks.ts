@@ -9,6 +9,7 @@ import { checkTaskMeetings, refreshTaskMeetings } from '../services/meetingSourc
 import { pinTaskMeetings } from '../services/taskMeetingPins';
 import { checkTaskOutputs } from '../services/outputCheck';
 import { TaskRunService } from '../services/taskRunner';
+import { TaskQueueService } from '../services/taskQueue';
 import { WorkspaceService } from '../services/workspace';
 import { actionNotice } from '../services/meetingActionNotice';
 import { utf8FileNames } from '../utils/uploadNames';
@@ -171,6 +172,10 @@ function runRefusal(err: unknown): never {
 // POST /api/tasks/:id/run  { seen, seen_revision, account }  starts the task's background run
 router.post('/:id/run', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
+  // One way in: a task waiting in this dashboard's line starts from the line (or is removed from it first).
+  if (TaskQueueService.queued(workspaces.getWorkspacePath(), param(req, 'id'))) {
+    throw Object.assign(new Error('This task is waiting in line. Remove it from the line to start it now.'), { statusCode: 409, details: { code: 'already_queued' } });
+  }
   const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'] }).catch(runRefusal);
   res.status(201).json(run);
 });

@@ -83,6 +83,14 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 let going: Going | null = null;
 const workspaceService = new WorkspaceService();
 
+/** Told when a run is closed (its end handled, or proven never launched), before the slot is freed: the waiting line. */
+type ClosedListener = (workspace: string, id: string, run: TaskRun) => void;
+const closedListeners: ClosedListener[] = [];
+export function onTaskRunClosed(fn: ClosedListener): void { closedListeners.push(fn); }
+/** Called first at shutdown, before anything is stopped: the waiting line stops starting tasks. */
+let beforeStop: (() => void) | null = null;
+export function onBeforeTaskRunStop(fn: () => void): void { beforeStop = fn; }
+
 function httpError(status: number, message: string, code?: string, extra?: Record<string, unknown>): Error {
   return Object.assign(new Error(message), { statusCode: status }, code ? { details: { code, ...extra } } : {});
 }
@@ -142,6 +150,11 @@ export class TaskRunService {
   /** For tests: whether a task run holds the slot here. */
   static going(): string | null {
     return going ? going.id : null;
+  }
+
+  /** The run id of the task's run going here, if it is the one going. */
+  static runIdOf(id: string): string | null {
+    return going && going.id === id ? going.run.run_id : null;
   }
 
   /**
@@ -233,7 +246,7 @@ export class TaskRunService {
    * Starts the task's run. `seen` / `seenRevision`: the version the page showed; `account`: the runner account the page
    * showed (its fingerprint). Refused (409, with a code) when anything differs or the task cannot run in the background.
    */
-  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown }): Promise<TaskRunView> {
+  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown; mayLaunch?: () => boolean }): Promise<TaskRunView> {
     if (typeof input.seen !== 'string' || typeof input.seenRevision !== 'string' || !input.seenRevision) {
       throw httpError(400, 'Say which version of the task you saw.');
     }
@@ -297,6 +310,8 @@ export class TaskRunService {
           try { selected = selectedWorkspacePath(); } catch { /* none */ }
           if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
           if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+          // Started from the waiting line: the line must still want it, decided here with nothing awaited before launch.
+          if (input.mayLaunch && !input.mayLaunch()) throw httpError(409, 'The waiting line was paused.', 'line_paused');
           current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
             undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
           return current.handle;
@@ -377,6 +392,7 @@ export class TaskRunService {
 
   /** Ends the run at shutdown and waits (bounded) for its record. */
   static async stopRunning(): Promise<void> {
+    beforeStop?.();
     const current = going;
     if (!current) return;
     current.stopRequested ??= 'shutdown';
@@ -493,6 +509,9 @@ export class TaskRunService {
     // Not confirmed gone: this dashboard keeps knowing it, so resuming the task stays refused until it stops.
     if (cleanupConfirmed && localTaskRuns.get(localKey(current.workspace, current.id)) === current.run.run_id) localTaskRuns.delete(localKey(current.workspace, current.id));
     if (going === current) going = null;
+    for (const fn of closedListeners) {
+      try { fn(current.workspace, current.id, current.run); } catch { /* a listener never blocks the release */ }
+    }
     current.resolveDone();
     runEvents.emit('change', current.workspace);
     freeTaskSlot();
