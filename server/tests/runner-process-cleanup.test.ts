@@ -7,6 +7,15 @@ import { ClaudeCodeAdapter, launch, stopTree, type RunOutcome } from '../src/ser
 
 const posix = { skip: process.platform === 'win32' };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
+/**
+ * Whether the test's child is still there; if so it is ended at once, right after being seen alive, so a failing test
+ * leaves nothing behind. Never signalled later from a stored pid, which another process may have taken by then.
+ */
+const leftOver = (pid: number) => {
+  if (!alive(pid)) return false;
+  try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+  return true;
+};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function folder(t: { after: (fn: () => Promise<void> | void) => void }): Promise<string> {
@@ -45,9 +54,8 @@ test('Stop does not end with the parent: a child that ignores the polite request
   await fsp.writeFile(script, parentScript(pidFile, `process.on('SIGTERM', () => process.exit(0)); setTimeout(() => {}, 60000);`));
   const parent = launch(process.execPath, [script], dir, process.env);
   const pid = await childPid(pidFile);
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
   await stopTree(parent);
-  assert.equal(alive(pid), false, 'the child is gone when Stop returns');
+  assert.equal(leftOver(pid), false, 'the child is gone when Stop returns');
 });
 
 test('a run is reported ended only once everything it started is gone, also when the main process ends on its own', posix, async (t) => {
@@ -62,7 +70,6 @@ ${parentScript(pidFile, `setTimeout(() => { process.stdout.write(JSON.stringify(
     new ClaudeCodeAdapter(() => bin).start(dir, '/gtd-context-analyze CU-2026-0001', (o) => resolve({ o, childAlive: pid ? alive(pid) : true }));
     void childPid(pidFile).then((p) => { pid = p; });
   });
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
   assert.equal(outcome.o.exit_code, 0);
-  assert.equal(outcome.childAlive, false, 'nothing the run started is left when it is reported ended');
+  assert.equal(outcome.childAlive && leftOver(pid), false, 'nothing the run started is left when it is reported ended');
 });

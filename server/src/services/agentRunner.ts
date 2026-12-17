@@ -413,7 +413,10 @@ const gone = (child: ChildProcess) => child.exitCode !== null || child.signalCod
 
 /**
  * Whether anything the process started is still there. On macOS and Linux its whole process group (children stay in
- * it after the main process exits); on Windows only the main process can be checked.
+ * it after the main process exits); on Windows only the main process can be checked. Known limits: a descendant that
+ * moves into a process group of its own (setsid, detached), and on Windows any child that outlives the main process,
+ * cannot be found this way; following them would need a job object or tracking pids, which risks signalling a process
+ * the run did not start.
  */
 export function treeAlive(child: ChildProcess): boolean {
   if (!child.pid) return false;
