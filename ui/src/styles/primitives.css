@@ -147,6 +147,11 @@
 .gtd-btn--md { height: var(--control-height-md); padding: 0 14px; font-size: var(--text-base); }
 .gtd-btn--lg { height: var(--control-height-lg); padding: 0 18px; font-size: var(--text-md); }
 .gtd-btn--block { width: 100%; }
+/* A label of any length (a person's name in it) wraps inside the button instead of running past its container. */
+.gtd-btn--wrap { white-space: normal; overflow-wrap: anywhere; text-align: start; line-height: var(--leading-tight); height: auto; max-width: 100%; flex-shrink: 1; padding-top: 4px; padding-bottom: 4px; }
+.gtd-btn--wrap.gtd-btn--sm { min-height: var(--control-height-sm); }
+.gtd-btn--wrap.gtd-btn--md { min-height: var(--control-height-md); }
+.gtd-btn--wrap.gtd-btn--lg { min-height: var(--control-height-lg); }
 
 .gtd-btn--primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-text-on-accent); }
 .gtd-btn--primary:hover:not(:disabled) { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
