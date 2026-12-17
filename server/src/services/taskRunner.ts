@@ -17,7 +17,7 @@ import {
   type TaskRun, type TaskRunFinding, type TaskRunReason,
 } from './taskRunRecord';
 import { topLevelName, workspaceEntry } from '../utils/files';
-import { acquireLease, releaseLease, setLeasePid } from './runSlotLease';
+import { acquireLease, launchUnderLease, releaseLease } from './runSlotLease';
 
 /**
  * Runs a task from the dashboard in the background (#585 part 5): the installed Claude Code runs the workspace's own
@@ -287,21 +287,22 @@ export class TaskRunService {
         // The intent, before the launch: a crash from here on still leaves a record that blocks a second writer.
         current.run = await writeTaskRun(ws, { ...current.run, heartbeat_at: new Date().toISOString() });
         await writeRunnerSettings(ws);
-        // The last checks, right before the launch: the selection (another tab may have opened another workspace)
-        // and Stop. Nothing awaits between them and the launch.
-        let selected: string | null = null;
-        try { selected = selectedWorkspacePath(); } catch { /* none */ }
-        if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
-        if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
-        current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
-          undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
+        // The launch, under the workspace lease: the lease must still be ours, and the last checks (the selection,
+        // Stop) run right before it with nothing awaited in between; its process goes into the lease at once.
+        current.handle = await launchUnderLease(ws, () => {
+          let selected: string | null = null;
+          try { selected = selectedWorkspacePath(); } catch { /* none */ }
+          if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
+          if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+          return this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
+            undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
+        }, (h) => h.pid ?? null);
         current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
         current.heartbeat.unref?.();
-        // Its process, saved at once in the record and the lease: a restart and other dashboards then find it (probed,
-        // never signalled). If that cannot be saved, the run is stopped rather than left untraceable.
+        // Its process in the run record too: a restart then finds it (probed, never signalled). If that cannot be
+        // saved, the run is stopped rather than left untraceable.
         const pid = current.handle.pid ?? null;
         try {
-          await setLeasePid(ws, pid);
           if (current.run.status === 'starting') {
             current.run = { ...current.run, status: 'running', pid };
             await writeTaskRun(ws, current.run);

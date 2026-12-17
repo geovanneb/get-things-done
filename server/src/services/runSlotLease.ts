@@ -114,15 +114,24 @@ async function beat(ws: string): Promise<void> {
   }).catch(() => {});
 }
 
-/** Records the run's process in the lease, right after launch: a restart probes it (never signals it). */
-export async function setLeasePid(ws: string, pid: number | null): Promise<void> {
+/**
+ * Launches under the lease: under the shared lock, the lease must still be this dashboard's (one paused for long can
+ * have had it taken over, rightly, by another dashboard), then `launch` runs (synchronously, so nothing changes in
+ * between) and the run's process is written into the lease before the lock is let go. A displaced launch is refused
+ * (409 `lease_lost`) before `launch` is called.
+ */
+export async function launchUnderLease<T>(ws: string, launch: () => T, pidOf: (launched: T) => number | null): Promise<T> {
   const held = mine.get(ws);
-  if (!held) return;
-  held.lease = { ...held.lease, pid, heartbeat_at: new Date().toISOString() };
-  await underLock(ws, async () => {
+  if (!held) throw Object.assign(new Error('This dashboard no longer holds the run lease. Start it again.'), { statusCode: 409, details: { code: 'lease_lost' } });
+  return underLock(ws, async () => {
     const now = await readLease(ws);
-    if (now.state === 'ok' && now.lease.lease_id === held.lease.lease_id) await writeLease(ws, held.lease);
-    else throw new Error('The run lease is no longer this dashboard\'s.');
+    if (now.state !== 'ok' || now.lease.lease_id !== held.lease.lease_id) {
+      throw Object.assign(new Error('Another dashboard started a run here meanwhile. Wait for it to end, then start again.'), { statusCode: 409, details: { code: 'lease_lost' } });
+    }
+    const launched = launch();
+    held.lease = { ...held.lease, pid: pidOf(launched), heartbeat_at: new Date().toISOString() };
+    await writeLease(ws, held.lease);
+    return launched;
   });
 }
 

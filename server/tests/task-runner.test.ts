@@ -438,3 +438,28 @@ test('a background claim whose run record is missing is never resumed past (it m
   const owner = await writeOwner(ws, ID, 'claude-code', 'background', new Date(), 'f'.repeat(32));
   await assert.rejects(new TaskService().releaseTask(ID, owner.owner_id, true), (err: Error & { details?: { code?: string } }) => err.details?.code === 'task_run_unreadable');
 });
+
+test('a dashboard whose lease another took over meanwhile never launches (task and analysis)', posix, async (t) => {
+  const ws = await workspace(t);
+  const cu = path.join(ws, 'context-updates', 'CU-2026-0001');
+  await fsp.mkdir(path.join(cu, 'materials'), { recursive: true });
+  await fsp.writeFile(path.join(cu, 'update.md'), stringifyMarkdown('', { id: 'CU-2026-0001', status: 'ready', title: 'Fictional', source_date: '2026-10-28', created_at: '2026-10-28T00:00:00.000Z' }));
+  const file = path.join(ws, '.situation-board', 'run-slot.json');
+  // While this dashboard checks the runner (after it took the lease), another one takes the lease over.
+  const takeOver = async () => {
+    await fsp.writeFile(file, JSON.stringify({ holder: 'TASK-2026-0002', lease_id: 'b'.repeat(32), heartbeat_at: new Date().toISOString(), pid: null }));
+  };
+  const fake = fakeAdapter({ beforeStatus: takeOver });
+  await assert.rejects(new TaskRunService(fake.adapter).start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'lease_lost');
+  assert.equal(fake.runs.length, 0, 'the task never launched');
+  assert.deepEqual(await readOwner(ws, ID), { state: 'free' }, 'its claim removed');
+  assert.equal(JSON.parse(await fsp.readFile(file, 'utf-8')).holder, 'TASK-2026-0002', 'the other dashboard keeps its lease');
+  assert.ok(await idle());
+
+  await fsp.unlink(file);
+  const fake2 = fakeAdapter({ beforeStatus: takeOver });
+  await assert.rejects(new AgentRunnerService(fake2.adapter).startAnalysis('CU-2026-0001'), /Another dashboard started a run here/);
+  assert.equal(fake2.runs.length, 0, 'the analysis never launched');
+  assert.equal(JSON.parse(await fsp.readFile(file, 'utf-8')).holder, 'TASK-2026-0002');
+  assert.ok(await idle());
+});

@@ -13,7 +13,7 @@ import { GATE_TOOL, readGateLog, removeApprovalGate, writeApprovalGate, type App
 import { processAlive, setAnalysisRunning } from './runState';
 import { refuseWhileUpdating } from './appActivity';
 import { stepsFromMessage, type RunStep } from './runSteps';
-import { acquireLease, releaseLease, setLeasePid } from './runSlotLease';
+import { acquireLease, launchUnderLease, releaseLease } from './runSlotLease';
 import { parseMarkdown } from '../utils/markdown';
 import { part, said, type SaidPart } from '../i18n/said';
 
@@ -1076,19 +1076,18 @@ export class AgentRunnerService {
         return current.run;
       }
       const prompt = command === 'analyze' ? `/gtd-context-analyze ${uid}` : `/gtd-context-apply ${uid}`;
-      current.handle = this.adapter.start(workspace, prompt, (outcome) => {
+      // Under the workspace lease (#585): it must still be ours, and the process goes into it at once.
+      current.handle = await launchUnderLease(workspace, () => this.adapter.start(workspace, prompt, (outcome) => {
         void this.finish(current, { ...outcome, stopped: outcome.stopped ?? current.stopRequested ?? undefined });
       }, gate, (step) => {
         if (current.terminal) return;
         current.stepCount += 1;
         current.steps = [...current.steps.slice(1 - KEEP_STEPS), step];
-      }, check.launch_key);
+      }, check.launch_key), (h) => h.pid);
       if (!current.terminal) {
         current.run = { ...current.run, pid: current.handle.pid };
         await this.record(current).catch(() => {});
       }
-      // The process in the lease, for other dashboards and a restart; a lease that cannot say it ends the run.
-      await setLeasePid(workspace, current.handle.pid).catch(() => { current.stopRequested ??= 'cancelled'; });
       // Stop or shutdown asked for while the process was starting: end it now.
       if (current.stopRequested) void current.handle.stop(current.stopRequested);
     } catch (err) {
