@@ -308,13 +308,14 @@ test('a run another dashboard keeps fresh, for any task, blocks a start here', p
 
 test('Stop while the start is being checked: it never launches and nothing stays claimed', posix, async (t) => {
   const ws = await workspace(t);
-  let service!: TaskRunService;
+  const holder: { service?: TaskRunService } = {};
   const fake = fakeAdapter({ beforeStatus: async () => {
-    const view = await service.get(ID);
-    void service.cancel(ID, view!.run_id).catch(() => {});
+    const view = await holder.service!.get(ID);
+    void holder.service!.cancel(ID, view!.run_id).catch(() => {});
     await new Promise((r) => setTimeout(r, 50));
   } });
-  service = new TaskRunService(fake.adapter);
+  const service = new TaskRunService(fake.adapter);
+  holder.service = service;
   await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'stopped');
   assert.equal(fake.runs.length, 0, 'never launched');
   assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
