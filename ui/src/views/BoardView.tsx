@@ -54,6 +54,9 @@ function DueDateChip({ dueDate }: { dueDate?: string }) {
 /* ---- Stakeholder avatars ------------------------------------------ */
 // Task cards only carry stakeholder refs (STK-0001…). The board loads the stakeholders once and
 // shares them here, so avatars show the person's initials and name instead of "S" for "STK-…".
+/** Tasks with a deck in team review now (#578), for the card badge. */
+const InTeamReview = createContext<ReadonlySet<string>>(new Set());
+
 const StakeholderLookup = createContext<Map<string, Stakeholder>>(new Map());
 
 function StakeholderAvatars({ refs, max = 3 }: { refs: Task['stakeholders']; max?: number }) {
@@ -155,6 +158,7 @@ function AgentWorkingIndicator({ task }: { task: Task }) {
 /* ---- Task card (Kanban) ------------------------------------------- */
 
 function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
+  const inTeamReview = useContext(InTeamReview).has(task.id);
   const { t } = useLanguage();
   const { showTaskIds } = useAppState();
   return (
@@ -245,6 +249,11 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
         {task.waiting && (
           <span title={t('taskWaiting.cardTitle', { for: task.waiting.for })}>
             <Badge size="sm" variant="info">{t('taskWaiting.cardBadge')}</Badge>
+          </span>
+        )}
+        {inTeamReview && (
+          <span title={t('teamReview.cardTitle')}>
+            <Badge size="sm" variant="success">{t('teamReview.cardBadge')}</Badge>
           </span>
         )}
         <AgeChip createdAt={task.created_at} />
@@ -440,6 +449,9 @@ export default function BoardView() {
   const { data, loading, refetch } = useApi<Task[]>('/api/tasks', [tasksVersion]);
   const stakeholdersVersion = useDataVersion('stakeholders');
   const { data: stakeholders } = useApi<Stakeholder[]>('/api/stakeholders', [stakeholdersVersion]);
+  // A failed read leaves the badge off: it is a hint, never needed to work.
+  const { data: teamReviews } = useApi<{ task: string; status: string }[]>('/api/tasks/team-reviews', [tasksVersion]);
+  const inTeamReview = useMemo(() => new Set((teamReviews ?? []).filter((r) => r.status === 'open').map((r) => r.task)), [teamReviews]);
   const stakeholderLookup = useMemo(
     () => new Map((stakeholders ?? []).map((s) => [s.id, s] as const)),
     [stakeholders],
@@ -497,6 +509,7 @@ export default function BoardView() {
   const priorities: PriorityFilter[] = ['all', 'critical', 'high', 'medium', 'low'];
 
   return (
+    <InTeamReview.Provider value={inTeamReview}>
     <StakeholderLookup.Provider value={stakeholderLookup}>
     <Page width="full" flush style={{ overflow: 'hidden' }}>
       <Tabs label={t('board.boardViews')} value={tab} onChange={setTab} idPrefix="board"
@@ -592,5 +605,6 @@ export default function BoardView() {
     </Page>
     <Outlet context={{ refetchTasks: refetch }} />
     </StakeholderLookup.Provider>
+    </InTeamReview.Provider>
   );
 }

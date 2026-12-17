@@ -22,6 +22,28 @@ export function serverText(text: string | null | undefined) {
   if (words) return tr('server.noWordsFound', { name: words[1] });
   const untested = /^(.+) has not passed its speed test on this computer yet: run Test speed for it in Settings > Transcription, then try again\.$/.exec(text);
   if (untested) return tr('server.untestedGpu', { name: untested[1] });
+  const deck = /^The deck could not be (?:converted|read): (.+)\.$/.exec(text);
+  if (deck) return tr('server.deckProblem', { detail: deck[1] });
+  // Team review: what a converted deck shows differently, slide by slide.
+  const slide = /^slide (\d+): (.+)$/.exec(text);
+  if (slide) {
+    const [, n, what] = slide;
+    if (what === 'a numbered list is shown with bullets') return tr('server.slide.numbered', { slide: n });
+    if (what === 'vertical text is shown horizontally') return tr('server.slide.vertical', { slide: n });
+    if (what === 'a gradient fill is shown as its first colour') return tr('server.slide.gradient', { slide: n });
+    if (what === "a picture's crop is not applied") return tr('server.slide.crop', { slide: n });
+    if (what === 'shapes grouped more than 32 levels deep are left out') return tr('server.slide.deep', { slide: n });
+    const shape = /^a "(.*)" shape is drawn as a rectangle$/.exec(what!);
+    if (shape) return tr('server.slide.shape', { slide: n, shape: shape[1] });
+    const picture = /^a picture in (\S+) format is shown as an empty box \(convert it to PNG to keep it\)$/.exec(what!);
+    if (picture) return tr('server.slide.picture', { slide: n, format: picture[1] });
+    const placeholder = /^a (chart|SmartArt|object) is shown as a placeholder box$/.exec(what!);
+    if (placeholder) return tr('server.slide.placeholder', { slide: n, kind: placeholder[1] });
+    const crowded = /^(\d+) items; the editor may not show more than 24 in one slide$/.exec(what!);
+    if (crowded) return tr('server.slide.crowded', { slide: n, count: crowded[1] });
+  }
+  const more = /^and (\d+) more differences$/.exec(text);
+  if (more) return tr('server.slide.more', { count: more[1] });
   const duplicate = /^This file is already in the update, as (.+)$/.exec(text);
   if (duplicate) return tr('server.duplicateMaterial', { name: duplicate[1] });
   return text;

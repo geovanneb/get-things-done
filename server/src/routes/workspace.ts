@@ -1,5 +1,6 @@
 import { assistantCommand, promptArgs } from '../utils/assistantCommand';
-import { parseAssistantRequest, requestText, type AssistantRequest } from '../utils/assistantRequest';
+import { parseAssistantRequest, requestText, REVIEW_REQUESTS, type AssistantRequest } from '../utils/assistantRequest';
+import { teamReviewState } from '../services/teamReviewService';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { beginStart } from '../services/appActivity';
@@ -40,6 +41,11 @@ export function workspaceAssistants(workspacePath: string): AiTool[] {
   const found = detectAiTools(workspacePath);
   const ordered = ASSISTANTS.filter((tool) => found.includes(tool));
   return ordered.length ? ordered : ['claude-code'];
+}
+
+/** Whether the workspace is set up for Claude Code: its instruction files are there, not only the default. */
+export function hasClaudeCode(workspacePath: string): boolean {
+  return detectAiTools(workspacePath).includes('claude-code');
 }
 
 /** Wrap a string as a single-quoted POSIX shell argument. */
@@ -90,6 +96,7 @@ export function windowsTerminalLaunch(workspacePath: string, program: string, ar
  * from the request body, so only an ID the workspace already holds can reach a command line.
  */
 export async function requestTarget(workspacePath: string, request: AssistantRequest, id: string): Promise<string | null> {
+  if (REVIEW_REQUESTS.includes(request)) return (await reviewTarget(workspacePath, request, id)).target ?? null;
   const folder = request === 'task' ? path.join(workspacePath, 'tasks', 'active') : path.join(workspacePath, 'context-updates');
   try {
     const entries = await fsp.readdir(folder, { withFileTypes: true });
@@ -97,6 +104,36 @@ export async function requestTarget(workspacePath: string, request: AssistantReq
   } catch {
     return null;
   }
+}
+
+/**
+ * A team review request's target, checked against the workspace: an active task, its deliverable, and a review in the
+ * state the request needs (prepared for `review-open`, ready for `review-pull`). The IDs come back as read from disk.
+ * Otherwise the reason, in plain words, and the status to answer with.
+ */
+export async function reviewTarget(workspacePath: string, request: AssistantRequest, id: string): Promise<{ target?: string; status?: number; error?: string }> {
+  const [taskId = '', deliverableId = ''] = id.split(' ');
+  const task = await requestTarget(workspacePath, 'task', taskId);
+  if (!task) return { status: 404, error: 'No active task with this ID in the open workspace.' };
+  let state;
+  try {
+    state = await teamReviewState(task, deliverableId);
+  } catch (err) {
+    const status = (err as { statusCode?: number }).statusCode;
+    return { status: status && status < 500 ? status : 500, error: (err as Error).message };
+  }
+  if (state.unavailable) return { status: 409, error: state.unavailable };
+  const review = state.review;
+  if (request === 'review-open' && review?.status !== 'converted') {
+    return { status: 409, error: review?.status === 'open' ? 'This deck is already in team review.' : 'Prepare the deck for team review first.' };
+  }
+  if (request === 'review-open' && review?.source_changed) {
+    return { status: 409, error: 'The deck changed since it was prepared. Prepare it for team review again.' };
+  }
+  if (request === 'review-pull' && !review?.ready_for_feedback) {
+    return { status: 409, error: 'This deck has no team review to bring feedback back from yet.' };
+  }
+  return { target: `${task} ${deliverableId}` };
 }
 
 /**
@@ -201,7 +238,9 @@ router.get('/', async (req: Request, res: Response) => {
   const config = workspaceService.getWorkspaceConfig();
   const git_enabled = await gitService.isGitRepo();
   const git_installed = await gitService.isInstalled();
-  res.json({ ...config, git_enabled, git_installed, app_version: getAppVersion(), ai_tools: workspaceAssistants(workspaceService.getWorkspacePath()) });
+  const workspacePath = workspaceService.getWorkspacePath();
+  // `team_review`: the workspace is really set up for Claude Code (not only defaulted to it), which team review needs.
+  res.json({ ...config, git_enabled, git_installed, app_version: getAppVersion(), ai_tools: workspaceAssistants(workspacePath), team_review: hasClaudeCode(workspacePath) });
 });
 
 // PUT /api/workspace — update workspace name
@@ -452,15 +491,30 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
   const asked = body?.['request'];
   const parsed = asked === undefined ? null : parseAssistantRequest(asked);
   if (asked !== undefined && !parsed) {
-    res.status(400).json({ error: 'request must be { request: "task" | "analyze" | "apply", id } with a TASK-… or CU-… ID.' });
+    res.status(400).json({ error: 'request must be { request: "task" | "analyze" | "apply" | "review-open" | "review-pull", id } with a TASK-… or CU-… ID, or "TASK-… DEL-…" for a team review.' });
     return;
   }
-  const target = parsed ? await requestTarget(workspacePath, parsed.request, parsed.id) : null;
+  const review = parsed !== null && REVIEW_REQUESTS.includes(parsed.request);
+  let reviewChecked: string | undefined;
+  if (review) {
+    // Team review needs Claude's artifact tools: always Claude Code, and only in a workspace set up for it.
+    if ((requested !== undefined && requested !== 'claude-code') || !hasClaudeCode(workspacePath)) {
+      res.status(409).json({ error: 'Conflict', message: 'Team review needs Claude Code in this workspace.' });
+      return;
+    }
+    const checked = await reviewTarget(workspacePath, parsed!.request, parsed!.id);
+    if (!checked.target) {
+      res.status(checked.status ?? 409).json({ error: 'Conflict', message: checked.error });
+      return;
+    }
+    reviewChecked = checked.target;
+  }
+  const target = parsed ? reviewChecked ?? await requestTarget(workspacePath, parsed.request, parsed.id) : null;
   if (parsed && !target) {
     res.status(404).json({ error: parsed.request === 'task' ? 'No active task with this ID in the open workspace.' : 'No context update with this ID in the open workspace.' });
     return;
   }
-  const tool = (requested as AiTool | undefined) ?? workspaceAssistants(workspacePath)[0];
+  const tool = review ? 'claude-code' : (requested as AiTool | undefined) ?? workspaceAssistants(workspacePath)[0];
   const launch = assistantLaunch(tool);
   const text = parsed && target ? requestText(tool, parsed.request, target) : undefined;
   const program = launch.via === 'terminal' ? launch.program : 'code';

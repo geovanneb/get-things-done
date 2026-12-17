@@ -1,5 +1,5 @@
 import { assistantCommand } from '../../../server/src/utils/assistantCommand';
-import { requestText, type AssistantRequest } from '../../../server/src/utils/assistantRequest';
+import { requestText, REVIEW_REQUESTS, type AssistantRequest } from '../../../server/src/utils/assistantRequest';
 import type { AiToolId } from './setup';
 
 /** A request the assistant starts with: run a task, analyze or apply a context update. */
@@ -13,6 +13,12 @@ export type OpenAssistantResult =
   | { opened: true; via: 'terminal' | 'editor'; typed: boolean; text?: string; copied?: boolean }
   /** The server has another workspace open (another tab switched it): nothing was launched. */
   | { opened: false; reason: 'other_workspace' }
+  /**
+   * A team review the server refused (not ready, or a workspace without Claude Code), or could not check or launch:
+   * its reason in plain words, or '' when there is none. No command is ever offered for a team review: running it by
+   * hand would skip the server's check.
+   */
+  | { opened: false; reason: 'refused'; message: string }
   /** The launch failed: the command to run by hand (with the request, when there is one), and whether it was copied. */
   | { opened: false; reason: 'failed'; command: string; copied: boolean };
 
@@ -47,12 +53,19 @@ export async function openAssistant({ tool, workspace, fallbackPath, windows, ke
   try {
     const opened = await post('/api/workspace/open-assistant', start ? { tool, request: start } : { tool }, workspace);
     if (!start) return { opened: true, via: opened.via, typed: false };
+    // A team review is only ever started with the text the server checked: nothing is made up or copied here.
+    if (REVIEW_REQUESTS.includes(start.request) && !opened.text) return { opened: true, via: opened.via, typed: false };
     // An older server ignores the request: it opened the assistant without it, so the text is handed over to paste.
     const text = opened.text ?? requestText(tool, start.request, start.id);
     if (opened.typed) return { opened: true, via: opened.via, typed: true, text };
     return { opened: true, via: opened.via, typed: false, text, copied: await tryCopy(text) };
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code === 'other_workspace') return { opened: false, reason: 'other_workspace' };
+    if (start && REVIEW_REQUESTS.includes(start.request)) {
+      const status = (err as { status?: unknown } | null)?.status;
+      const said = typeof status === 'number' && status >= 400 && status < 500 && err instanceof Error ? err.message : '';
+      return { opened: false, reason: 'refused', message: said };
+    }
     const prompt = start ? requestText(tool, start.request, start.id) : undefined;
     const command = assistantCommand(fallbackPath, tool === 'claude-code' ? 'claude' : tool, windows, prompt);
     return { opened: false, reason: 'failed', command, copied: await tryCopy(command) };

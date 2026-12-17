@@ -1,3 +1,4 @@
+import type React from 'react';
 import { tr } from '@/i18n/current';
 import { useApi } from '@/hooks/useApi';
 import type { OutputTemplate } from '@/types';
@@ -18,6 +19,8 @@ interface DeliverableListProps {
   files?: string[];
   /** Where to add a file when none is attached yet. */
   noFilesHint?: string;
+  /** Actions on a saved deliverable (team review), shown in its row. */
+  renderActions?: (item: DeliverableItem) => React.ReactNode;
 }
 
 /**
@@ -34,6 +37,7 @@ export default function DeliverableList({
   readOnly = false,
   files,
   noFilesHint,
+  renderActions,
 }: DeliverableListProps) {
   const { data: templates } = useApi<OutputTemplate[]>('/api/outputs/templates');
 
@@ -58,6 +62,7 @@ export default function DeliverableList({
               onChange={(patch) => onChange(i, patch)}
               onRemove={() => onRemove(i)}
               files={files}
+              actions={renderActions?.(item)}
               noFilesHint={noFilesHint}
             />
           ))}

@@ -591,6 +591,24 @@ try {
         && body.review?.status === 'converted' && fs.existsSync(slide) && fs.readFileSync(slide, 'utf-8').includes('Smoke deck')
         && fs.readFileSync(taskFile, 'utf-8') === before && fs.readFileSync(path.join(dir, 'smoke-deck-en_261217.pptx')).equals(pptx),
       JSON.stringify({ state, other: other.status, pending: pending.status, opened: opened.status, body }).slice(0, 400));
+
+    // The launch gate (#578, PR 3): only refusals are tried here, so no terminal ever opens.
+    const launch = (request, tool) => fetch(`${base}/api/workspace/open-assistant`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...(tool ? { tool } : {}), request }) });
+    const notReady = await launch({ request: 'review-pull', id: `${created.id} DEL-01` });
+    const notReadyBody = await notReady.json();
+    const unfinished = await launch({ request: 'review-open', id: `${created.id} DEL-02` });
+    const unfinishedBody = await unfinished.json();
+    const otherTool = await launch({ request: 'review-open', id: `${created.id} DEL-01` }, 'codex');
+    const badId = await launch({ request: 'review-open', id: `${created.id} DEL-01; rm -rf x` });
+    const board = await (await fetch(`${base}/api/tasks/team-reviews`)).json();
+    const config = await (await fetch(`${base}/api/workspace`)).json();
+    check('team review launches are refused in plain words when not ready, unfinished, for another assistant or a bad ID; the board lists the review',
+      notReady.status === 409 && notReadyBody.message === 'This deck has no team review to bring feedback back from yet.'
+        && unfinished.status === 409 && unfinishedBody.message === 'The deck is not finished yet.'
+        && otherTool.status === 409 && badId.status === 400 && config.team_review === true
+        && board.some((r) => r.task === created.id && r.deliverable === 'DEL-01' && r.status === 'converted'),
+      JSON.stringify({ notReady: notReady.status, unfinished: unfinishedBody, otherTool: otherTool.status, badId: badId.status, board, team_review: config.team_review }).slice(0, 400));
   }
 
   // Creating a task through the API keeps the optional schema fields it is given (they used to be dropped).

@@ -73,3 +73,75 @@ test('a request starts only for an active task or a context update the workspace
   assert.equal(await requestTarget(dir, 'apply', 'CU-2026-0002'), null);
   assert.equal(await requestTarget(dir, 'analyze', 'CU-2026-0009'), null);
 });
+
+test('team review requests take a task and a deliverable, and open in Claude Code with the skill', () => {
+  assert.deepEqual(parseAssistantRequest({ request: 'review-open', id: 'TASK-2026-0001 DEL-01' }), { request: 'review-open', id: 'TASK-2026-0001 DEL-01' });
+  assert.deepEqual(parseAssistantRequest({ request: 'review-pull', id: 'TASK-2026-0001 DEL-100' }), { request: 'review-pull', id: 'TASK-2026-0001 DEL-100' });
+  assert.deepEqual(parseAssistantRequest({ request: 'review-open', id: 'TASK-2026-0001 D1' }), { request: 'review-open', id: 'TASK-2026-0001 D1' });
+  for (const id of ['TASK-2026-0001', 'TASK-2026-0001  DEL-01', 'TASK-2026-0001 DEL-01; rm', 'TASK-2026-0001/DEL-01', 'DEL-01 TASK-2026-0001', 'TASK-2026-0001 ../x', 'TASK-2026-0001 -x']) {
+    assert.equal(parseAssistantRequest({ request: 'review-open', id }), null, id);
+  }
+  assert.deepEqual(promptArgs('claude', requestText('claude-code', 'review-open', 'TASK-2026-0001 DEL-01')), ['/gtd-brainstorm open TASK-2026-0001 DEL-01']);
+  assert.deepEqual(promptArgs('claude', requestText('claude-code', 'review-pull', 'TASK-2026-0001 DEL-01')), ['/gtd-brainstorm pull TASK-2026-0001 DEL-01']);
+});
+
+test('a team review request starts only for a review in the state it needs', async (t) => {
+  const { deck } = await import('./helpers/pptxFixture');
+  const dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-review-targets-')));
+  const previous = process.env.ESB_WORKSPACE_PATH;
+  process.env.ESB_WORKSPACE_PATH = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH;
+    else process.env.ESB_WORKSPACE_PATH = previous;
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+  const taskDir = path.join(dir, 'tasks', 'active', 'TASK-2026-0001');
+  await fsp.mkdir(path.join(taskDir, 'deliverables'), { recursive: true });
+  await fsp.writeFile(path.join(taskDir, 'deliverables', 'deck.pptx'), deck([{ tree: '' }]));
+  await fsp.writeFile(path.join(taskDir, 'task.md'), `---\nschema_version: '1.0'\nid: TASK-2026-0001\ntitle: Deck\nstatus: in_review\npriority: medium\ncreated_at: '2026-12-01T00:00:00.000Z'\nupdated_at: '2026-12-01T00:00:00.000Z'\ndeliverables:\n  - id: DEL-01\n    status: complete\n    file_path: tasks/active/TASK-2026-0001/deliverables/deck.pptx\n---\n`);
+  const { reviewTarget } = await import('../src/routes/workspace');
+  const { openTeamReview, activeTeamReviews } = await import('../src/services/teamReviewService');
+  assert.deepEqual(await reviewTarget(dir, 'review-open', 'TASK-2026-0009 DEL-01'), { status: 404, error: 'No active task with this ID in the open workspace.' });
+  assert.equal((await reviewTarget(dir, 'review-open', 'TASK-2026-0001 DEL-01')).error, 'Prepare the deck for team review first.');
+  assert.equal((await reviewTarget(dir, 'review-open', 'TASK-2026-0001 DEL-09')).status, 404);
+  assert.deepEqual(await activeTeamReviews(), []);
+  const { review } = await openTeamReview('TASK-2026-0001', 'DEL-01');
+  assert.deepEqual(await reviewTarget(dir, 'review-open', 'TASK-2026-0001 DEL-01'), { target: 'TASK-2026-0001 DEL-01' });
+  assert.equal((await reviewTarget(dir, 'review-pull', 'TASK-2026-0001 DEL-01')).error, 'This deck has no team review to bring feedback back from yet.');
+  assert.deepEqual(await activeTeamReviews(), [{ task: 'TASK-2026-0001', deliverable: 'DEL-01', status: 'converted' }]);
+  const record = path.join(dir, review.folder, 'brainstorm.md');
+  await fsp.writeFile(record, (await fsp.readFile(record, 'utf-8')).replace('status: converted', "status: open\nartifact_url: https://claude.ai/artifact/WX1VxHswvAGYdW32\nartifact_slug: 0f1e2d3c-4b5a-4968-8778-6a5b4c3d2e1f\nbaseline_version: 'v1'"));
+  assert.equal((await reviewTarget(dir, 'review-open', 'TASK-2026-0001 DEL-01')).error, 'This deck is already in team review.');
+  assert.deepEqual(await reviewTarget(dir, 'review-pull', 'TASK-2026-0001 DEL-01'), { target: 'TASK-2026-0001 DEL-01' });
+
+  // The deck changed or went missing after it was prepared: refused with the reason, whatever the record says.
+  const deckFile = path.join(taskDir, 'deliverables', 'deck.pptx');
+  await fsp.rm(deckFile);
+  assert.deepEqual(await reviewTarget(dir, 'review-pull', 'TASK-2026-0001 DEL-01'), { status: 409, error: 'The deck file is missing.' });
+  await fsp.writeFile(deckFile, deck([{ tree: '' }, { tree: '' }]));
+  await fsp.writeFile(record, (await fsp.readFile(record, 'utf-8')).replace('status: open', 'status: converted'));
+  assert.equal((await reviewTarget(dir, 'review-open', 'TASK-2026-0001 DEL-01')).error, 'The deck changed since it was prepared. Prepare it for team review again.');
+
+  // The board: a closed newer round hides an older open one; a deliverable no longer on the task is not shown.
+  await fsp.writeFile(record, (await fsp.readFile(record, 'utf-8')).replace('status: converted', 'status: open'));
+  assert.deepEqual(await activeTeamReviews(), [{ task: 'TASK-2026-0001', deliverable: 'DEL-01', status: 'open' }]);
+  const newer = path.join(taskDir, 'brainstorm', 'deck_261231');
+  await fsp.mkdir(newer);
+  await fsp.writeFile(path.join(newer, 'brainstorm.md'), "---\ntype: team-review\ntask: TASK-2026-0001\ndeliverable: DEL-01\nstatus: closed\nconverted_at: '2099-01-01T00:00:00.000Z'\n---\n");
+  assert.deepEqual(await activeTeamReviews(), []);
+  await fsp.rm(newer, { recursive: true });
+  const taskFile = path.join(taskDir, 'task.md');
+  await fsp.writeFile(taskFile, (await fsp.readFile(taskFile, 'utf-8')).replace('id: DEL-01', 'id: DEL-02'));
+  assert.deepEqual(await activeTeamReviews(), [], 'a deliverable no longer on the task');
+});
+
+test('team review needs a workspace really set up for Claude Code, not only defaulted to it', async (t) => {
+  const { hasClaudeCode } = await import('../src/routes/workspace');
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-review-claude-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  assert.equal(hasClaudeCode(dir), false, 'no assistant files: defaulted to Claude Code, but not set up for it');
+  await fsp.writeFile(path.join(dir, 'AGENTS.md'), '# Fictional\n');
+  assert.equal(hasClaudeCode(dir), false, 'Codex only');
+  await fsp.writeFile(path.join(dir, 'CLAUDE.md'), '# Fictional\n');
+  assert.equal(hasClaudeCode(dir), true, 'Claude Code beside Codex');
+});

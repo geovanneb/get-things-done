@@ -68,6 +68,19 @@ const run = async () => {
   check('an older server that ignores the request: the text is copied to paste', older.opened && !older.typed && older.text === 'Analyze context update CU-2026-0001' && copies.at(-1) === 'Analyze context update CU-2026-0001');
 
   const failedStart = await openAssistant({ ...base, start: { request: 'apply', id: 'CU-2026-0001' }, post: broken.post });
+  const refusing = async () => { throw Object.assign(new Error('Prepare the deck for team review first.'), { status: 409 }); };
+  const copiedBefore = copies.length;
+  const reviewRefused = await openAssistant({ ...base, start: { request: 'review-open', id: 'TASK-2026-0001 DEL-01' }, post: refusing });
+  check('a refused team review gives the reason and no command to run by hand', !reviewRefused.opened && reviewRefused.reason === 'refused'
+    && reviewRefused.message === 'Prepare the deck for team review first.' && copies.length === copiedBefore);
+  const reviewBroken = await openAssistant({ ...base, start: { request: 'review-pull', id: 'TASK-2026-0001 DEL-01' }, post: broken.post });
+  check('a team review that failed on the server never hands over a command', !reviewBroken.opened && reviewBroken.reason === 'refused'
+    && reviewBroken.message === '' && copies.length === copiedBefore);
+  const offline = await openAssistant({ ...base, start: { request: 'review-open', id: 'TASK-2026-0001 DEL-01' }, post: async () => { throw new TypeError('Failed to fetch'); } });
+  check('a lost connection never hands over a team review command', !offline.opened && offline.reason === 'refused' && copies.length === copiedBefore);
+  const legacy = await openAssistant({ ...base, start: { request: 'review-open', id: 'TASK-2026-0001 DEL-01' }, post: async () => ({ via: 'terminal' as const }) });
+  check('a server that did not confirm the review: nothing is made up or copied', legacy.opened && !legacy.typed && !('text' in legacy && legacy.text) && copies.length === copiedBefore);
+
   check('a failed launch hands over a command that starts with the request', !failedStart.opened && failedStart.reason === 'failed' && failedStart.command.endsWith("claude '/gtd-context-apply CU-2026-0001'") && failedStart.copied);
 };
 

@@ -10,7 +10,7 @@ import { pinTaskMeetings } from '../services/taskMeetingPins';
 import { actionNotice } from '../services/meetingActionNotice';
 import { utf8FileNames } from '../utils/uploadNames';
 import { runNameCheck, setDismissed } from '../services/nameCheckService';
-import { openTeamReview, teamReviewState } from '../services/teamReviewService';
+import { activeTeamReviews, openTeamReview, teamReviewState } from '../services/teamReviewService';
 
 const upload = multer({ storage: multer.memoryStorage(), ...utf8FileNames, limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -44,6 +44,11 @@ router.get('/', async (req: Request, res: Response) => {
 router.post('/', async (req: Request, res: Response) => {
   const task = await taskService.createTask(req.body);
   res.status(201).json({ ...task, ...await pinMeetings(task) });
+});
+
+// GET /api/tasks/team-reviews  the decks of active tasks that are in team review now, for the board: [{ task, deliverable, status }]
+router.get('/team-reviews', async (_req: Request, res: Response) => {
+  res.json(await activeTeamReviews());
 });
 
 // GET /api/tasks/:id
