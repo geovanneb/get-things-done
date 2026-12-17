@@ -6,12 +6,14 @@ import * as os from 'node:os';
 import { ClaudeCodeAdapter, launch, stopTree, type RunOutcome } from '../src/services/agentRunner';
 
 const posix = { skip: process.platform === 'win32' };
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
+const alive = (pid: number) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
 /**
  * Whether the test's child is still there; if so it is ended at once, right after being seen alive, so a failing test
  * leaves nothing behind. Never signalled later from a stored pid, which another process may have taken by then.
  */
 const leftOver = (pid: number) => {
+  // Never 0 or below: those name process groups (the test's own), not the child.
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a child pid: ${pid}`);
   if (!alive(pid)) return false;
   try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
   return true;
@@ -25,22 +27,22 @@ async function folder(t: { after: (fn: () => Promise<void> | void) => void }): P
 }
 
 /**
- * A script that starts a child ignoring SIGTERM, with no pipes of its own (so nothing holds the output open), writes
- * the child's pid to `pidFile`, then does `then` (exit at once, or exit on SIGTERM).
+ * A script that starts a child ignoring SIGTERM, with no pipes of its own (so nothing holds the output open), which
+ * writes its pid to `pidFile` when ready; the script then does `then`.
  */
 function parentScript(pidFile: string, then: string): string {
   return `
 const { spawn } = require('child_process');
 const fs = require('fs');
-const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000)"], { stdio: 'ignore' });
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+// The child writes its own pid once it ignores SIGTERM, so a pid on disk means it is ready.
+spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').writeFileSync(" + ${JSON.stringify(JSON.stringify(pidFile))} + ", String(process.pid)); setTimeout(() => {}, 60000)"], { stdio: 'ignore' });
 ${then}`;
 }
 
 async function childPid(file: string): Promise<number> {
   for (let i = 0; i < 100; i++) {
     const text = await fsp.readFile(file, 'utf-8').catch(() => '');
-    if (text) { await sleep(100); return Number(text); }
+    if (text) return Number(text);
     await sleep(50);
   }
   throw new Error('the child never started');
@@ -62,14 +64,19 @@ test('a run is reported ended only once everything it started is gone, also when
   const dir = await folder(t);
   const pidFile = path.join(dir, 'child.pid');
   const bin = path.join(dir, 'fake-claude');
+  const ack = path.join(dir, 'ack');
+  // The main process ends on its own, but only once the test has read the child's pid (no race with the outcome).
   await fsp.writeFile(bin, `#!/usr/bin/env node
-${parentScript(pidFile, `setTimeout(() => { process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success' }) + '\\n'); process.exit(0); }, 300);`)}
+${parentScript(pidFile, `const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(ack)})) { clearInterval(wait); process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success' }) + '\\n'); process.exit(0); } }, 50);`)}
 `, { mode: 0o755 });
-  let pid = 0;
-  const outcome = await new Promise<{ o: RunOutcome; childAlive: boolean }>((resolve) => {
-    new ClaudeCodeAdapter(() => bin).start(dir, '/gtd-context-analyze CU-2026-0001', (o) => resolve({ o, childAlive: pid ? alive(pid) : true }));
-    void childPid(pidFile).then((p) => { pid = p; });
-  });
+  let resolveOutcome!: (o: RunOutcome) => void;
+  const ended = new Promise<RunOutcome>((r) => { resolveOutcome = r; });
+  new ClaudeCodeAdapter(() => bin).start(dir, '/gtd-context-analyze CU-2026-0001', (o) => resolveOutcome(o));
+  const pid = await childPid(pidFile);
+  await fsp.writeFile(ack, '');
+  const o = await ended;
+  // Checked as the outcome arrives: the run said it ended, so nothing it started may be left.
+  const outcome = { o, childAlive: leftOver(pid) };
   assert.equal(outcome.o.exit_code, 0);
-  assert.equal(outcome.childAlive && leftOver(pid), false, 'nothing the run started is left when it is reported ended');
+  assert.equal(outcome.childAlive, false, 'nothing the run started is left when it is reported ended');
 });
