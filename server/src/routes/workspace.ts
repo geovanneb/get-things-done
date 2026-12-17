@@ -10,6 +10,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { fileInside, sendFile } from '../utils/files';
 import { param } from '../utils/params';
 import { WorkspaceService } from '../services/workspace';
+import { TaskService } from '../services/taskService';
 import { ValidationService } from '../services/validationService';
 import { GitService, GitUnavailableError } from '../services/gitService';
 import { activateWorkspace } from '../services/workspaceActivation';
@@ -521,15 +522,58 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
   const command = assistantCommand(workspacePath, program, process.platform === 'win32', text);
   const typed = Boolean(text) && launch.via === 'terminal';
 
-  try {
+  const open = async () => {
     if (launch.via === 'terminal') await openInTerminal(workspacePath, launch.program, promptArgs(launch.program, text));
     else await openInEditor(workspacePath, launch.program);
+  };
+
+  if (parsed?.request === 'task' && target) {
+    // One writer per task (#585): the run is recorded under the task's lock before the window opens, and the launch
+    // happens under that same lock, so a second dashboard, a save or a release never slips in between. The record stays
+    // until the user resumes editing on the task page: the app cannot see when a terminal session ends.
+    let reserved;
+    try {
+      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'] }, () => withLaunchLimit(open()));
+    } catch (err) {
+      const owner = (err as { owner?: unknown }).owner;
+      const status = (err as { statusCode?: unknown }).statusCode;
+      if (!owner && typeof status === 'number' && status < 500) {
+        res.status(status).json({ error: 'Conflict', message: (err as Error).message, ...((err as { details?: unknown }).details ? { details: (err as { details?: unknown }).details } : {}) });
+        return;
+      }
+      if (!owner) throw err;
+      // Recorded, but the window did not open for sure. A launch that timed out may still open: no command then, so the
+      // request is never run twice. One that failed outright gets the command to run by hand, which the record covers.
+      if (err instanceof LaunchTimeout) {
+        res.status(500).json({ error: 'Failed to open the assistant', message: LAUNCH_UNSURE, details: { code: 'launch_uncertain', owner } });
+      } else {
+        res.status(500).json({ error: 'Failed to open the assistant', message: (err as Error).message, tool, via: launch.via, command, details: { code: 'launch_failed', owner } });
+      }
+      return;
+    }
+    res.json({ opened: true, tool, via: launch.via, command, typed, owner: reserved.owner, ...(text ? { text } : {}) });
+    return;
+  }
+
+  try {
+    await open();
     res.json({ opened: true, tool, via: launch.via, command, typed, ...(text ? { text } : {}) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: 'Failed to open the assistant', message, tool, via: launch.via, command });
   }
 });
+
+const taskService = new TaskService();
+/** How long a task's launch may hold the task's lock: a save waiting behind it gives up after 5 seconds. */
+const LAUNCH_LIMIT_MS = 4000;
+const LAUNCH_UNSURE = 'The assistant took too long to open, so it may or may not have started. Check for its window before running the task again.';
+class LaunchTimeout extends Error {}
+function withLaunchLimit(launch: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new LaunchTimeout(LAUNCH_UNSURE)), LAUNCH_LIMIT_MS); });
+  return Promise.race([launch, limit]).finally(() => clearTimeout(timer));
+}
 
 // GET /api/workspace/validate
 router.get('/validate', async (req: Request, res: Response) => {

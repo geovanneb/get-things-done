@@ -1,0 +1,164 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { TaskService } from '../src/services/taskService';
+import { ownerRecordPath, readOwner } from '../src/services/taskOwner';
+import { TASK_OWNER_RECORD } from '../src/services/watcherService';
+
+async function workspace(t: TestContext) {
+  const ws = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-task-owner-'));
+  const previous = process.env.ESB_WORKSPACE_PATH;
+  process.env.ESB_WORKSPACE_PATH = ws;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH;
+    else process.env.ESB_WORKSPACE_PATH = previous;
+    await fsp.rm(ws, { recursive: true, force: true });
+  });
+  await fsp.mkdir(path.join(ws, 'tasks', 'active'), { recursive: true });
+  const tasks = new TaskService();
+  const task = await tasks.createTask({ title: 'Fictional board pack' });
+  return { ws, tasks, task };
+}
+
+const owned = (err: unknown) => (err as { statusCode?: number }).statusCode === 409
+  && (err as { details?: { code?: string } }).details?.code === 'task_owned';
+
+test('two dashboards starting the same task with a slow launcher: one launch, one record', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  let launches = 0;
+  const slow = () => new Promise<string>((resolve) => { launches++; setTimeout(() => resolve('opened'), 300); });
+  const results = await Promise.allSettled([
+    tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, slow),
+    tasks.reserveTask(task.id, { tool: 'codex', kind: 'terminal', seen: task.updated_at }, slow),
+  ]);
+  assert.equal(launches, 1, 'only one assistant was started');
+  const won = results.filter((r) => r.status === 'fulfilled');
+  const lost = results.filter((r) => r.status === 'rejected');
+  assert.equal(won.length, 1);
+  assert.equal(lost.length, 1);
+  // The second either waited for the first (then saw its record) or gave up waiting for the lock: never launched.
+  const reason = (lost[0] as PromiseRejectedResult).reason as { details?: { code?: string } };
+  assert.ok(['task_owned', 'task_busy'].includes(reason.details?.code ?? ''), String(reason));
+  const state = await readOwner(ws, task.id);
+  assert.equal(state.state, 'owned');
+  assert.equal(state.state === 'owned' && state.owner.owner_id, (won[0] as PromiseFulfilledResult<{ owner: { owner_id: string } }>).value.owner.owner_id);
+});
+
+test('a release sent while the launch is still opening waits for it, and a save stays refused until released', async (t) => {
+  const { tasks, task } = await workspace(t);
+  let finishLaunch!: () => void;
+  const launching = new Promise<void>((resolve) => { finishLaunch = resolve; });
+  let launched = false;
+  const run = tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => { await launching; launched = true; });
+  await new Promise((r) => setTimeout(r, 50));
+  // A save from another tab waits behind the launch, then is refused: the assistant now works on the task.
+  const save = tasks.updateTask(task.id, { title: 'Edited elsewhere', expected_updated_at: task.updated_at } as never);
+  setTimeout(finishLaunch, 100);
+  const { owner } = await run;
+  assert.equal(launched, true);
+  await assert.rejects(save, owned);
+  await assert.rejects(tasks.updateTask(task.id, { priority: 'high' }), owned);
+  await assert.rejects(tasks.requestChanges(task.id, { feedback: 'x', seen_updated_at: task.updated_at, request_id: 'req-owner-0001' }), owned);
+  await assert.rejects(tasks.updateTaskContent(task.id, 'New body'), owned);
+  await assert.rejects(tasks.setWaiting(task.id, { waiting: { for: 'A reply', since: '2026-01-01' }, seen_updated_at: task.updated_at }), owned);
+  await assert.rejects(tasks.archiveTask(task.id), owned);
+  await assert.rejects(tasks.deleteTask(task.id), owned);
+  await assert.rejects(tasks.saveTaskFile(task.id, 'notes.txt', Buffer.from('x')), owned);
+  await assert.rejects(tasks.whileNotOwned(task.id, async () => 'package'), owned);
+  assert.equal((await tasks.getTask(task.id)).title, 'Fictional board pack', 'nothing was written');
+
+  await tasks.releaseTask(task.id, owner.owner_id);
+  assert.equal((await tasks.taskOwner(task.id)).state, 'free');
+  assert.equal((await tasks.updateTask(task.id, { priority: 'high' })).priority, 'high', 'editing resumes');
+});
+
+test('a file attached before the run stays, and cannot be removed while the assistant works', async (t) => {
+  const { tasks, task } = await workspace(t);
+  await tasks.saveTaskFile(task.id, 'brief.txt', Buffer.from('fictional'));
+  const { owner } = await tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => undefined);
+  await assert.rejects(tasks.deleteTaskFile(task.id, 'brief.txt'), owned);
+  await tasks.releaseTask(task.id, owner.owner_id);
+  await tasks.deleteTaskFile(task.id, 'brief.txt');
+});
+
+test('a release meant for an earlier run never removes a newer one', async (t) => {
+  const { tasks, task } = await workspace(t);
+  const first = await tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => undefined);
+  await tasks.releaseTask(task.id, first.owner.owner_id);
+  const second = await tasks.reserveTask(task.id, { tool: 'codex', kind: 'terminal', seen: (await tasks.getTask(task.id)).updated_at }, async () => undefined);
+  // A second tab still showing the first run resumes editing: refused, the newer run stays.
+  await assert.rejects(tasks.releaseTask(task.id, first.owner.owner_id), owned);
+  const state = await tasks.taskOwner(task.id);
+  assert.equal(state.state === 'owned' && state.owner.owner_id, second.owner.owner_id);
+  await assert.rejects(tasks.releaseTask(task.id, undefined), (err: { statusCode?: number }) => err.statusCode === 400);
+  // A release of a task that has no record is a no-op (two tabs resuming at once).
+  await tasks.releaseTask(task.id, second.owner.owner_id);
+  await tasks.releaseTask(task.id, second.owner.owner_id);
+});
+
+test('a run starts only from the version the user saw', async (t) => {
+  const { tasks, task } = await workspace(t);
+  const edited = await tasks.updateTask(task.id, { title: 'Saved elsewhere' });
+  let launched = false;
+  await assert.rejects(
+    tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => { launched = true; }),
+    (err: { statusCode?: number }) => err.statusCode === 409,
+  );
+  await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: undefined }, async () => { launched = true; }),
+    (err: { statusCode?: number }) => err.statusCode === 400);
+  assert.equal(launched, false);
+  assert.equal((await tasks.taskOwner(task.id)).state, 'free');
+  await tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: edited.updated_at }, async () => undefined);
+});
+
+test('a launch that fails or times out keeps the record: the window may have opened, and only the user can tell', async (t) => {
+  const { tasks, task } = await workspace(t);
+  await assert.rejects(
+    tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => { throw new Error('no terminal'); }),
+    (err: { owner?: { owner_id?: string } }) => typeof err.owner?.owner_id === 'string',
+  );
+  // As after a restart: a fresh service reads the same record from disk, and the task stays paused.
+  const again = new TaskService();
+  assert.equal((await again.taskOwner(task.id)).state, 'owned');
+  await assert.rejects(again.updateTask(task.id, { priority: 'high' }), owned);
+});
+
+test('a record that cannot be read keeps the task paused and is never removed by a release', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  const file = path.join(ws, ...ownerRecordPath(task.id).split('/'));
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  for (const bad of ['{ not json', '{}', JSON.stringify({ task_id: 'TASK-2026-9999', owner_id: 'a'.repeat(32), kind: 'terminal', tool: 'claude-code', started_at: '2026-01-01T00:00:00.000Z' })]) {
+    await fsp.writeFile(file, bad);
+    const state = await tasks.taskOwner(task.id);
+    assert.equal(state.state, 'unreadable', bad);
+    await assert.rejects(tasks.updateTask(task.id, { priority: 'high' }), (err: { details?: { code?: string; unreadable?: string } }) =>
+      err.details?.code === 'task_owned' && err.details.unreadable === ownerRecordPath(task.id));
+    await assert.rejects(tasks.releaseTask(task.id, 'a'.repeat(32)), owned);
+    await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => undefined), owned);
+    assert.equal(await fsp.readFile(file, 'utf-8'), bad, 'left for the user to repair');
+  }
+  // A folder or a link where the record belongs is not a free task either.
+  await fsp.rm(file);
+  const elsewhere = path.join(ws, 'elsewhere.json');
+  await fsp.writeFile(elsewhere, '{}');
+  await fsp.symlink(elsewhere, file);
+  assert.equal((await tasks.taskOwner(task.id)).state, 'unreadable');
+});
+
+test('System cleanup leaves a task alone while an assistant works on it', async (t) => {
+  const { tasks, task } = await workspace(t);
+  await tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => undefined);
+  let acted = false;
+  const owned = await tasks.underTaskLock(task.id, async (ops) => { if (!ops.owned) acted = true; return ops.owned; });
+  assert.equal(owned, true);
+  assert.equal(acted, false);
+});
+
+test('owner records are reported by the file watcher; other files in that folder are not', () => {
+  assert.equal(TASK_OWNER_RECORD.test('/w/.situation-board/task-owners/TASK-2026-0001.json'), true);
+  assert.equal(TASK_OWNER_RECORD.test('C:\\w\\.situation-board\\task-owners\\TASK-2026-0001.json'), true);
+  assert.equal(TASK_OWNER_RECORD.test('/w/.situation-board/task-owners/TASK-2026-0001.json.tmp'), false);
+  assert.equal(TASK_OWNER_RECORD.test('/w/.situation-board/task-owners/other.json'), false);
+});
