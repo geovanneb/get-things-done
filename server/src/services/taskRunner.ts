@@ -344,7 +344,11 @@ export class TaskRunService {
         // Proven not launched: remove only this claim, and say how it ended.
         if (claimed) {
           await withWorkspacePath(ws, () => new TaskService().releaseBackgroundOwner(name, current.ownerId)).catch(() => false);
-          current.run = { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };
+          // Taken back by the waiting line before launch (removed or paused): said as stopped, not as a failure.
+          const lineTookBack = (err as { details?: { code?: unknown } }).details?.code === 'line_paused';
+          current.run = lineTookBack
+            ? { ...current.run, status: 'cancelled', reason: 'stopped', ended_at: new Date().toISOString() }
+            : { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };
           await writeTaskRun(ws, current.run).catch(() => {});
         }
         if (leased) await releaseLease(ws);
