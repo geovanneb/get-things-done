@@ -25,10 +25,11 @@ export function useTaskOwner(id: string | undefined, version: number) {
   // A failed check is never taken as free, even after an earlier answer said so: the task may have been started since.
   // It stays failed through a retry (which clears the error while it runs) until a new answer arrives.
   const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => { if (error) setFailed(true); }, [error]);
+  // Any failure counts, also one with an empty message (an HTTP error with no body).
+  React.useEffect(() => { if (error !== null) setFailed(true); }, [error]);
   React.useEffect(() => { setFailed(false); }, [data]);
   const state: TaskOwnerState | null = data;
-  const unsure = failed || !!error;
+  const unsure = failed || error !== null;
   return { state, failed: unsure, paused: state?.state !== 'free' || unsure, refetch };
 }
 

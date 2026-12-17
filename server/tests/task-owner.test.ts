@@ -214,3 +214,16 @@ test('a save or a run from an older read is refused when the file changed withou
   assert.match(onDisk, /Work the assistant wrote/);
   assert.equal(saved.file_revision, (await tasks.getTask(task.id)).file_revision);
 });
+
+test('a save answers with the revision of the bytes it wrote, so a later direct edit is never taken for it', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  const file = path.join(ws, 'tasks', 'active', task.id, 'task.md');
+  const read = await tasks.getTask(task.id);
+  const saved = await tasks.updateTask(task.id, { title: 'Saved', expected_updated_at: read.updated_at, expected_revision: read.file_revision } as never);
+  const { createHash } = await import('node:crypto');
+  assert.equal(saved.file_revision, createHash('sha256').update(await fsp.readFile(file)).digest('hex').slice(0, 32));
+  // Another writer replaces the file right after, keeping the timestamp: a save from the answer above is refused.
+  await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')) + '\nAnother writer.\n');
+  await assert.rejects(tasks.updateTask(task.id, { title: 'Again', expected_updated_at: saved.updated_at, expected_revision: saved.file_revision } as never),
+    (err: { statusCode?: number }) => err.statusCode === 409);
+});

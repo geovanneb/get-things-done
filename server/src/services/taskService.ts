@@ -3,6 +3,7 @@ import { deleteAttachment, safeFileName, saveAttachment, topLevelName, workspace
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { createHash } from 'crypto';
+import { parseMarkdown } from '../utils/markdown';
 import { Task, TaskStatus, Priority } from '../types';
 import { DONE_STATUSES } from './taskStatus';
 import { BOARD_COLUMN_ID } from './boardColumns';
@@ -96,13 +97,16 @@ function httpError(status: number, message: string): Error {
  */
 const dispatching = new Map<string, string>();
 
-/** A hash of the task file's bytes, or null when it cannot be read. */
-async function fileRevision(file: string): Promise<string | null> {
-  try {
-    return createHash('sha256').update(await fsp.readFile(file)).digest('hex').slice(0, 32);
-  } catch {
-    return null;
-  }
+/** A short hash of a task file's bytes: its revision. */
+function revisionOf(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+}
+
+/** The task file read once: what it says, and the revision of those very bytes. */
+async function readTaskFile(file: string): Promise<{ data: Task; content: string; revision: string }> {
+  const bytes = await fsp.readFile(file);
+  const parsed = parseMarkdown(bytes.toString('utf-8'));
+  return { data: parsed.data as Task, content: parsed.content.trim(), revision: revisionOf(bytes) };
 }
 
 /** Refuses a dashboard change while the task has an owner record, or one that cannot be read (#585). */
@@ -400,11 +404,9 @@ export class TaskService {
       return buildTask({ ...data, deliverables: inArchive(data.deliverables, id) } as Task, content, archiveFile);
     }
 
-    // Read before the parse: when the file changes in between, the revision is the older one, so a save from this read
-    // is refused rather than let through.
-    const revision = await fileRevision(taskFile);
-    const { data, content } = await fileService.readMarkdown<Task>(taskFile);
-    return { ...buildTask(data, content, taskFile), ...(revision ? { file_revision: revision } : {}) };
+    // One read for the task and its revision: they always describe the same bytes.
+    const { data, content, revision } = await readTaskFile(taskFile);
+    return { ...buildTask(data, content, taskFile), file_revision: revision };
   }
 
   private async generateSlashCommand(): Promise<void> {
@@ -646,11 +648,11 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // Scripts can still omit it for an unconditional edit.
     const { expected_updated_at: expected, expected_revision: expectedRevision, file_revision: _revision, ...data } = input as Partial<Task> & { expected_updated_at?: unknown; expected_revision?: unknown };
     const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
-    const { data: read, content: existingContent } = await fileService.readMarkdown<Task>(taskFile);
+    const { data: read, content: existingContent, revision: currentRevision } = await readTaskFile(taskFile);
     const existing = readable(read, id, existingContent, taskFile);
     // The file itself, not only its timestamp: an assistant may change the task without a newer updated_at.
     if ((typeof expected === 'string' && expected !== existing.updated_at)
-      || (typeof expectedRevision === 'string' && expectedRevision !== await fileRevision(taskFile))) {
+      || (typeof expectedRevision === 'string' && expectedRevision !== currentRevision)) {
       throw httpError(409, 'The task changed since you started editing. Your edits are not saved: load the latest version, then make them again.');
     }
     const now = nextUpdatedAt(existing.updated_at);
@@ -683,9 +685,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // body is the markdown content — keep it out of frontmatter
     const { path: _path, body: newBody, ...frontmatter } = updated;
     const content = typeof newBody === 'string' ? newBody : existingContent;
-    await fileService.writeMarkdown(taskFile, frontmatter as Record<string, unknown>, content);
-    const revision = await fileRevision(taskFile);
-    const savedTask = { ...updated, path: taskFile, ...(revision ? { file_revision: revision } : {}) };
+    // The revision of the bytes written here, never of a later read: another writer's version is never handed back as ours.
+    const written = await fileService.writeMarkdown(taskFile, frontmatter as Record<string, unknown>, content);
+    const savedTask = { ...updated, path: taskFile, file_revision: revisionOf(Buffer.from(written, 'utf-8')) };
     await this.generateSlashCommand();
     return savedTask;
   }
@@ -732,9 +734,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
     const ws = workspaceService.getWorkspacePath();
     return this.withTaskLock(id, async () => {
       const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
-      const { data } = await fileService.readMarkdown<Task>(taskFile);
+      const { data, revision } = await readTaskFile(taskFile);
       if (stampText(data.updated_at) !== input.seen
-        || (typeof input.seenRevision === 'string' && input.seenRevision !== await fileRevision(taskFile))) {
+        || (typeof input.seenRevision === 'string' && input.seenRevision !== revision)) {
         throw httpError(409, 'The task changed since you opened it. Read it again, then try again.');
       }
       const owner = await writeOwner(ws, topLevelName(id), input.tool, input.kind);
