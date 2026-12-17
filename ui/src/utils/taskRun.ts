@@ -21,6 +21,8 @@ export interface TaskRunView {
   last_step_at?: string | null;
   /** True while this dashboard runs it (Stop is offered); false for a run recorded by another dashboard. */
   local?: boolean;
+  /** Ended, and the task changed since: an earlier run, not the task's state now. */
+  earlier?: boolean;
 }
 
 export interface TaskRunState {
@@ -67,8 +69,15 @@ export function reasonKey(status: TaskRunStatus, reason: string | undefined): Pl
   return status === 'incomplete' ? 'taskRun.incomplete.other' : 'taskRun.end.did_not_finish';
 }
 
+const START_ERRORS = new Set(['busy', 'changed', 'account_changed', 'workspace_changed', 'stopped', 'running_elsewhere', 'unchecked', 'not_going']);
+
+/** A start or stop refusal, worded from its code; null for one without a known code (the server's own words then). */
+export function refusalKey(code: unknown): PlainMessageKey | null {
+  return typeof code === 'string' && START_ERRORS.has(code) ? `taskRun.err.${code}` as PlainMessageKey : null;
+}
+
 /** Every catalog key this file can return, for the catalog check. */
 export const TASK_RUN_KEYS: readonly string[] = [
   ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
-  ...[...NOT_ELIGIBLE].map((c) => `taskRun.no.${c}`), ...[...FAILED].map((c) => `taskRun.end.${c}`), ...[...INCOMPLETE].map((c) => `taskRun.incomplete.${c}`),
+  ...[...START_ERRORS].map((c) => `taskRun.err.${c}`), ...[...NOT_ELIGIBLE].map((c) => `taskRun.no.${c}`), ...[...FAILED].map((c) => `taskRun.end.${c}`), ...[...INCOMPLETE].map((c) => `taskRun.incomplete.${c}`),
 ];

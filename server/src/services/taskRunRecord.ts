@@ -42,6 +42,8 @@ export interface TaskRun {
   refused?: number;
   refused_writes?: number;
   turns?: number | null;
+  /** The task file's revision when the result was decided: a later change makes the result an earlier one. */
+  task_revision?: string;
 }
 
 /** While a run is going it is refreshed this often; older than FRESH_MS, it is no longer evidence of a live run. */
@@ -103,6 +105,10 @@ export function cleanTaskRun(value: unknown, id: string): TaskRun | null {
   }
   if (r['turns'] === null) run.turns = null;
   else if (count(r['turns']) !== undefined) run.turns = count(r['turns']);
+  if (r['task_revision'] !== undefined) {
+    if (typeof r['task_revision'] !== 'string' || !RUN_ID.test(r['task_revision'])) return null;
+    run.task_revision = r['task_revision'];
+  }
   return run;
 }
 
@@ -110,17 +116,31 @@ async function recordFile(ws: string, id: string): Promise<string> {
   return workspaceEntry(ws, path.join(ws, ...taskRunPath(id).split('/')), true);
 }
 
+/** The task's run record: none, a readable one, or one that cannot be read (never taken as "none"). */
+export type TaskRunState = { state: 'none' } | { state: 'ok'; run: TaskRun } | { state: 'unreadable' };
+
+export async function readTaskRunState(ws: string, id: string): Promise<TaskRunState> {
+  const name = topLevelName(id);
+  let file: string;
+  try { file = await recordFile(ws, name); } catch { return { state: 'unreadable' }; }
+  let text: string;
+  try {
+    const st = await fsp.lstat(file);
+    if (!st.isFile()) return { state: 'unreadable' };
+    text = await fsp.readFile(file, 'utf-8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'none' } : { state: 'unreadable' };
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return { state: 'unreadable' }; }
+  const run = cleanTaskRun(parsed, name);
+  return run ? { state: 'ok', run } : { state: 'unreadable' };
+}
+
 /** The task's last run record; null when there is none or it cannot be read as one. */
 export async function readTaskRun(ws: string, id: string): Promise<TaskRun | null> {
-  const name = topLevelName(id);
-  try {
-    const file = await recordFile(ws, name);
-    const st = await fsp.lstat(file);
-    if (!st.isFile()) return null;
-    return cleanTaskRun(JSON.parse(await fsp.readFile(file, 'utf-8')), name);
-  } catch {
-    return null;
-  }
+  const s = await readTaskRunState(ws, id);
+  return s.state === 'ok' ? s.run : null;
 }
 
 /** Saves the record, cleaned first: only the allowed fields ever reach the disk. */
@@ -142,7 +162,16 @@ export function unfinished(run: TaskRun | null): boolean {
  */
 export function mayBeLive(run: TaskRun | null, now = Date.now()): boolean {
   if (!run || !unfinished(run)) return false;
-  return now - Date.parse(run.heartbeat_at) < FRESH_MS || processAlive(run.pid);
+  return now - Date.parse(run.heartbeat_at) < FRESH_MS || processAlive(run.pid) || groupAlive(run.pid);
+}
+
+/**
+ * Whether anything is left in the process group the run started (its children stay in it after the main process
+ * exits). A probe only (signal 0), never a signal; on Windows there are no groups to probe.
+ */
+export function groupAlive(pid: number | null): boolean {
+  if (pid === null || pid <= 1 || process.platform === 'win32') return false;
+  try { process.kill(-pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
 /** The background runs this dashboard has going, by workspace and task: their run ids. */

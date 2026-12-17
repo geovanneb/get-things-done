@@ -1,6 +1,6 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import {
   AgentRunnerService, ClaudeCodeAdapter, accountFingerprint, freeTaskSlot, onStopTaskRun, onTaskRunElsewhere, runEvents,
   takeTaskSlot, writeRunnerSettings, type AgentRunnerAdapter, type RunHandle, type RunOutcome, type RunStep, type StopReason,
@@ -43,13 +43,17 @@ export type NotEligible =
   | 'owned' | 'running_elsewhere';
 
 /** What a run started with, to verify it against afterwards. */
-interface Snapshot { rows: Array<{ id: string; format: string }>; started_at: string }
+interface Snapshot { rows: Array<{ id: string; format: string; template_ref: string }>; started_at: string }
 
 /** A live step, as the page may see it: what kind of call, and the deliverable it wrote, when that is certain. */
 export interface TaskRunStep { kind: RunStep['kind']; deliverable?: string }
 
 /** The run as the page sees it: the record plus, while it goes in this dashboard, its last steps. */
-export type TaskRunView = TaskRun & { steps?: TaskRunStep[]; step_count?: number; last_step_at?: string | null; local?: boolean };
+export type TaskRunView = TaskRun & {
+  steps?: TaskRunStep[]; step_count?: number; last_step_at?: string | null; local?: boolean;
+  /** Ended, and the task changed since its result was decided: an earlier run, not the task's state now. */
+  earlier?: boolean;
+};
 
 interface Going {
   workspace: string;
@@ -63,6 +67,8 @@ interface Going {
   stepCount: number;
   lastStepAt: string | null;
   heartbeat: NodeJS.Timeout | null;
+  /** Set when the run's end is being handled: it is handled once, whatever reports it again. */
+  ending: boolean;
   writes: Promise<unknown>;
   done: Promise<void>;
   resolveDone: () => void;
@@ -82,15 +88,40 @@ function httpError(status: number, message: string, code?: string, extra?: Recor
 
 const notEligible = (code: NotEligible, message: string, extra?: Record<string, unknown>) => httpError(409, message, code, extra);
 
-/** The task's files that show work already done: any file in deliverables/ or executions/. */
+/**
+ * Whether a folder of the task shows work already done: anything in it, hidden files too. Fails closed: a folder that
+ * is a file, a link, or cannot be read counts as work there (never as empty). Only a missing folder is empty.
+ */
 async function hasFiles(ws: string, dir: string): Promise<boolean> {
-  const full = await workspaceEntry(ws, dir).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'ENOENT') return null;
-    throw err;
-  });
-  if (!full) return false;
-  const entries = await fsp.readdir(full).catch(() => [] as string[]);
-  return entries.some((n) => !n.startsWith('.'));
+  try {
+    const full = await workspaceEntry(ws, dir);
+    return (await fsp.readdir(full)).length > 0;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** The revision of the task file's bytes, as the task page compares it (same short hash). */
+async function taskRevision(ws: string, id: string): Promise<string | null> {
+  try {
+    const file = await workspaceEntry(ws, path.join(ws, 'tasks', 'active', topLevelName(id), 'task.md'));
+    return createHash('sha256').update(await fsp.readFile(file)).digest('hex').slice(0, 32);
+  } catch {
+    return null;
+  }
+}
+
+/** A task's background run recorded as going (or ending) somewhere this dashboard does not run it: its task id. */
+async function taskRunElsewhere(ws: string): Promise<string | null> {
+  const dir = await workspaceEntry(ws, path.join(ws, '.situation-board', 'task-runs'), true).catch(() => null);
+  const names = dir ? await fsp.readdir(dir).catch(() => [] as string[]) : [];
+  for (const n of names) {
+    if (!/^TASK-\d{4}-\d{4}\.json$/.test(n)) continue;
+    const id = n.slice(0, -5);
+    const run = await readTaskRun(ws, id);
+    if (run && localTaskRuns.get(localKey(ws, id)) !== run.run_id && mayBeLive(run)) return id;
+  }
+  return null;
 }
 
 /** A deliverable's id, when a written path is certainly one of its files (`DEL-01_…`, `-`, `.`) in this task. */
@@ -127,9 +158,11 @@ export class TaskRunService {
       const { parseMarkdown } = await import('../utils/markdown');
       task = parseMarkdown(await fsp.readFile(file, 'utf-8')).data as Record<string, unknown>;
     }
+    // The file in the task's folder must be that task (a copied folder could name another).
+    if (task['id'] !== name) throw notEligible('not_found', 'This task is not in the active list.');
     const status = typeof task['status'] === 'string' ? task['status'] : '';
     if (status !== 'backlog' && status !== 'ready') {
-      throw notEligible('status', 'Background runs start a task that has not been worked on yet. This one is past that: use Run in Claude Code.', { status });
+      throw notEligible('status', 'Background runs start a task that has not been worked on yet. This one is past that: use Run in Claude Code.');
     }
     const requests = task['change_requests'];
     if (Array.isArray(requests) && requests.length) throw notEligible('rework', 'Changes were requested on this task. Reworking it can\'t be done in the background yet: use Run in Claude Code.');
@@ -162,15 +195,18 @@ export class TaskRunService {
       if (!BACKGROUND_FORMATS.has(format)) {
         throw notEligible('format', 'This task makes a file type that background runs can\'t make yet (they make Markdown and HTML): use Run in Claude Code.', { format: format.toUpperCase().slice(0, 10) });
       }
-      const rowFormat = typeof d['format'] === 'string' ? d['format'].toLowerCase() : format;
+      // The row says its format itself; one without it is not guessed from the template.
+      const rowFormat = typeof d['format'] === 'string' ? d['format'].toLowerCase() : null;
       if (rowFormat !== format) throw notEligible('format_mismatch', 'A deliverable\'s format does not match its output template. Choose the template again under Deliverables.');
-      out.push({ id: rid, format });
+      out.push({ id: rid, format, template_ref: ref });
     }
     if (await hasFiles(ws, path.join(taskDir, 'deliverables')) || await hasFiles(ws, path.join(taskDir, 'executions'))) {
       throw notEligible('existing_work', 'This task already has files from earlier work. Background runs start from nothing: use Run in Claude Code.');
     }
     const command = await workspaceEntry(ws, path.join(ws, '.claude', 'commands', 'gtd-task.md')).catch(() => null);
-    const readable = command ? await fsp.lstat(command).then((st) => st.isFile(), () => false) : false;
+    const readable = command
+      ? await fsp.lstat(command).then(async (st) => st.isFile() && (await fsp.access(command, fsp.constants.R_OK).then(() => true, () => false)), () => false)
+      : false;
     if (!readable) throw notEligible('no_command', 'This workspace is not set up for Claude Code (its task command is missing). Set up Claude Code for the workspace first.');
     return { rows: out, started_at: new Date().toISOString() };
   }
@@ -185,8 +221,11 @@ export class TaskRunService {
     const run = await readTaskRun(ws, name);
     if (!run) return null;
     // Recorded as going but not by this dashboard: still going elsewhere, or interrupted (never resumed by itself).
-    if (unfinished(run) && !mayBeLive(run)) return { ...run, status: 'failed', reason: 'shutdown', local: false };
-    return { ...run, local: false };
+    if (unfinished(run) && !mayBeLive(run)) return { ...run, status: 'failed', reason: run.reason === 'cleanup_uncertain' ? 'cleanup_uncertain' : 'shutdown', local: false };
+    if (unfinished(run)) return { ...run, local: false };
+    // An ended run's result is the task's state only while the task is as it was then.
+    const now = await taskRevision(ws, name);
+    return { ...run, local: false, earlier: !run.task_revision || now !== run.task_revision };
   }
 
   /**
@@ -212,7 +251,7 @@ export class TaskRunService {
     const current: Going = {
       workspace: ws, id: name, ownerId: '', snapshot: { rows: [], started_at: now },
       run: { task_id: name, run_id: runId, status: 'starting', started_at: now, ended_at: null, heartbeat_at: now, pid: null },
-      handle: null, stopRequested: null, steps: [], stepCount: 0, lastStepAt: null, heartbeat: null, writes: Promise.resolve(), done, resolveDone,
+      handle: null, stopRequested: null, steps: [], stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
     };
     going = current;
     localTaskRuns.set(localKey(ws, name), runId);
@@ -223,7 +262,8 @@ export class TaskRunService {
       await this.eligibility(ws, name);
       const elsewhere = await new AgentRunnerService(this.adapter).orphan(ws);
       if (elsewhere) throw httpError(409, 'A run started before the dashboard restarted may still be going. Wait for it to end first.', 'running_elsewhere');
-      if (await this.elsewhere(ws, name)) throw httpError(409, 'A background run started in another dashboard may still be going. Wait for it to end first.', 'running_elsewhere');
+      // Any task's background run another dashboard (or this one before a restart) may still have going.
+      if (await taskRunElsewhere(ws)) throw httpError(409, 'A background run started in another dashboard may still be going. Wait for it to end first.', 'running_elsewhere');
       const check = await this.adapter.status(ws);
       if (check.problems.length) throw httpError(409, check.problems[0]!.message, 'runner_problem');
       if (accountFingerprint(check) !== input.account) throw httpError(409, 'Another Claude account is signed in for dashboard runs now. Read the page again, then start the task.', 'account_changed');
@@ -235,10 +275,6 @@ export class TaskRunService {
           throw httpError(409, 'The task changed since you opened it. Read it again, then start it.', 'changed');
         }
         current.snapshot = { ...(await this.eligibility(ws, name, file.data as unknown as Record<string, unknown>)), started_at: current.run.started_at };
-        // The selection may have moved to another workspace while the checks ran: start only in the one asked for.
-        let selected: string | null = null;
-        try { selected = selectedWorkspacePath(); } catch { /* none */ }
-        if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
         if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
         const owner = await writeOwner(ws, name, 'claude-code', 'background', new Date(), runId);
         current.ownerId = owner.owner_id;
@@ -246,17 +282,22 @@ export class TaskRunService {
         // The intent, before the launch: a crash from here on still leaves a record that blocks a second writer.
         current.run = await writeTaskRun(ws, { ...current.run, heartbeat_at: new Date().toISOString() });
         await writeRunnerSettings(ws);
-        current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
-        current.heartbeat.unref?.();
-        // Launched under the lock, right after the last check: nothing can change the task in between.
+        // The last checks, right before the launch: the selection (another tab may have opened another workspace)
+        // and Stop. Nothing awaits between them and the launch.
+        let selected: string | null = null;
+        try { selected = selectedWorkspacePath(); } catch { /* none */ }
+        if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
+        if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
         current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
           undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
+        current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
+        current.heartbeat.unref?.();
+        // Its process, saved at once: a restart then finds it (probed, never signalled).
+        if (current.run.status === 'starting') {
+          current.run = { ...current.run, status: 'running', pid: current.handle.pid ?? null };
+          await writeTaskRun(ws, current.run).catch(() => {});
+        }
       }));
-      // A run that already ended (a very fast exit) keeps its ended state.
-      if (current.run.status === 'starting') {
-        current.run = { ...current.run, status: 'running', pid: current.handle?.pid ?? null };
-        await this.save(current);
-      }
       if (current.stopRequested) void current.handle?.stop(current.stopRequested);
       runEvents.emit('change', ws);
       return { ...current.run, steps: [], step_count: 0, last_step_at: null, local: true };
@@ -272,12 +313,6 @@ export class TaskRunService {
       }
       throw err;
     }
-  }
-
-  /** Whether the task's own record says a run may be going that this dashboard does not have. */
-  private async elsewhere(ws: string, name: string): Promise<boolean> {
-    const run = await readTaskRun(ws, name);
-    return run !== null && localTaskRuns.get(localKey(ws, name)) !== run.run_id && mayBeLive(run);
   }
 
   private beat(current: Going): void {
@@ -327,6 +362,8 @@ export class TaskRunService {
 
   /** The run ended: wait until everything it started is gone, verify the work, then release the task and the slot. */
   private async finish(current: Going, outcome: RunOutcome): Promise<void> {
+    if (current.ending) return;
+    current.ending = true;
     const stopped = outcome.stopped ?? current.stopRequested ?? undefined;
     current.run = { ...current.run, status: 'ending' };
     await this.save(current);
@@ -342,10 +379,14 @@ export class TaskRunService {
     const result = await this.verdict(current, { ...outcome, stopped }).catch((): Pick<TaskRun, 'status' | 'reason' | 'findings'> => ({ status: 'incomplete', reason: 'verify_failed' }));
     const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
     const refusedWrites = denials.filter((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name']))).length;
+    const revision = await taskRevision(current.workspace, current.id);
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
       refused: denials.length, refused_writes: refusedWrites, turns: typeof outcome.result?.num_turns === 'number' ? outcome.result.num_turns : null,
-      ...(cleanupConfirmed ? {} : { status: 'failed', reason: 'cleanup_uncertain' as const }),
+      ...(revision ? { task_revision: revision } : {}),
+      // Not confirmed gone (the dashboard is stopping): recorded as still ending, so the task stays claimed and a
+      // restart finds it (its process group is probed) instead of a finished run.
+      ...(cleanupConfirmed ? {} : { status: 'ending' as const, reason: 'cleanup_uncertain' as const, ended_at: null }),
     };
     await this.save(current);
     // Released only when nothing it started is left; otherwise the user recovers it on the task page.
@@ -354,7 +395,7 @@ export class TaskRunService {
         console.error(`Could not release ${current.id} after its background run: ${(err as Error).message}`);
       });
     }
-    this.close(current);
+    this.close(current, cleanupConfirmed);
   }
 
   /** How the run ended, from the tool's outcome and then from the files. Never success from the exit code alone. */
@@ -392,9 +433,10 @@ export class TaskRunService {
     const data = parseMarkdown(await fsp.readFile(file, 'utf-8')).data as Record<string, unknown>;
     if (data['status'] !== 'in_review') return incomplete('not_in_review');
     const rows = (Array.isArray(data['deliverables']) ? data['deliverables'] : []) as Array<Record<string, unknown>>;
-    const ids = rows.map((d) => (d && typeof d['id'] === 'string' ? d['id'] : '')).sort();
-    const expected = current.snapshot.rows.map((r) => r.id).sort();
-    if (JSON.stringify(ids) !== JSON.stringify(expected)) return incomplete('rows_changed');
+    // The same rows as at the start: same ids, each with the template and format it started with.
+    const now = rows.map((d) => `${String(d?.['id'])}\u0000${String(d?.['template_ref'])}\u0000${String(d?.['format']).toLowerCase()}`).sort();
+    const expected = current.snapshot.rows.map((r) => `${r.id}\u0000${r.template_ref}\u0000${r.format}`).sort();
+    if (JSON.stringify(now) !== JSON.stringify(expected)) return incomplete('rows_changed');
     const prefix = `tasks/active/${current.id}/deliverables/`;
     const used = new Set<string>();
     const since = Date.parse(current.snapshot.started_at);
@@ -420,10 +462,11 @@ export class TaskRunService {
     return { status: 'succeeded' };
   }
 
-  private close(current: Going): void {
+  private close(current: Going, cleanupConfirmed = true): void {
     if (current.heartbeat) clearInterval(current.heartbeat);
     current.heartbeat = null;
-    if (localTaskRuns.get(localKey(current.workspace, current.id)) === current.run.run_id) localTaskRuns.delete(localKey(current.workspace, current.id));
+    // Not confirmed gone: this dashboard keeps knowing it, so resuming the task stays refused until it stops.
+    if (cleanupConfirmed && localTaskRuns.get(localKey(current.workspace, current.id)) === current.run.run_id) localTaskRuns.delete(localKey(current.workspace, current.id));
     if (going === current) going = null;
     current.resolveDone();
     runEvents.emit('change', current.workspace);
@@ -433,14 +476,4 @@ export class TaskRunService {
 
 // One slot with the update runs: shutdown stops a task run too, and an update run waits for one going elsewhere.
 onStopTaskRun(() => TaskRunService.stopRunning());
-onTaskRunElsewhere(async (ws) => {
-  const dir = await workspaceEntry(ws, path.join(ws, '.situation-board', 'task-runs'), true).catch(() => null);
-  const names = dir ? await fsp.readdir(dir).catch(() => [] as string[]) : [];
-  for (const n of names) {
-    if (!/^TASK-\d{4}-\d{4}\.json$/.test(n)) continue;
-    const id = n.slice(0, -5);
-    const run = await readTaskRun(ws, id);
-    if (run && localTaskRuns.get(localKey(ws, id)) !== run.run_id && mayBeLive(run)) return id;
-  }
-  return null;
-});
+onTaskRunElsewhere(taskRunElsewhere);

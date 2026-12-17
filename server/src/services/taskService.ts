@@ -15,7 +15,7 @@ import { lock, unlock } from '../utils/fileLock';
 import { StakeholderService } from './stakeholderService';
 import { requireList, requireText, textList, textOf } from '../utils/loose';
 import { readOwner, removeOwner, writeOwner, type OwnerState, type OwnerTool, type TaskOwner } from './taskOwner';
-import { localKey, localTaskRuns, mayBeLive, readTaskRun } from './taskRunRecord';
+import { localKey, localTaskRuns, mayBeLive, readTaskRunState, taskRunPath } from './taskRunRecord';
 
 const fileService = new FileService();
 
@@ -816,9 +816,15 @@ If the executive comes back with feedback on a task that is already \`in_review\
       // never while it may still be going (this dashboard's, or one another dashboard keeps fresh); after an interruption
       // only when the user confirms it as a recovery, having checked the task's files.
       if (state.state === 'owned' && state.owner.kind === 'background') {
-        const run = await readTaskRun(ws, topLevelName(id));
-        const sameRun = run !== null && run.run_id === state.owner.run_id;
-        if (localTaskRuns.get(localKey(ws, id)) === state.owner.run_id || (sameRun && mayBeLive(run))) {
+        const record = await readTaskRunState(ws, topLevelName(id));
+        // A record that cannot be read is no evidence either way: never resumed past it (repair it first).
+        if (record.state === 'unreadable') {
+          throw Object.assign(httpError(409, 'Changes to this task are paused: the record of its background run cannot be read. Once nothing is working on the task, repair or remove the file named on the task page.'), { details: { code: 'task_run_unreadable', unreadable: taskRunPath(id) } });
+        }
+        const run = record.state === 'ok' ? record.run : null;
+        // A run of the same claim that may still be going (fresh, or its process or process group still there).
+        const live = run !== null && (run.run_id !== state.owner.run_id || mayBeLive(run));
+        if (localTaskRuns.get(localKey(ws, id)) === state.owner.run_id || live) {
           throw Object.assign(httpError(409, 'A background run is working on this task. Stop it first, or wait for it to end.'), { details: { code: 'task_run_going' } });
         }
         if (recover !== true) {

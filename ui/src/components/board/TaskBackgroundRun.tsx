@@ -9,7 +9,8 @@ import { apiGet, apiPost } from '@/utils/api';
 import { elapsed } from '@/utils/runSteps';
 import type { RunnerStatus } from '@/types';
 import type { TaskRunState, TaskRunView } from '@/utils/taskRun';
-import { reasonKey, stepKey, unfinished, notEligibleKey, QUIET_MS } from '@/utils/taskRun';
+import { reasonKey, refusalKey, stepKey, unfinished, notEligibleKey, QUIET_MS } from '@/utils/taskRun';
+import { formatDate } from '@/utils/format';
 
 const POLL_MS = 3000;
 
@@ -60,6 +61,12 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
   }, [taskId, workspace]);
 
   React.useEffect(() => { void read(); }, [read, seen, revision]);
+  // While a start is being checked: read every second, so the run (and its Stop) shows as soon as the server has it.
+  React.useEffect(() => {
+    if (busy !== 'start') return;
+    const poll = setInterval(() => void read(), 1000);
+    return () => clearInterval(poll);
+  }, [busy, read]);
   // While a run goes: checked one request at a time, and the clock ticks.
   React.useEffect(() => {
     if (!going) return;
@@ -78,7 +85,9 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
       await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/run`, { seen, seen_revision: revision, account: runner.account_fingerprint }, workspace);
       changed.current();
     } catch (err) {
-      notify.error(err, t('taskRun.couldNotStart'));
+      const key = refusalKey((err as { code?: unknown }).code);
+      if (key) notify.error(new Error(t(key)), t('taskRun.couldNotStart'));
+      else notify.error(err, t('taskRun.couldNotStart'));
     } finally {
       setBusy(null);
       void read();
@@ -90,7 +99,9 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
     try {
       await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/run/cancel`, { run_id: run.run_id }, workspace);
     } catch (err) {
-      notify.error(err, t('taskRun.couldNotStop'));
+      const key = refusalKey((err as { code?: unknown }).code);
+      if (key) notify.error(new Error(t(key)), t('taskRun.couldNotStop'));
+      else notify.error(err, t('taskRun.couldNotStop'));
     } finally {
       setBusy(null);
       void read();
@@ -119,8 +130,9 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
               title={dirty ? t('taskOwner.saveFirst') : undefined} onClick={() => void start()}>
               {t('taskRun.start')}
             </Button>
-            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}>
               {dirty ? t('taskOwner.saveFirst') : t('taskRun.startHint', { label })}
+              {!dirty && runner?.account?.email && <> {t('taskRun.account', { account: runner.account.email })}</>}
             </p>
           </div>
           <details>
@@ -182,6 +194,11 @@ function Going({ run, label, now, stopping, onStop }: { run: TaskRunView; label:
 /** How the last run ended, in plain words from its codes. */
 function Ended({ run }: { run: TaskRunView }) {
   const { t } = useLanguage();
+  // An earlier run of a task that changed since: said as history, never as the task's state now.
+  if (run.earlier) {
+    const date = run.ended_at ? formatDate(run.ended_at) : '';
+    return <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t(run.status === 'succeeded' ? 'taskRun.earlierSucceeded' : 'taskRun.earlierOther', { date })}</p>;
+  }
   if (run.status === 'succeeded') return <Notice tone="success">{t('taskRun.succeeded')}</Notice>;
   const findings = (run.findings ?? []).filter((f) => f.deliverable).slice(0, 3);
   return (

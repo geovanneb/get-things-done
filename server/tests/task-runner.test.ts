@@ -49,20 +49,26 @@ async function seen(fake: ReturnType<typeof fakeAdapter>) {
 }
 
 /** An adapter that runs nothing: the test plays the assistant and decides when and how the run ends. */
-function fakeAdapter() {
+function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: boolean } = {}) {
   const runs: { prompt: string; limits?: RunLimits; done: (o: RunOutcome) => void; alive: boolean; step?: (s: import('../src/services/runSteps').RunStep) => void }[] = [];
   const stops: StopReason[] = [];
   const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
   const adapter: AgentRunnerAdapter = {
     id: 'fake', label: 'Fake tool',
-    status: async () => ({ ...status }),
+    status: async () => { await options.beforeStatus?.(); return { ...status }; },
     start: (_ws, prompt, done, _gate, onStep, _key, limits) => {
       const run = { prompt, limits, done, alive: true, step: onStep };
       runs.push(run);
       return {
         pid: null,
         alive: () => run.alive,
-        stop: async (reason) => { stops.push(reason); run.alive = false; done({ exit_code: null, result: null, stderr: '', stopped: reason, cleanup: 'verified' }); },
+        stop: async (reason) => {
+          stops.push(reason);
+          // `stuck`: what the run started ignores the stop and stays.
+          if (options.stuck) return;
+          run.alive = false;
+          done({ exit_code: null, result: null, stderr: '', stopped: reason, cleanup: 'verified' });
+        },
       };
     },
   };
@@ -268,5 +274,120 @@ test('the run record and the live view carry only ids, states, times, counts and
   assert.ok(await idle());
   const saved = await fsp.readFile(path.join(ws, '.situation-board', 'task-runs', `${ID}.json`), 'utf-8');
   assert.ok(!/secret|context\/|tasks\//.test(saved), saved);
-  assert.deepEqual(Object.keys(JSON.parse(saved)).sort(), ['ended_at', 'heartbeat_at', 'pid', 'reason', 'refused', 'refused_writes', 'run_id', 'started_at', 'status', 'task_id', 'turns']);
+  assert.deepEqual(Object.keys(JSON.parse(saved)).sort(), ['ended_at', 'heartbeat_at', 'pid', 'reason', 'refused', 'refused_writes', 'run_id', 'started_at', 'status', 'task_id', 'task_revision', 'turns']);
+});
+
+
+test('an analysis whose clean-up is not confirmed keeps the slot: no task starts beside what is left', posix, async (t) => {
+  const ws = await workspace(t);
+  const cu = path.join(ws, 'context-updates', 'CU-2026-0001');
+  await fsp.mkdir(path.join(cu, 'materials'), { recursive: true });
+  await fsp.writeFile(path.join(cu, 'update.md'), stringifyMarkdown('', { id: 'CU-2026-0001', status: 'ready', title: 'Fictional', source_date: '2026-10-28', created_at: '2026-10-28T00:00:00.000Z' }));
+  const fake = fakeAdapter();
+  const runner = new AgentRunnerService(fake.adapter);
+  const tasks = new TaskRunService(fake.adapter);
+  await runner.startAnalysis('CU-2026-0001');
+  fake.runs[0]!.done({ exit_code: 1, result: null, stderr: '', cleanup: 'uncertain' });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(AgentRunnerService.busy(), 'the slot is still held');
+  await assert.rejects(tasks.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'busy');
+  fake.runs[0]!.alive = false;
+  assert.ok(await idle(10_000), 'freed once it is gone');
+  assert.equal(fake.runs.length, 1, 'never two launches');
+});
+
+test('a run another dashboard keeps fresh, for any task, blocks a start here', posix, async (t) => {
+  const ws = await workspace(t);
+  const now = new Date().toISOString();
+  await writeTaskRun(ws, { task_id: 'TASK-2026-0002', run_id: 'a'.repeat(32), status: 'running', started_at: now, ended_at: null, heartbeat_at: now, pid: null });
+  const fake = fakeAdapter();
+  await assert.rejects(new TaskRunService(fake.adapter).start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'running_elsewhere');
+  assert.equal(fake.runs.length, 0);
+  assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
+});
+
+test('Stop while the start is being checked: it never launches and nothing stays claimed', posix, async (t) => {
+  const ws = await workspace(t);
+  let service!: TaskRunService;
+  const fake = fakeAdapter({ beforeStatus: async () => {
+    const view = await service.get(ID);
+    void service.cancel(ID, view!.run_id).catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+  } });
+  service = new TaskRunService(fake.adapter);
+  await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'stopped');
+  assert.equal(fake.runs.length, 0, 'never launched');
+  assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
+  assert.ok(await idle());
+});
+
+test('eligibility fails closed: a file in place of a folder, hidden work, a row without its format, another task\'s file', posix, async (t) => {
+  const code = async (ws: string) => {
+    const fake = fakeAdapter();
+    try { await new TaskRunService(fake.adapter).eligibility(ws, ID); return 'ok'; } catch (err) { return (err as { details?: { code?: string } }).details?.code; }
+  };
+  const a = await workspace(t);
+  await fsp.writeFile(path.join(a, 'tasks', 'active', ID, 'deliverables'), 'not a folder');
+  assert.equal(await code(a), 'existing_work');
+  const b = await workspace(t);
+  await fsp.mkdir(path.join(b, 'tasks', 'active', ID, 'executions'), { recursive: true });
+  await fsp.writeFile(path.join(b, 'tasks', 'active', ID, 'executions', '.hidden-log.md'), 'earlier');
+  assert.equal(await code(b), 'existing_work');
+  const c = await workspace(t, { deliverables: [{ id: 'DEL-01', template_ref: 'brief', status: 'pending' }] });
+  assert.equal(await code(c), 'format_mismatch');
+  const d = await workspace(t, { id: 'TASK-2026-0099' });
+  assert.equal(await code(d), 'not_found');
+  const e = await workspace(t);
+  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-taskrun-outside-'));
+  t.after(() => fsp.rm(outside, { recursive: true, force: true }));
+  await fsp.symlink(outside, path.join(e, 'tasks', 'active', ID, 'deliverables'), 'dir');
+  assert.equal(await code(e), 'existing_work', 'a linked folder is refused, its path never said');
+});
+
+test('a run that swaps a row\'s template or format is not a success', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  await doTheWork(ws);
+  const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+  const raw = parseMarkdown(await fsp.readFile(file, 'utf-8'));
+  const data = raw.data as Record<string, unknown>;
+  await writeTask(ws, { ...data, deliverables: [{ ...(data['deliverables'] as Array<Record<string, unknown>>)[0], template_ref: 'page', format: 'html' }] }, raw.content);
+  fake.runs[0]!.done(success);
+  assert.ok(await idle());
+  assert.equal((await service.get(ID))?.reason, 'rows_changed');
+});
+
+test('a success is said as an earlier run once the task changed since', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  await doTheWork(ws);
+  fake.runs[0]!.done(success);
+  assert.ok(await idle());
+  assert.equal((await service.get(ID))?.earlier, false);
+  await writeTask(ws, { status: 'backlog', deliverables: [{ id: 'DEL-01', template_ref: 'brief', format: 'md', status: 'pending' }] });
+  const later = await service.get(ID);
+  assert.deepEqual([later?.status, later?.earlier], ['succeeded', true]);
+});
+
+test('a shutdown before the clean-up is confirmed leaves the task claimed and the run "ending", never free to resume', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter({ stuck: true });
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  // The run ends with something left, and stop() cannot end it.
+  const run = fake.runs[0]!;
+  run.done({ exit_code: 1, result: null, stderr: '', cleanup: 'uncertain' });
+  await new Promise((r) => setTimeout(r, 100));
+  await AgentRunnerService.stopAll();
+  assert.ok(await eventually(() => TaskRunService.going() === null, 10_000), 'the dashboard stops');
+  const record = await readTaskRun(ws, ID);
+  assert.equal(record?.status, 'ending');
+  const owner = await readOwner(ws, ID);
+  assert.equal(owner.state, 'owned', 'still claimed');
+  await assert.rejects(new TaskService().releaseTask(ID, owner.state === 'owned' ? owner.owner.owner_id : '', true), (err: Error & { details?: { code?: string } }) => err.details?.code === 'task_run_going');
+  run.alive = false;
 });

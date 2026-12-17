@@ -1113,6 +1113,11 @@ export class AgentRunnerService {
     } catch (err) {
       console.error(`Could not save how the run of ${current.run.update_id} ended: ${(err as Error).message}`);
     } finally {
+      // Not confirmed gone (#585): the slot and the gate stay until it is, so no other run starts beside what is left.
+      // Checked again until then; a dashboard that stops does not wait.
+      if (outcome.cleanup === 'uncertain') {
+        while (current.handle?.alive?.() && !closing) await new Promise((r) => setTimeout(r, 2_000));
+      }
       if (current.gate) await removeApprovalGate(current.gate);
       if (active === current) active = null;
       setAnalysisRunning(current.workspace, current.run.update_id, false);
