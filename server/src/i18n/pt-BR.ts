@@ -3855,7 +3855,7 @@ export default {
   "taskRun.couldNotStop": "Não foi possível parar a execução",
   "taskRun.unchecked": "O painel não conseguiu verificar se esta tarefa está rodando em segundo plano. Verifique de novo antes de iniciar.",
   "taskRun.seeDeliverables": "Veja: {list}.",
-  "taskRun.succeeded": "Concluído. A tarefa está pronta para sua revisão.",
+  "taskRun.succeeded": "A execução em segundo plano terminou ({date}) e entregou a tarefa para sua revisão.",
   "taskRun.end.stopped": "Parada. Os arquivos que já salvou são mantidos.",
   "taskRun.end.shutdown": "O painel parou durante a execução. Confira a tarefa e os arquivos antes de iniciar de novo.",
   "taskRun.end.timeout": "A execução passou de 60 minutos e foi parada. Os arquivos que já salvou são mantidos.",

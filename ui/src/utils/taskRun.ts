@@ -62,7 +62,6 @@ const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'sa
 
 /** How a run ended, from its status and reason code. */
 export function reasonKey(status: TaskRunStatus, reason: string | undefined): PlainMessageKey {
-  if (status === 'succeeded') return 'taskRun.succeeded';
   if (status === 'cancelled') return 'taskRun.end.stopped';
   if (reason && FAILED.has(reason)) return `taskRun.end.${reason}` as PlainMessageKey;
   if (reason && INCOMPLETE.has(reason)) return `taskRun.incomplete.${reason}` as PlainMessageKey;

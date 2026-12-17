@@ -13,7 +13,6 @@ function check(name: string, ok: boolean, detail = '') {
   if (!ok) failures++;
 }
 
-check('success', reasonKey('succeeded', undefined) === 'taskRun.succeeded');
 check('stopped', reasonKey('cancelled', 'stopped') === 'taskRun.end.stopped');
 check('timeout', reasonKey('failed', 'timeout') === 'taskRun.end.timeout');
 check('incomplete with a code', reasonKey('incomplete', 'file_old') === 'taskRun.incomplete.file_old');

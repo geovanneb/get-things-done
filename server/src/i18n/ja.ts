@@ -3852,7 +3852,7 @@ export default {
   "taskRun.couldNotStop": "実行を停止できませんでした",
   "taskRun.unchecked": "このタスクがバックグラウンドで実行中か確認できませんでした。開始する前にもう一度確認してください。",
   "taskRun.seeDeliverables": "対象:{list}。",
-  "taskRun.succeeded": "完了しました。タスクはレビュー待ちです。",
+  "taskRun.succeeded": "バックグラウンド実行が完了し({date})、タスクをレビューに回しました。",
   "taskRun.end.stopped": "停止しました。すでに保存されたファイルは残ります。",
   "taskRun.end.shutdown": "実行中にダッシュボードが停止しました。もう一度開始する前に、タスクとファイルを確認してください。",
   "taskRun.end.timeout": "60分を超えたため実行を停止しました。すでに保存されたファイルは残ります。",

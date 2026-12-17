@@ -818,7 +818,8 @@ If the executive comes back with feedback on a task that is already \`in_review\
       if (state.state === 'owned' && state.owner.kind === 'background') {
         const record = await readTaskRunState(ws, topLevelName(id));
         // A record that cannot be read is no evidence either way: never resumed past it (repair it first).
-        if (record.state === 'unreadable') {
+        // Missing too: it is written before the launch, so its absence cannot prove the run never started.
+        if (record.state === 'unreadable' || record.state === 'none') {
           throw Object.assign(httpError(409, 'Changes to this task are paused: the record of its background run cannot be read. Once nothing is working on the task, repair or remove the file named on the task page.'), { details: { code: 'task_run_unreadable', unreadable: taskRunPath(id) } });
         }
         const run = record.state === 'ok' ? record.run : null;

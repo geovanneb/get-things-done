@@ -3855,7 +3855,7 @@ export default {
   "taskRun.couldNotStop": "No se pudo detener la ejecución",
   "taskRun.unchecked": "El panel no pudo comprobar si esta tarea se está ejecutando en segundo plano. Vuelve a comprobarlo antes de iniciarla.",
   "taskRun.seeDeliverables": "Ver: {list}.",
-  "taskRun.succeeded": "Terminado. La tarea está lista para tu revisión.",
+  "taskRun.succeeded": "La ejecución en segundo plano terminó ({date}) y entregó la tarea para tu revisión.",
   "taskRun.end.stopped": "Detenida. Los archivos que ya guardó se conservan.",
   "taskRun.end.shutdown": "El panel se detuvo durante la ejecución. Revisa la tarea y sus archivos antes de volver a iniciarla.",
   "taskRun.end.timeout": "La ejecución tardó más de 60 minutos y se detuvo. Los archivos que ya guardó se conservan.",

@@ -392,3 +392,49 @@ test('a shutdown before the clean-up is confirmed leaves the task claimed and th
   await assert.rejects(new TaskService().releaseTask(ID, owner.state === 'owned' ? owner.owner.owner_id : '', true), (err: Error & { details?: { code?: string } }) => err.details?.code === 'task_run_going');
   run.alive = false;
 });
+
+test('the workspace\'s run lease: another dashboard\'s live lease refuses a start here; a dead one does not', posix, async (t) => {
+  const ws = await workspace(t);
+  const file = path.join(ws, '.situation-board', 'run-slot.json');
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, JSON.stringify({ holder: 'TASK-2026-0002', lease_id: 'a'.repeat(32), heartbeat_at: new Date().toISOString(), pid: null }));
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'running_elsewhere');
+  assert.equal(fake.runs.length, 0);
+  // Stale, with no process left: free.
+  await fsp.writeFile(file, JSON.stringify({ holder: 'TASK-2026-0002', lease_id: 'a'.repeat(32), heartbeat_at: '2026-06-01T00:00:00.000Z', pid: null }));
+  const run = await service.start(ID, await seen(fake));
+  assert.equal(run.status, 'running');
+  assert.equal(JSON.parse(await fsp.readFile(file, 'utf-8')).holder, ID, 'the lease is ours now');
+  await service.cancel(ID, run.run_id);
+  assert.ok(await idle());
+  assert.equal(await fsp.readFile(file, 'utf-8').catch(() => null), null, 'given back once it ended');
+  // A lease that cannot be read blocks (never read as free).
+  await fsp.writeFile(file, '{not json');
+  await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'running_elsewhere');
+});
+
+test('an analysis whose clean-up is not confirmed keeps the workspace lease on disk until it is gone', posix, async (t) => {
+  const ws = await workspace(t);
+  const cu = path.join(ws, 'context-updates', 'CU-2026-0001');
+  await fsp.mkdir(path.join(cu, 'materials'), { recursive: true });
+  await fsp.writeFile(path.join(cu, 'update.md'), stringifyMarkdown('', { id: 'CU-2026-0001', status: 'ready', title: 'Fictional', source_date: '2026-10-28', created_at: '2026-10-28T00:00:00.000Z' }));
+  const file = path.join(ws, '.situation-board', 'run-slot.json');
+  const fake = fakeAdapter();
+  await new AgentRunnerService(fake.adapter).startAnalysis('CU-2026-0001');
+  assert.equal(JSON.parse(await fsp.readFile(file, 'utf-8')).holder, 'CU-2026-0001');
+  fake.runs[0]!.done({ exit_code: 1, result: null, stderr: '', cleanup: 'uncertain' });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(await fsp.readFile(file, 'utf-8').catch(() => null), 'still leased while something may be left');
+  fake.runs[0]!.alive = false;
+  assert.ok(await idle(10_000));
+  assert.ok(await eventually(async () => (await fsp.readFile(file, 'utf-8').catch(() => null)) === null), 'given back once gone');
+});
+
+test('a background claim whose run record is missing is never resumed past (it may have launched)', posix, async (t) => {
+  const ws = await workspace(t);
+  const { writeOwner } = await import('../src/services/taskOwner');
+  const owner = await writeOwner(ws, ID, 'claude-code', 'background', new Date(), 'f'.repeat(32));
+  await assert.rejects(new TaskService().releaseTask(ID, owner.owner_id, true), (err: Error & { details?: { code?: string } }) => err.details?.code === 'task_run_unreadable');
+});

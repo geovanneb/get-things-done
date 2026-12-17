@@ -199,7 +199,8 @@ function Ended({ run }: { run: TaskRunView }) {
     const date = run.ended_at ? formatDate(run.ended_at) : '';
     return <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t(run.status === 'succeeded' ? 'taskRun.earlierSucceeded' : 'taskRun.earlierOther', { date })}</p>;
   }
-  if (run.status === 'succeeded') return <Notice tone="success">{t('taskRun.succeeded')}</Notice>;
+  // Said as what happened then (with its date): the output check below says what is there now.
+  if (run.status === 'succeeded') return <Notice tone="success">{t('taskRun.succeeded', { date: run.ended_at ? formatDate(run.ended_at) : '' })}</Notice>;
   const findings = (run.findings ?? []).filter((f) => f.deliverable).slice(0, 3);
   return (
     <Notice tone={run.status === 'cancelled' ? 'info' : 'warning'}>

@@ -3854,7 +3854,7 @@ export const en = {
   "taskRun.couldNotStop": "Could not stop the run",
   "taskRun.unchecked": "The dashboard could not check whether this task runs in the background. Check again before starting it.",
   "taskRun.seeDeliverables": "See: {list}.",
-  "taskRun.succeeded": "Finished. The task is ready for your review.",
+  "taskRun.succeeded": "The background run finished ({date}) and handed the task in for your review.",
   "taskRun.end.stopped": "Stopped. Files it already saved are kept.",
   "taskRun.end.shutdown": "The dashboard stopped while the run was going. Check the task and its files before starting again.",
   "taskRun.end.timeout": "The run took longer than 60 minutes and was stopped. Files it already saved are kept.",

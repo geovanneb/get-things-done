@@ -13,6 +13,7 @@ import { GATE_TOOL, readGateLog, removeApprovalGate, writeApprovalGate, type App
 import { processAlive, setAnalysisRunning } from './runState';
 import { refuseWhileUpdating } from './appActivity';
 import { stepsFromMessage, type RunStep } from './runSteps';
+import { acquireLease, releaseLease, setLeasePid } from './runSlotLease';
 import { parseMarkdown } from '../utils/markdown';
 import { part, said, type SaidPart } from '../i18n/said';
 
@@ -1031,6 +1032,7 @@ export class AgentRunnerService {
     setAnalysisRunning(workspace, uid, true);
     runsChanged(workspace);
     const release = () => {
+      void releaseLease(workspace);
       if (active === current) active = null;
       setAnalysisRunning(workspace, uid, false);
       resolveDone();
@@ -1042,10 +1044,13 @@ export class AgentRunnerService {
       if (queued) refuseWhileUpdating();
       // Changes to this update already under way finish first; new ones see the run and wait for it.
       await new ContextUpdateService().settled(uid);
-      const orphan = await this.orphan(workspace);
-      if (orphan) throw httpError(409, `A run started before the dashboard restarted may still be going (${orphan.update_id}, process ${orphan.pid}). Wait for it to end first.`);
-      const taskElsewhere = await taskRunElsewhere?.(workspace);
-      if (taskElsewhere) throw httpError(409, `A background run of ${taskElsewhere} may still be going. Wait for it to end first.`);
+      // The workspace's run lease, checked and taken in one step across dashboards (#585): no other dashboard starts a
+      // run here until this one has ended and everything it started is gone.
+      const refused = await acquireLease(workspace, uid, async () => {
+        const orphan = await this.orphan(workspace);
+        return orphan ? orphan.update_id : (await taskRunElsewhere?.(workspace)) ?? null;
+      });
+      if (refused) throw httpError(409, `A run${refused.holder ? ` (${refused.holder})` : ''} may still be going in this workspace, from another dashboard or from before a restart. Wait for it to end first.`);
       const before = await this.updateStatus(workspace, uid);
       if (before === null) throw httpError(404, `Context update not found: ${uid}`);
       if (!allowedStatus.includes(before)) throw httpError(409, `Cannot ${command} while the update is "${before}"`);
@@ -1082,6 +1087,8 @@ export class AgentRunnerService {
         current.run = { ...current.run, pid: current.handle.pid };
         await this.record(current).catch(() => {});
       }
+      // The process in the lease, for other dashboards and a restart; a lease that cannot say it ends the run.
+      await setLeasePid(workspace, current.handle.pid).catch(() => { current.stopRequested ??= 'cancelled'; });
       // Stop or shutdown asked for while the process was starting: end it now.
       if (current.stopRequested) void current.handle.stop(current.stopRequested);
     } catch (err) {
@@ -1115,9 +1122,13 @@ export class AgentRunnerService {
     } finally {
       // Not confirmed gone (#585): the slot and the gate stay until it is, so no other run starts beside what is left.
       // Checked again until then; a dashboard that stops does not wait.
+      let left = false;
       if (outcome.cleanup === 'uncertain') {
         while (current.handle?.alive?.() && !closing) await new Promise((r) => setTimeout(r, 2_000));
+        left = current.handle?.alive?.() ?? false;
       }
+      // Given back only once everything is gone; kept on disk when the dashboard stops before that (its group is probed).
+      await releaseLease(current.workspace, left);
       if (current.gate) await removeApprovalGate(current.gate);
       if (active === current) active = null;
       setAnalysisRunning(current.workspace, current.run.update_id, false);

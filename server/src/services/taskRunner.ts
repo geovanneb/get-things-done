@@ -17,6 +17,7 @@ import {
   type TaskRun, type TaskRunFinding, type TaskRunReason,
 } from './taskRunRecord';
 import { topLevelName, workspaceEntry } from '../utils/files';
+import { acquireLease, releaseLease, setLeasePid } from './runSlotLease';
 
 /**
  * Runs a task from the dashboard in the background (#585 part 5): the installed Claude Code runs the workspace's own
@@ -257,13 +258,17 @@ export class TaskRunService {
     localTaskRuns.set(localKey(ws, name), runId);
     runEvents.emit('change', ws);
     let claimed = false;
+    let leased = false;
     try {
-      // Slow checks first, outside the task's lock: the runner, then anything recorded as going elsewhere.
       await this.eligibility(ws, name);
-      const elsewhere = await new AgentRunnerService(this.adapter).orphan(ws);
-      if (elsewhere) throw httpError(409, 'A run started before the dashboard restarted may still be going. Wait for it to end first.', 'running_elsewhere');
-      // Any task's background run another dashboard (or this one before a restart) may still have going.
-      if (await taskRunElsewhere(ws)) throw httpError(409, 'A background run started in another dashboard may still be going. Wait for it to end first.', 'running_elsewhere');
+      // The workspace's run lease, checked and taken in one step across dashboards: an update run or another task's
+      // run going elsewhere (or left from before a restart) refuses it.
+      const refused = await acquireLease(ws, name, async () => {
+        const orphan = await new AgentRunnerService(this.adapter).orphan(ws);
+        return orphan ? orphan.update_id : taskRunElsewhere(ws);
+      });
+      if (refused) throw httpError(409, 'A run started elsewhere may still be going. Wait for it to end.', 'running_elsewhere');
+      leased = true;
       const check = await this.adapter.status(ws);
       if (check.problems.length) throw httpError(409, check.problems[0]!.message, 'runner_problem');
       if (accountFingerprint(check) !== input.account) throw httpError(409, 'Another Claude account is signed in for dashboard runs now. Read the page again, then start the task.', 'account_changed');
@@ -292,10 +297,18 @@ export class TaskRunService {
           undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
         current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
         current.heartbeat.unref?.();
-        // Its process, saved at once: a restart then finds it (probed, never signalled).
-        if (current.run.status === 'starting') {
-          current.run = { ...current.run, status: 'running', pid: current.handle.pid ?? null };
-          await writeTaskRun(ws, current.run).catch(() => {});
+        // Its process, saved at once in the record and the lease: a restart and other dashboards then find it (probed,
+        // never signalled). If that cannot be saved, the run is stopped rather than left untraceable.
+        const pid = current.handle.pid ?? null;
+        try {
+          await setLeasePid(ws, pid);
+          if (current.run.status === 'starting') {
+            current.run = { ...current.run, status: 'running', pid };
+            await writeTaskRun(ws, current.run);
+          }
+        } catch {
+          current.stopRequested ??= 'cancelled';
+          void current.handle.stop('cancelled');
         }
       }));
       if (current.stopRequested) void current.handle?.stop(current.stopRequested);
@@ -309,6 +322,7 @@ export class TaskRunService {
           current.run = { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };
           await writeTaskRun(ws, current.run).catch(() => {});
         }
+        if (leased) await releaseLease(ws);
         this.close(current);
       }
       throw err;
@@ -395,6 +409,7 @@ export class TaskRunService {
         console.error(`Could not release ${current.id} after its background run: ${(err as Error).message}`);
       });
     }
+    await releaseLease(current.workspace, !cleanupConfirmed);
     this.close(current, cleanupConfirmed);
   }
 
