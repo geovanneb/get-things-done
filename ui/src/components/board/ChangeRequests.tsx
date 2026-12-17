@@ -21,7 +21,7 @@ function newRequestId(): string {
  * Request changes on a task in review (#79): dated feedback kept in the task, and the task back to rework in one
  * step. No agent is started from here. The feedback reaches the agent through task.md; it marks each one addressed.
  */
-export default function ChangeRequests({ task, dirty, onRequested }: { task: Task; dirty: boolean; onRequested: () => void }) {
+export default function ChangeRequests({ task, dirty, onRequested, paused = false }: { task: Task; dirty: boolean; onRequested: () => void; /** An assistant works on the task (#585): nothing is sent, the text typed stays. */ paused?: boolean }) {
   const { t } = useLanguage();
   const notify = useNotify();
   const [open, setOpen] = React.useState(false);
@@ -70,12 +70,12 @@ export default function ChangeRequests({ task, dirty, onRequested }: { task: Tas
         <h3 id={`change-requests-${task.id}`} style={sectionLabelStyle}>{t('changeRequests.title')}</h3>
         <span style={{ flex: 1 }} />
         {inReview && (
-          <Button size="sm" variant="secondary" disabled={dirty} onClick={start}>{t('changeRequests.requestChanges')}</Button>
+          <Button size="sm" variant="secondary" disabled={dirty || paused} onClick={start}>{t('changeRequests.requestChanges')}</Button>
         )}
       </div>
       {inReview && (
         <p style={{ margin: '0 0 var(--space-2)', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-          {dirty ? t('changeRequests.saveFirst') : t('changeRequests.hint')}
+          {paused ? t('taskOwner.pausedHint') : dirty ? t('changeRequests.saveFirst') : t('changeRequests.hint')}
         </p>
       )}
       {requests.length > 0 && (
@@ -97,10 +97,11 @@ export default function ChangeRequests({ task, dirty, onRequested }: { task: Tas
         footer={(
           <>
             <Button variant="ghost" onClick={() => setOpen(false)} disabled={saving}>{t('cancel')}</Button>
-            <Button variant="primary" loading={saving} disabled={!feedback.trim()} onClick={() => void submit()}>{t('changeRequests.send')}</Button>
+            <Button variant="primary" loading={saving} disabled={!feedback.trim() || paused} onClick={() => void submit()}>{t('changeRequests.send')}</Button>
           </>
         )}>
         <Textarea label={t('changeRequests.feedbackLabel')} value={feedback} onChange={setFeedback} rows={6} />
+        {paused && <p style={{ margin: 'var(--space-2) 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('taskOwner.pausedHint')}</p>}
       </Modal>
     </section>
   );

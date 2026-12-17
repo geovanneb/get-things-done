@@ -189,7 +189,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
   return (
     <div className="gtd-detail">
       <div className="gtd-detail__main">
-        <ChangeRequests task={task} dirty={dirty} onRequested={onRequested} />
+        <ChangeRequests task={task} dirty={dirty} onRequested={onRequested} paused={readOnly} />
         <TaskWaiting task={task} dirty={dirty} onChanged={onRequested} readOnly={readOnly} />
         {task.meeting_action && <TaskMeetingAction taskId={task.id} refreshKey={savedCount} />}
         <MarkdownSection label={t('newTaskModal.objective')} content={task.body ?? ''} onChange={saveField('body')} closeSignal={savedCount} mentions readOnly={readOnly} />
@@ -388,6 +388,9 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   const [pinError, setPinError] = useState<string | null>(null);
   // The task changed since editing began, so the save was refused: the draft stays until the user loads the latest.
   const [conflict, setConflict] = useState(false);
+  // Unsaved edits that were on the page while an assistant worked on the task: it may have changed the task without a
+  // newer timestamp, so they are never saved over its work. Once editing resumes they are shown as a conflict instead.
+  const [pausedDraft, setPausedDraft] = useState(false);
 
   // Re-read the task when it changes on disk (agent updating status, deliverables)
   const tasksVersion = useDataVersion('tasks');
@@ -441,7 +444,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
         const body = await res.json().catch(() => null) as { details?: { code?: string } } | null;
         if (body?.details?.code === 'task_busy') { notify.error(new Error(t('taskDetail.busyTryAgain')), t('taskDetail.couldNotSave')); return; }
         // Not a newer version either: an assistant now works on the task. The page pauses and keeps the draft.
-        if (body?.details?.code === 'task_owned') { refetchOwner(); return; }
+        if (body?.details?.code === 'task_owned') { setPausedDraft(true); refetchOwner(); return; }
         setConflict(true);
         return;
       }
@@ -499,6 +502,13 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   const readOnly = archived || gone;
   // Paused while an assistant works on the task, or while that is not known: shown, never edited or saved.
   const locked = readOnly || owner.paused;
+  useEffect(() => {
+    if (!isDirty) { setPausedDraft(false); return; }
+    if (owner.paused && owner.state !== null) setPausedDraft(true);
+  }, [isDirty, owner.paused, owner.state]);
+  useEffect(() => {
+    if (pausedDraft && isDirty && !owner.paused) setConflict(true);
+  }, [pausedDraft, isDirty, owner.paused]);
   const tabs: { key: TaskTab; label: string }[] = [
     { key: 'work', label: t('groupWork') },
     ...(readOnly ? [] : [{ key: 'files' as TaskTab, label: t('newTaskModal.files') }]),
@@ -540,7 +550,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
               {t('taskDetail.recordThisMeeting')}
             </Button>
           )}
-          {isDirty && canSave(draftState) && !owner.paused && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
+          {isDirty && canSave(draftState) && !owner.paused && !pausedDraft && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
           {!locked && <IconButton label={t('taskDetail.deleteTask')} icon={icons.trash} tone="danger" outline onClick={handleDelete} disabled={deleting} />}
           <IconButton label={t('taskDetail.closeTask')} icon={icons.close} onClick={close} />
         </div>

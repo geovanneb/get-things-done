@@ -119,9 +119,12 @@ router.post('/:id/execution-package', async (req: Request, res: Response) => {
     selectedStakeholderRefs: req.body.selectedStakeholderRefs,
   };
   const id = param(req, 'id');
-  const pkg = await executionPackageService.buildPackage(id, options);
-  // Written into the task's folder: never while an assistant works on the task, nor into a task archived meanwhile.
-  const savedPath = await taskService.whileNotOwned(id, () => executionPackageService.savePackage(pkg));
+  // Built (it may pin meetings and write a sheet for the run) and saved into the task's folder under the task's lock:
+  // never while an assistant works on the task, nor into a task archived meanwhile.
+  const { pkg, savedPath } = await taskService.whileNotOwned(id, async () => {
+    const built = await executionPackageService.buildPackage(id, options);
+    return { pkg: built, savedPath: await executionPackageService.savePackage(built) };
+  });
   res.status(201).json({ ...pkg, saved_path: savedPath });
 });
 

@@ -23,7 +23,8 @@ export type TaskOwnerState =
 export function useTaskOwner(id: string | undefined, version: number) {
   const { data, error, refetch } = useApi<TaskOwnerState>(`/api/tasks/${encodeURIComponent(id ?? '')}/owner`, [id, version]);
   const state: TaskOwnerState | null = data;
-  return { state, failed: !data && !!error, paused: state?.state !== 'free', refetch };
+  // A failed check is never taken as free, even after an earlier answer said so: the task may have been started since.
+  return { state, failed: !!error, paused: state?.state !== 'free' || !!error, refetch };
 }
 
 /** When the run was started, as a day and a time in the interface language. */
@@ -92,6 +93,7 @@ export default function TaskOwnerNotice({ taskId, owner, failed, dirty, onChange
       </Notice>
     );
   } else if (failed) {
+    // Not known (the check failed, or an earlier "free" could not be confirmed again).
     notice = (
       <Notice tone="warning" title={t('taskOwner.uncheckedTitle')}
         action={<Button size="sm" variant="secondary" onClick={onChanged}>{t('taskOwner.checkAgain')}</Button>}>

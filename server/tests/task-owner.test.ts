@@ -162,3 +162,31 @@ test('owner records are reported by the file watcher; other files in that folder
   assert.equal(TASK_OWNER_RECORD.test('/w/.situation-board/task-owners/TASK-2026-0001.json.tmp'), false);
   assert.equal(TASK_OWNER_RECORD.test('/w/.situation-board/task-owners/other.json'), false);
 });
+
+test('a launch still opening past the limit: the lock goes, but its run is not released until the launch settles', async (t) => {
+  const { tasks, task } = await workspace(t);
+  let settle!: () => void;
+  let launches = 0;
+  const slow = () => { launches++; return new Promise<void>((resolve) => { settle = resolve; }); };
+  let owner = '';
+  await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, slow, 50),
+    (err: { owner?: { owner_id: string }; timedOut?: boolean }) => { owner = err.owner!.owner_id; return err.timedOut === true; });
+  // Resume and a second Run while the first window may still open: refused, nothing launched again.
+  await assert.rejects(tasks.releaseTask(task.id, owner), (err: { details?: { code?: string } }) => err.details?.code === 'task_starting');
+  await assert.rejects(tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, slow, 50), owned);
+  assert.equal(launches, 1);
+  settle();
+  await new Promise((r) => setTimeout(r, 10));
+  await tasks.releaseTask(task.id, owner);
+  assert.equal((await tasks.taskOwner(task.id)).state, 'free');
+});
+
+test('a refused execution package writes nothing: building it happens under the same check', async (t) => {
+  const { ws, tasks, task } = await workspace(t);
+  await tasks.reserveTask(task.id, { tool: 'claude-code', kind: 'terminal', seen: task.updated_at }, async () => undefined);
+  const before = await fsp.readdir(path.join(ws, 'tasks', 'active', task.id));
+  let built = false;
+  await assert.rejects(tasks.whileNotOwned(task.id, async () => { built = true; }), owned);
+  assert.equal(built, false);
+  assert.deepEqual(await fsp.readdir(path.join(ws, 'tasks', 'active', task.id)), before);
+});

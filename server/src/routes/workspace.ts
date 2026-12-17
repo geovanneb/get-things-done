@@ -4,7 +4,7 @@ import { teamReviewState } from '../services/teamReviewService';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { beginStart } from '../services/appActivity';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { Router, Request, Response, NextFunction } from 'express';
 import { fileInside, sendFile } from '../utils/files';
@@ -143,6 +143,20 @@ export async function reviewTarget(workspacePath: string, request: AssistantRequ
  * folder (see requestTarget). No value from the request body reaches the shell.
  */
 async function openInTerminal(workspacePath: string, program: string, args: readonly string[] = []): Promise<void> {
+  try {
+    await openInTerminalUnchecked(workspacePath, program, args);
+  } catch (err) {
+    // Only a launcher that could not be started at all opened nothing for sure; any other failure may have opened it.
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { notStarted: notStarted(err) });
+  }
+}
+
+/** True when the error says the launcher program itself could not be started (so no window opened). */
+function notStarted(err: unknown): boolean {
+  return (err as { code?: unknown }).code === 'ENOENT' || (err as { notStarted?: unknown }).notStarted === true;
+}
+
+async function openInTerminalUnchecked(workspacePath: string, program: string, args: readonly string[] = []): Promise<void> {
   const shellCommand = `cd ${shellQuote(workspacePath)} && ${[program, ...args.map(shellQuote)].join(' ')}`;
 
   if (process.platform === 'darwin') {
@@ -162,17 +176,19 @@ async function openInTerminal(workspacePath: string, program: string, args: read
     return;
   }
 
-  // Linux: try the common terminal emulators in order.
+  // Linux: the first of the common terminal emulators that is installed. Once one has started, it is the window: some
+  // stay running for the whole session, so the launch is done when it starts, and no other is ever tried after it,
+  // which could send the same request twice.
   const candidates = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm'];
   for (const term of candidates) {
-    try {
-      await execFileAsync(term, ['-e', 'bash', '-lc', `${shellCommand}; exec bash`]);
-      return;
-    } catch {
-      // try the next one
-    }
+    const started = await new Promise<boolean>((resolve, reject) => {
+      const child = spawn(term, ['-e', 'bash', '-lc', `${shellCommand}; exec bash`], { detached: true, stdio: 'ignore' });
+      child.once('spawn', () => { child.unref(); resolve(true); });
+      child.once('error', (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? resolve(false) : reject(err)));
+    });
+    if (started) return;
   }
-  throw new Error('No supported terminal emulator found.');
+  throw Object.assign(new Error('No supported terminal emulator found.'), { notStarted: true });
 }
 
 /** Opens the workspace folder in VS Code, for Copilot without its CLI. The path is an argument, never shell text. */
@@ -533,7 +549,7 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
     // until the user resumes editing on the task page: the app cannot see when a terminal session ends.
     let reserved;
     try {
-      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'] }, () => withLaunchLimit(open()));
+      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'] }, open, LAUNCH_LIMIT_MS);
     } catch (err) {
       const owner = (err as { owner?: unknown }).owner;
       const status = (err as { statusCode?: unknown }).statusCode;
@@ -542,12 +558,13 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
         return;
       }
       if (!owner) throw err;
-      // Recorded, but the window did not open for sure. A launch that timed out may still open: no command then, so the
-      // request is never run twice. One that failed outright gets the command to run by hand, which the record covers.
-      if (err instanceof LaunchTimeout) {
-        res.status(500).json({ error: 'Failed to open the assistant', message: LAUNCH_UNSURE, details: { code: 'launch_uncertain', owner } });
-      } else {
+      // Recorded, but not confirmed open. Only a launcher that could not start at all gets the command to run by hand
+      // (which the record covers); a timeout or any other failure may still open a window, so no command then: the
+      // request is never sent twice.
+      if (notStarted(err)) {
         res.status(500).json({ error: 'Failed to open the assistant', message: (err as Error).message, tool, via: launch.via, command, details: { code: 'launch_failed', owner } });
+      } else {
+        res.status(500).json({ error: 'Failed to open the assistant', message: LAUNCH_UNSURE, details: { code: 'launch_uncertain', owner } });
       }
       return;
     }
@@ -567,13 +584,7 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
 const taskService = new TaskService();
 /** How long a task's launch may hold the task's lock: a save waiting behind it gives up after 5 seconds. */
 const LAUNCH_LIMIT_MS = 4000;
-const LAUNCH_UNSURE = 'The assistant took too long to open, so it may or may not have started. Check for its window before running the task again.';
-class LaunchTimeout extends Error {}
-function withLaunchLimit(launch: Promise<void>): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new LaunchTimeout(LAUNCH_UNSURE)), LAUNCH_LIMIT_MS); });
-  return Promise.race([launch, limit]).finally(() => clearTimeout(timer));
-}
+const LAUNCH_UNSURE = "The dashboard couldn't confirm that the assistant started. Its window may still open: check for it before running the task again.";
 
 // GET /api/workspace/validate
 router.get('/validate', async (req: Request, res: Response) => {

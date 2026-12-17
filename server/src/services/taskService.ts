@@ -89,6 +89,12 @@ function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
 }
 
+/**
+ * Tasks whose launch has not settled yet, in this dashboard: task id → the run's owner_id. A launch is dispatched once;
+ * its run is not released while it may still open a window.
+ */
+const dispatching = new Map<string, string>();
+
 /** Refuses a dashboard change while the task has an owner record, or one that cannot be read (#585). */
 function refuseOwned(state: OwnerState): void {
   if (state.state === 'owned') {
@@ -705,7 +711,7 @@ If the executive comes back with feedback on a task that is already \`in_review\
    * the user did not see. The record stays when the launch fails or times out: the window may still have opened, or the
    * user runs the command by hand; the user releases it on the task page.
    */
-  async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown }, launch: () => Promise<T>): Promise<{ owner: TaskOwner; result: T }> {
+  async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown }, launch: () => Promise<T>, limitMs = 4000): Promise<{ owner: TaskOwner; result: T }> {
     if (typeof input.seen !== 'string') throw httpError(400, 'Say which version of the task you saw.');
     const ws = workspaceService.getWorkspacePath();
     return this.withTaskLock(id, async () => {
@@ -713,8 +719,16 @@ If the executive comes back with feedback on a task that is already \`in_review\
       const { data } = await fileService.readMarkdown<Task>(taskFile);
       if (stampText(data.updated_at) !== input.seen) throw httpError(409, 'The task changed since you opened it. Read it again, then try again.');
       const owner = await writeOwner(ws, topLevelName(id), input.tool, input.kind);
+      const key = topLevelName(id);
       try {
-        return { owner, result: await launch() };
+        // Still opening past the limit: the lock goes, but the run cannot be released until the launch has settled, so a
+        // resume and a new Run never start a second window while the first may still open.
+        const dispatch = launch();
+        dispatching.set(key, owner.owner_id);
+        void dispatch.then(() => undefined, () => undefined).then(() => { if (dispatching.get(key) === owner.owner_id) dispatching.delete(key); });
+        let timer: NodeJS.Timeout | undefined;
+        const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The assistant took too long to open.'), { timedOut: true })), limitMs); });
+        return { owner, result: await Promise.race([dispatch, limit]).finally(() => clearTimeout(timer)) };
       } catch (err) {
         throw Object.assign(err instanceof Error ? err : new Error(String(err)), { owner });
       }
@@ -734,6 +748,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
       if (state.state === 'unreadable') refuseOwned(state);
       if (state.state === 'owned' && state.owner.owner_id !== ownerId) {
         throw Object.assign(httpError(409, 'Someone started the assistant on this task again. Read the task again before resuming editing.'), { details: { code: 'task_owned', owner: state.owner } });
+      }
+      if (dispatching.get(topLevelName(id)) === ownerId) {
+        throw Object.assign(httpError(409, 'The assistant is still being opened. Try again in a moment.'), { details: { code: 'task_starting' } });
       }
       await removeOwner(ws, topLevelName(id));
     }, false, true);
