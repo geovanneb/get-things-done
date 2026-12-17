@@ -4,7 +4,7 @@ import { WorkspaceService } from './workspace';
 import { topLevelName, workspaceEntry } from '../utils/files';
 import { parseMarkdown } from '../utils/markdown';
 import { timestampFromFilename } from './executionLog';
-import { checkOfficeFile } from '../utils/officeEncryption';
+import { checkOfficeHandle } from '../utils/officeEncryption';
 
 /**
  * A basic, read-only check of a task's finished work, for the task page when the task is in review: is every listed
@@ -26,6 +26,10 @@ const PDF = Buffer.from('%PDF-');
 /** How much of the end of a ZIP is read to find its central directory's entry names (a few entries are enough). */
 const TAIL_BYTES = 64 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
+/** Task statuses the app writes; any other text is returned as `unknown`, never echoed. */
+const STATUSES = new Set(['backlog', 'ready', 'in_progress', 'blocked', 'review', 'in_review', 'approved', 'done', 'archived']);
+/** Opened read-only, never through a link, and without waiting on a pipe or device put in a file's place. */
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 export type OutputFinding =
   | { code: 'no_rows' }
@@ -46,6 +50,8 @@ export type OutputFinding =
 export interface OutputCheck {
   /** The task's status as read for this check; the page shows the result only when it matches what it shows. */
   status: string;
+  /** The task's `updated_at` as read for this check (ISO), so the page can tell a result for an older save. */
+  updated_at: string | null;
   /** The deliverable ids checked, in order (cancelled ones left out), for the page to match against its own. */
   deliverables: string[];
   findings: OutputFinding[];
@@ -59,6 +65,10 @@ const workspaceService = new WorkspaceService();
 const label = (d: Record<string, unknown>, i: number) => (typeof d['id'] === 'string' && ID.test(d['id']) ? d['id'] : `#${i + 1}`);
 const knownFormat = (value: unknown): KnownFormat | null =>
   typeof value === 'string' && (KNOWN_FORMATS as readonly string[]).includes(value.toLowerCase()) ? value.toLowerCase() as KnownFormat : null;
+const isoDate = (value: unknown): string | null => {
+  const time = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+};
 const isError = (err: unknown, ...codes: string[]) => codes.includes((err as NodeJS.ErrnoException)?.code ?? '');
 
 export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
@@ -70,7 +80,7 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
     if (isError(err, 'ENOENT', 'ENOTDIR')) throw Object.assign(new Error(`Task not found: ${id}`), { status: 404 });
     throw err;
   });
-  const { data } = parseMarkdown(await fsp.readFile(taskFile, 'utf-8'));
+  const { data } = parseMarkdown(await readRegularFile(taskFile));
   const task = data as Record<string, unknown>;
   const findings: OutputFinding[] = [];
 
@@ -98,15 +108,19 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
   // The latest run log, dated by its name only (a file's modified time can be touched, so it never counts).
   const latest = await latestLog(ws, path.join(taskDir, 'executions'));
   if (!latest) findings.push({ code: 'no_run_log' });
-  const feedback = requests.map((r) => (r && typeof r['requested_at'] === 'string' ? Date.parse(r['requested_at']) : NaN))
-    .filter((t) => Number.isFinite(t));
+  // A date the reader returns as text (quoted) or as a Date (unquoted YAML timestamp).
+  const feedback = requests.map((r) => {
+    const at = r ? r['requested_at'] : undefined;
+    return at instanceof Date ? at.getTime() : typeof at === 'string' ? Date.parse(at) : NaN;
+  }).filter((t) => Number.isFinite(t));
   if (latest && feedback.length) {
     const last = Math.max(...feedback);
     if (latest.at === null || Date.parse(latest.at) < last) findings.push({ code: 'log_before_feedback' });
   }
 
   return {
-    status: typeof task['status'] === 'string' ? task['status'] : '',
+    status: typeof task['status'] === 'string' && STATUSES.has(task['status']) ? task['status'] : 'unknown',
+    updated_at: isoDate(task['updated_at']),
     deliverables: rows.map(({ d, i }) => label(d, i)),
     findings,
     latest_log: latest,
@@ -129,11 +143,14 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     entry = await workspaceEntry(ws, full);
   } catch (err) {
     if (isError(err, 'ENOENT', 'ENOTDIR')) return [{ code: 'file_missing', deliverable, format }];
-    return [{ code: 'link_unverified', deliverable }];
+    // A link on the way is not followed; a folder it may not read is unreadable, not a wrong link.
+    return [{ code: /symbolic link/.test((err as Error)?.message ?? '') ? 'link_unverified' : 'unreadable', deliverable }];
   }
   let handle: fsp.FileHandle | undefined;
   try {
-    handle = await fsp.open(entry, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // Only a regular file is opened: never a pipe, socket or device, which could hold the request.
+    if (!(await fsp.lstat(entry)).isFile()) return [{ code: 'link_unverified', deliverable }];
+    handle = await fsp.open(entry, OPEN_FLAGS);
     const stat = await handle.stat();
     if (!stat.isFile()) return [{ code: 'link_unverified', deliverable }];
     if (stat.size === 0) return [{ code: 'file_empty', deliverable, format }];
@@ -150,7 +167,7 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     if (folder) {
       if (!head.subarray(0, 4).equals(ZIP)) {
         // A compound file: an encrypted package (sensitivity labels, passwords) or something else.
-        return (await checkOfficeFile(entry)) === 'encrypted' ? [{ code: 'office_encrypted', deliverable }] : [{ code: 'wrong_format', deliverable, format }];
+        return (await checkOfficeHandle(handle, stat.size)) === 'encrypted' ? [{ code: 'office_encrypted', deliverable }] : [{ code: 'wrong_format', deliverable, format }];
       }
       const tail = (await read(handle, Math.max(0, stat.size - TAIL_BYTES), Math.min(stat.size, TAIL_BYTES))).toString('latin1');
       const found = Object.entries(OFFICE_FOLDER).filter(([, f]) => tail.includes(f!)).map(([k]) => k);
@@ -163,6 +180,18 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     return [{ code: 'unreadable', deliverable }];
   } finally {
     await handle?.close().catch(() => undefined);
+  }
+}
+
+/** A regular file's text, opened as above; anything else is refused. */
+async function readRegularFile(file: string): Promise<string> {
+  if (!(await fsp.lstat(file)).isFile()) throw Object.assign(new Error('Task file is not a regular file'), { status: 400 });
+  const handle = await fsp.open(file, OPEN_FLAGS);
+  try {
+    if (!(await handle.stat()).isFile()) throw Object.assign(new Error('Task file is not a regular file'), { status: 400 });
+    return await handle.readFile('utf-8');
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }
 
@@ -192,11 +221,15 @@ async function latestLog(ws: string, dir: string): Promise<{ at: string | null }
     throw err;
   });
   if (!full) return null;
-  const entries = await fsp.readdir(full, { withFileTypes: true }).catch(() => []);
+  // A folder it may not read fails the check, rather than reading as "no run log".
+  const entries = await fsp.readdir(full, { withFileTypes: true });
   let best: { at: string | null } | null = null;
   for (const e of entries) {
     if (!e.isFile() || !e.name.endsWith('.md') || e.name.startsWith('.')) continue;
-    const stat = await fsp.lstat(path.join(full, e.name)).catch(() => null);
+    const stat = await fsp.lstat(path.join(full, e.name)).catch((err) => {
+      if (isError(err, 'ENOENT')) return null; // removed while listing
+      throw err;
+    });
     if (!stat?.isFile() || stat.size === 0) continue;
     const at = logDate(e.name);
     if (!best || (at && (best.at === null || at > best.at))) best = { at };

@@ -18,9 +18,13 @@ export default function TaskOutputCheck({ task }: { task: Task }) {
   const workspace = useAppState().workspace?.path;
   const tasksVersion = useDataVersion('tasks');
   const [again, setAgain] = React.useState(0);
-  const { data, loading, error } = useApi<OutputCheckResult>(`/api/tasks/${encodeURIComponent(task.id)}/output-check`, [tasksVersion, again], workspace);
-  // A result read before the task last changed is not shown: it may describe other files.
+  // A new address for each check (task changed on disk, saved again, Check again), so an earlier answer is never shown
+  // while the next one is read.
+  const round = `${tasksVersion}-${again}-${encodeURIComponent(task.updated_at ?? '')}`;
+  const { data, loading, error } = useApi<OutputCheckResult>(`/api/tasks/${encodeURIComponent(task.id)}/output-check?round=${round}`, [], workspace);
+  // A result for another save of the task is not shown: it may describe other files.
   const result = data && matchesSaved(data, task) ? data : null;
+  const stale = !!data && !result;
   const headingId = `output-check-${task.id}`;
 
   const lines = result ? result.findings.map((f) => findingMessage(f, result.latest_log, t)) : [];
@@ -36,6 +40,8 @@ export default function TaskOutputCheck({ task }: { task: Task }) {
       <div aria-live="polite" style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: 'var(--space-3)', fontSize: 'var(--text-sm)', overflowWrap: 'anywhere' }}>
         {error && !loading ? (
           <span style={{ color: 'var(--color-text-secondary)' }}>{t('outputCheck.couldNotCheck')}</span>
+        ) : stale && !loading ? (
+          <span style={{ color: 'var(--color-text-secondary)' }}>{t('outputCheck.taskChanged')}</span>
         ) : !result ? (
           <span style={{ color: 'var(--color-text-muted)' }}>{t('outputCheck.checking')}</span>
         ) : (

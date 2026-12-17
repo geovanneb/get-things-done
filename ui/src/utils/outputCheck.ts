@@ -15,6 +15,7 @@ export type OutputFinding =
 
 export interface OutputCheckResult {
   status: string;
+  updated_at?: string | null;
   deliverables: string[];
   findings: OutputFinding[];
   latest_log: { at: string | null } | null;
@@ -37,9 +38,15 @@ export function checkedIds(deliverables: Task['deliverables']): string[] {
     .map(({ d, i }) => (typeof d.id === 'string' && ID.test(d.id) ? d.id : `#${i + 1}`));
 }
 
-/** A result is shown only while it describes the task as the page has it saved: same status, same deliverables. */
-export function matchesSaved(result: OutputCheckResult, task: Pick<Task, 'status' | 'deliverables'>): boolean {
+/**
+ * A result is shown only while it describes the task as the page has it saved: same status, same deliverables and,
+ * when both have one, the same last save (a changed file link under the same id comes with a new save).
+ */
+export function matchesSaved(result: OutputCheckResult, task: Pick<Task, 'status' | 'deliverables' | 'updated_at'>): boolean {
   const ids = checkedIds(task.deliverables);
+  const saved = Date.parse(task.updated_at ?? '');
+  const checked = Date.parse(result.updated_at ?? '');
+  if (Number.isFinite(saved) && Number.isFinite(checked) && saved !== checked) return false;
   return result.status === task.status && result.deliverables.length === ids.length && result.deliverables.every((id, i) => id === ids[i]);
 }
 

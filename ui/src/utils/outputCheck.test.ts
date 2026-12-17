@@ -25,10 +25,13 @@ const ids = checkedIds(deliverables);
 check('ids as the server labels them, cancelled left out', ids.join(',') === 'DEL-01,#3,#4', ids.join(','));
 
 const result: OutputCheckResult = { status: 'in_review', deliverables: ['DEL-01', '#3', '#4'], findings: [], latest_log: null };
-check('a result for the saved task is shown', matchesSaved(result, { status: 'in_review', deliverables }));
-check('not after the status changed', !matchesSaved(result, { status: 'in_progress', deliverables }));
-check('not after a deliverable was added', !matchesSaved(result, { status: 'in_review', deliverables: [...deliverables, { id: 'DEL-05', status: 'pending' }] }));
-check('not after the order changed', !matchesSaved({ ...result, deliverables: ['#3', 'DEL-01', '#4'] }, { status: 'in_review', deliverables }));
+check('a result for the saved task is shown', matchesSaved(result, { status: 'in_review', deliverables, updated_at: '' }));
+check('not after the status changed', !matchesSaved(result, { status: 'in_progress', deliverables, updated_at: '' }));
+check('not after a deliverable was added', !matchesSaved(result, { status: 'in_review', deliverables: [...deliverables, { id: 'DEL-05', status: 'pending' }], updated_at: '' }));
+const saved = { status: 'in_review' as const, deliverables, updated_at: '2026-12-01T10:00:00Z' };
+check('same save is shown', matchesSaved({ ...result, updated_at: '2026-12-01T10:00:00.000Z' }, saved));
+check('not for an older save', !matchesSaved({ ...result, updated_at: '2026-12-01T09:00:00.000Z' }, saved));
+check('not after the order changed', !matchesSaved({ ...result, deliverables: ['#3', 'DEL-01', '#4'] }, { status: 'in_review', deliverables, updated_at: '' }));
 
 check('everyday format names', formatName('PPTX') === 'PowerPoint' && formatName('pdf') === 'PDF' && formatName('odt') === null);
 // A stand-in translator that shows the key and its values, so the test checks which message is chosen.

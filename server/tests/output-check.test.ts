@@ -173,3 +173,57 @@ test('run logs are dated by their names, including the form the app writes, with
   assert.equal(logDate('run-notes.md'), null);
   assert.equal(logDate('2026-13-45T99-00-00-000Z.md'), null);
 });
+
+test('unquoted YAML dates in change requests count too', async (t) => {
+  const ws = await workspace(t);
+  await ws.file('executions/2026-12-01T10-00-00Z.md', 'log');
+  // Written by hand, as an assistant might: the reader returns an unquoted timestamp as a Date.
+  await fsp.writeFile(path.join(ws.task, 'task.md'), [
+    '---', 'id: TASK-2026-0001', 'status: in_review', 'updated_at: 2026-12-06T00:00:00Z', 'deliverables: []', 'change_requests:',
+    '  - id: CR-1', '    requested_at: 2026-12-05T00:00:00Z', '    feedback: x', '    status: addressed', '---', 'Body', '',
+  ].join('\n'));
+  const r = await checkTaskOutputs('TASK-2026-0001');
+  assert.deepEqual(codes(r), ['no_rows', 'log_before_feedback']);
+  assert.equal(r.updated_at, '2026-12-06T00:00:00.000Z');
+});
+
+test('a status the app does not write is not echoed', async (t) => {
+  const ws = await workspace(t);
+  await ws.write({ status: '/Users/someone/private', deliverables: [] });
+  assert.equal((await checkTaskOutputs('TASK-2026-0001')).status, 'unknown');
+});
+
+test('a pipe in place of a deliverable or the task file is never opened', { skip: process.platform === 'win32' }, async (t) => {
+  const ws = await workspace(t);
+  const { execFileSync } = await import('node:child_process');
+  execFileSync('mkfifo', [path.join(ws.task, 'deliverables', 'pipe.pdf')]);
+  await ws.file('executions/2026-12-01.md', 'log');
+  await ws.write({ deliverables: [{ id: 'DEL-01', status: 'complete', format: 'pdf', file_path: rel('pipe.pdf') }] });
+  assert.deepEqual(codes(await checkTaskOutputs('TASK-2026-0001')), ['link_unverified']);
+  await fsp.rm(path.join(ws.task, 'task.md'));
+  execFileSync('mkfifo', [path.join(ws.task, 'task.md')]);
+  await assert.rejects(checkTaskOutputs('TASK-2026-0001'));
+});
+
+test('a folder it may not read is unreadable, and an unreadable log folder fails the check', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const ws = await workspace(t);
+  await fsp.mkdir(path.join(ws.task, 'deliverables', 'locked'));
+  await fsp.writeFile(path.join(ws.task, 'deliverables', 'locked', 'a.pdf'), '%PDF-1.4');
+  await ws.file('executions/2026-12-01.md', 'log');
+  await ws.write({ deliverables: [{ id: 'DEL-01', status: 'complete', format: 'pdf', file_path: rel('locked/a.pdf') }] });
+  // Permissions are put back before the workspace is removed.
+  const locked = path.join(ws.task, 'deliverables', 'locked');
+  await fsp.chmod(locked, 0o000);
+  try {
+    assert.deepEqual(codes(await checkTaskOutputs('TASK-2026-0001')), ['unreadable']);
+  } finally {
+    await fsp.chmod(locked, 0o755);
+  }
+  const logs = path.join(ws.task, 'executions');
+  await fsp.chmod(logs, 0o000);
+  try {
+    await assert.rejects(checkTaskOutputs('TASK-2026-0001'));
+  } finally {
+    await fsp.chmod(logs, 0o755);
+  }
+});
