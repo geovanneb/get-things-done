@@ -246,7 +246,13 @@ export class TaskRunService {
    * Starts the task's run. `seen` / `seenRevision`: the version the page showed; `account`: the runner account the page
    * showed (its fingerprint). Refused (409, with a code) when anything differs or the task cannot run in the background.
    */
-  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown; mayLaunch?: () => boolean }): Promise<TaskRunView> {
+  async start(id: string, input: {
+    seen: unknown; seenRevision: unknown; account: unknown;
+    /** Started from the waiting line: checked right before the spawn (the line still wants it). */
+    mayLaunch?: () => boolean;
+    /** Started from the waiting line: run under the workspace lease, before the claim; a code refuses the start. */
+    admit?: () => Promise<string | null>;
+  }): Promise<TaskRunView> {
     if (typeof input.seen !== 'string' || typeof input.seenRevision !== 'string' || !input.seenRevision) {
       throw httpError(400, 'Say which version of the task you saw.');
     }
@@ -284,6 +290,9 @@ export class TaskRunService {
       if (refused?.unreadable) throw httpError(409, 'The record of runs in this workspace cannot be read. Check .situation-board/run-slot.json, then try again.', 'lease_unreadable');
       if (refused) throw httpError(409, 'A run started elsewhere may still be going. Wait for it to end.', 'running_elsewhere');
       leased = true;
+      // The waiting line's own checks, now that no other dashboard can start a run here (the lease is ours).
+      const refusedByLine = input.admit ? await input.admit() : null;
+      if (refusedByLine) throw httpError(409, 'The waiting line did not start this task.', refusedByLine);
       const check = await this.adapter.status(ws);
       if (check.problems.length) throw httpError(409, check.problems[0]!.message, 'runner_problem');
       if (accountFingerprint(check) !== input.account) throw httpError(409, 'Another Claude account is signed in for dashboard runs now. Read the page again, then start the task.', 'account_changed');
@@ -348,6 +357,8 @@ export class TaskRunService {
           await withWorkspacePath(ws, () => new TaskService().releaseBackgroundOwner(name, current.ownerId)).catch(() => false);
           // Taken back by the waiting line before launch (removed or paused): said as stopped, not as a failure.
           const lineTookBack = (err as { details?: { code?: unknown } }).details?.code === 'line_paused';
+          // The line knows its own taken-back attempt by this run id (never by time).
+          if (lineTookBack) Object.assign(err as object, { run_id: runId });
           current.run = lineTookBack
             ? { ...current.run, status: 'cancelled', reason: 'stopped', ended_at: new Date().toISOString() }
             : { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };

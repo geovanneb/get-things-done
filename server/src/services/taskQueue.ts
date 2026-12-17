@@ -34,8 +34,8 @@ interface Item {
   queued_at: string;
   state: QueueState;
   reason?: string;
-  /** The line's own earlier start of it that was taken back before launch: a run record from then is not "meanwhile". */
-  tried?: { from: string; to: string };
+  /** Run ids of the line's own starts of it that were taken back before launch: their records are not "meanwhile". */
+  tried?: string[];
 }
 
 interface Line {
@@ -404,20 +404,13 @@ export class TaskQueueService {
           return;
         }
         // Run meanwhile from somewhere else (another dashboard, a stale page): never run a second time from the line.
-        // A run anywhere in the workspace that ended for the account or the plan since the line last moved on.
-        const pauseFor = await pauseReasonSince(line.ws, line.watchFrom);
-        if (pauseFor) {
-          this.pauseLine(line, pauseFor);
-          return;
-        }
-        // Worked on elsewhere while it waited (still going, started or ended after it was added), and not the line's
-        // own taken-back attempt: never run again from the line.
-        const last = await readTaskRun(line.ws, item.task_id).catch(() => null);
-        const ownTry = !!last && !!item.tried && last.started_at >= item.tried.from && last.started_at <= item.tried.to;
-        const meanwhile = !!last && (unfinished(last) || last.started_at > item.queued_at || (!!last.ended_at && last.ended_at > item.queued_at));
-        if (meanwhile && !ownTry) {
+        // Checked here first (cheap), and again under the workspace lease inside the start (`admit`): a run elsewhere
+        // can end in between.
+        const early = await this.admission(line, item);
+        if (early) {
+          if (PAUSE_REASONS.has(early)) { this.pauseLine(line, early); return; }
           item.state = 'not_started';
-          item.reason = 'ran_meanwhile';
+          item.reason = early;
           changed(line);
           continue;
         }
@@ -427,13 +420,15 @@ export class TaskQueueService {
         changed(line);
         const mayLaunch = () => !disarmed && !line.paused && line.token === token && line.items.includes(item);
         let outcome: { started: string } | { code: string };
-        const triedFrom = new Date().toISOString();
+        const admit = () => this.admission(line, item);
         try {
-          const run = await withWorkspacePath(line.ws, () => this.runs.start(item.task_id, { seen: item.seen, seenRevision: item.seen_revision, account: item.account, mayLaunch }));
+          const run = await withWorkspacePath(line.ws, () => this.runs.start(item.task_id, { seen: item.seen, seenRevision: item.seen_revision, account: item.account, mayLaunch, admit }));
           outcome = { started: run.run_id };
         } catch (err) {
           // A start that throws after its launch is still a run: the runner keeps it as going until it ends.
           const d = (err as { details?: { code?: unknown } }).details;
+          const tookBack = (err as { run_id?: unknown }).run_id;
+          if (typeof tookBack === 'string') item.tried = [...(item.tried ?? []), tookBack].slice(-10);
           outcome = TaskRunService.going() === item.task_id ? { started: '' } : { code: typeof d?.code === 'string' && CODE.test(d.code) ? d.code : 'other' };
         }
         if ('started' in outcome) {
@@ -446,7 +441,6 @@ export class TaskQueueService {
           return;
         }
         const code = outcome.code;
-        item.tried = { from: triedFrom, to: new Date().toISOString() };
         if (!line.items.includes(item)) continue; // removed while it was being started: never launched
         if (WAIT_CODES.has(code)) {
           item.state = 'waiting';
@@ -454,7 +448,7 @@ export class TaskQueueService {
           if (code !== 'busy') this.retryLater(line);
           return;
         }
-        if (PAUSE_CODES.has(code)) {
+        if (PAUSE_CODES.has(code) || PAUSE_REASONS.has(code)) {
           item.state = 'waiting';
           if (code !== 'line_paused') this.pauseLine(line, code); else changed(line);
           return;
@@ -466,6 +460,20 @@ export class TaskQueueService {
     } finally {
       this.dispatching.delete(line.ws);
     }
+  }
+
+  /**
+   * Whether the line may start this task now: a run anywhere in the workspace that ended for the account or the plan
+   * since the line last moved on (its reason: the line pauses), or the task worked on elsewhere while it waited (still
+   * going, or started or ended after it was added; not one of the line's own taken-back attempts: `ran_meanwhile`).
+   */
+  private async admission(line: Line, item: Item): Promise<string | null> {
+    const pauseFor = await pauseReasonSince(line.ws, line.watchFrom);
+    if (pauseFor) return pauseFor;
+    const last = await readTaskRun(line.ws, item.task_id).catch(() => null);
+    if (!last || item.tried?.includes(last.run_id)) return null;
+    const meanwhile = unfinished(last) || last.started_at > item.queued_at || (!!last.ended_at && last.ended_at > item.queued_at);
+    return meanwhile ? 'ran_meanwhile' : null;
   }
 
   /**

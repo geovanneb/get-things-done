@@ -396,3 +396,32 @@ test('a run in another dashboard that ended for the plan pauses this line before
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(fake.runs.length, 1, 'B did not start');
 });
+
+test('a run elsewhere that ends just before the start (after the early check) is still seen, under the lease', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  await queue.add(await seen(B, fake.fingerprint));
+  await queue.add(await seen(C, fake.fingerprint));
+  // The first start from the line: another dashboard's run of B ends right before it (after the line's early check),
+  // and a run of A elsewhere ends on the plan's limit right before C's start.
+  const original = runs.start.bind(runs);
+  let calls = 0;
+  runs.start = async (id, input) => {
+    calls += 1;
+    const at = new Date().toISOString();
+    if (id === B) await writeTaskRun(ws, { task_id: B, run_id: 'c'.repeat(32), status: 'failed', reason: 'did_not_finish', started_at: at, ended_at: at, heartbeat_at: at, pid: null });
+    if (id === C) await writeTaskRun(ws, { task_id: A, run_id: 'b'.repeat(32), status: 'failed', reason: 'plan_limit', started_at: at, ended_at: at, heartbeat_at: at, pid: null });
+    return original(id, input);
+  };
+  endRun(fake, 0);
+  assert.ok(await eventually(async () => (await queue.get()).paused));
+  const view = await queue.get();
+  assert.equal(fake.runs.length, 1, 'neither B nor C launched');
+  assert.equal(view.paused_reason, 'plan_limit');
+  assert.deepEqual(view.items.map((i) => [i.task_id, i.state, i.reason ?? null]), [[B, 'not_started', 'ran_meanwhile'], [C, 'waiting', null]]);
+  assert.equal(calls, 2);
+});
