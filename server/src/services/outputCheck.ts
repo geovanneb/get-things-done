@@ -52,6 +52,11 @@ export interface OutputCheck {
   status: string;
   /** The task's `updated_at` as read for this check (ISO), so the page can tell a result for an older save. */
   updated_at: string | null;
+  /**
+   * A short fingerprint of what was checked (each row's id, status and file link, see inputsFingerprint), so the page
+   * can tell a result for other inputs even when the task has no `updated_at`. Not a secret and not a security check.
+   */
+  inputs: string;
   /** The deliverable ids checked, in order (cancelled ones left out), for the page to match against its own. */
   deliverables: string[];
   findings: OutputFinding[];
@@ -65,6 +70,13 @@ const workspaceService = new WorkspaceService();
 const label = (d: Record<string, unknown>, i: number) => (typeof d['id'] === 'string' && ID.test(d['id']) ? d['id'] : `#${i + 1}`);
 const knownFormat = (value: unknown): KnownFormat | null =>
   typeof value === 'string' && (KNOWN_FORMATS as readonly string[]).includes(value.toLowerCase()) ? value.toLowerCase() as KnownFormat : null;
+/** FNV-1a (32 bit) over each row's id, status and link; the page computes the same (ui/src/utils/outputCheck.ts). */
+export function inputsFingerprint(rows: Array<[string, unknown, unknown]>): string {
+  const text = rows.map((r) => r.map((v) => (typeof v === 'string' ? v : '')).join('\u0001')).join('\u0002');
+  let hash = 0x811c9dc5;
+  for (const ch of Buffer.from(text, 'utf-8')) hash = Math.imul(hash ^ ch, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
+}
 const isoDate = (value: unknown): string | null => {
   const time = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
@@ -121,6 +133,7 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
   return {
     status: typeof task['status'] === 'string' && STATUSES.has(task['status']) ? task['status'] : 'unknown',
     updated_at: isoDate(task['updated_at']),
+    inputs: inputsFingerprint(rows.map(({ d, i }) => [label(d, i), d['status'], d['file_path']])),
     deliverables: rows.map(({ d, i }) => label(d, i)),
     findings,
     latest_log: latest,

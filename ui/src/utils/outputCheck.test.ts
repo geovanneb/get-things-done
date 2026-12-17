@@ -1,7 +1,8 @@
 /**
  * Unit tests for the files check on a task in review. Run with `npm run test:output-check --workspace=ui`.
  */
-import { checkedIds, findingMessage, formatName, matchesSaved, showOutputCheck, type OutputCheckResult } from './outputCheck';
+import { checkedIds, findingMessage, formatName, inputsFingerprint, matchesSaved, showOutputCheck, type OutputCheckResult } from './outputCheck';
+import { inputsFingerprint as serverFingerprint } from '../../../server/src/services/outputCheck';
 import type { Translate } from '../../../server/src/i18n/messages';
 
 let failures = 0;
@@ -31,6 +32,16 @@ check('not after a deliverable was added', !matchesSaved(result, { status: 'in_r
 const saved = { status: 'in_review' as const, deliverables, updated_at: '2026-12-01T10:00:00Z' };
 check('same save is shown', matchesSaved({ ...result, updated_at: '2026-12-01T10:00:00.000Z' }, saved));
 check('not for an older save', !matchesSaved({ ...result, updated_at: '2026-12-01T09:00:00.000Z' }, saved));
+check('not when only the page has a save date', !matchesSaved({ ...result, updated_at: null }, saved));
+check('not when only the check has a save date', !matchesSaved({ ...result, updated_at: '2026-12-01T10:00:00.000Z' }, { ...saved, updated_at: '' }));
+const linked = [{ id: 'DEL-01', status: 'complete' as const, file_path: 'tasks/active/T/deliverables/a.pdf' }, { id: 'DEL-02', status: 'cancelled' as const }];
+const fp = inputsFingerprint(linked);
+check('page and server compute the same fingerprint', fp === serverFingerprint([['DEL-01', 'complete', 'tasks/active/T/deliverables/a.pdf']]), fp);
+const undated = { status: 'in_review' as const, deliverables: linked, updated_at: '' };
+const linkedResult: OutputCheckResult = { status: 'in_review', deliverables: ['DEL-01'], findings: [], latest_log: null, updated_at: null, inputs: fp };
+check('an undated task matches the same inputs', matchesSaved(linkedResult, undated));
+check('not after the file link changed under the same id', !matchesSaved(linkedResult, { ...undated, deliverables: [{ ...linked[0]!, file_path: 'tasks/active/T/deliverables/b.pdf' }, linked[1]!] }));
+check('not after a row status changed', !matchesSaved(linkedResult, { ...undated, deliverables: [{ ...linked[0]!, status: 'pending' }, linked[1]!] }));
 check('not after the order changed', !matchesSaved({ ...result, deliverables: ['#3', 'DEL-01', '#4'] }, { status: 'in_review', deliverables, updated_at: '' }));
 
 check('everyday format names', formatName('PPTX') === 'PowerPoint' && formatName('pdf') === 'PDF' && formatName('odt') === null);

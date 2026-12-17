@@ -16,6 +16,7 @@ export type OutputFinding =
 export interface OutputCheckResult {
   status: string;
   updated_at?: string | null;
+  inputs?: string;
   deliverables: string[];
   findings: OutputFinding[];
   latest_log: { at: string | null } | null;
@@ -32,21 +33,37 @@ export function showOutputCheck(task: Pick<Task, 'status'>, opts: { dirty: boole
 
 /** The deliverable ids the server checks for this task, as it labels them (cancelled rows left out). */
 export function checkedIds(deliverables: Task['deliverables']): string[] {
+  return checkedRows(deliverables).map(({ id }) => id);
+}
+
+function checkedRows(deliverables: Task['deliverables']) {
   return (deliverables ?? [])
     .map((d, i) => ({ d: (d && typeof d === 'object' ? d : {}) as Task['deliverables'][number], i }))
     .filter(({ d }) => d.status !== 'cancelled')
-    .map(({ d, i }) => (typeof d.id === 'string' && ID.test(d.id) ? d.id : `#${i + 1}`));
+    .map(({ d, i }) => ({ id: typeof d.id === 'string' && ID.test(d.id) ? d.id : `#${i + 1}`, d }));
+}
+
+/** The same fingerprint the server returns (server/src/services/outputCheck.ts inputsFingerprint): FNV-1a, 32 bit. */
+export function inputsFingerprint(deliverables: Task['deliverables']): string {
+  const text = checkedRows(deliverables)
+    .map(({ id, d }) => [id, d.status, d.file_path].map((v) => (typeof v === 'string' ? v : '')).join('\u0001')).join('\u0002');
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
 }
 
 /**
- * A result is shown only while it describes the task as the page has it saved: same status, same deliverables and,
- * when both have one, the same last save (a changed file link under the same id comes with a new save).
+ * A result is shown only while it describes the task as the page has it saved: same status, same last save, and the
+ * same deliverables with the same status and file link.
  */
 export function matchesSaved(result: OutputCheckResult, task: Pick<Task, 'status' | 'deliverables' | 'updated_at'>): boolean {
   const ids = checkedIds(task.deliverables);
+  // The last save must agree, including a date on one side only (removed or added by an edit outside the app).
   const saved = Date.parse(task.updated_at ?? '');
   const checked = Date.parse(result.updated_at ?? '');
-  if (Number.isFinite(saved) && Number.isFinite(checked) && saved !== checked) return false;
+  if (Number.isFinite(saved) !== Number.isFinite(checked) || (Number.isFinite(saved) && saved !== checked)) return false;
+  // And so must what was checked: the same rows, each with the same status and file link.
+  if (result.inputs !== undefined && result.inputs !== inputsFingerprint(task.deliverables)) return false;
   return result.status === task.status && result.deliverables.length === ids.length && result.deliverables.every((id, i) => id === ids[i]);
 }
 
