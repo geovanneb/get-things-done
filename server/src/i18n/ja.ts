@@ -3836,6 +3836,7 @@ export default {
   "taskRun.endingHint": "タスクの一時停止を解除する前に、実行が始めた処理がすべて止まったことを確認しています。",
   "taskRun.quiet": "{minutes}分間、新しいステップがありません。長いステップもあります(大きなファイルの作成など)。止まっていると思ったら停止できます。",
   "taskRun.stop": "停止",
+  "taskRun.elsewhere": "別のダッシュボード画面から開始されました。ステップと停止はそちらに表示されます。",
   "taskRun.couldNotStart": "バックグラウンドで開始できませんでした",
   "taskRun.couldNotStop": "実行を停止できませんでした",
   "taskRun.unchecked": "このタスクがバックグラウンドで実行中か確認できませんでした。開始する前にもう一度確認してください。",

@@ -29,7 +29,7 @@ const unwrap = (m: unknown): Record<string, string> => {
   return c as Record<string, string>;
 };
 const catalogs: Record<string, Record<string, string>> = { en: en as unknown as Record<string, string>, ja: unwrap(ja), es: unwrap(es), pt: unwrap(pt) };
-const used = [...TASK_RUN_KEYS, 'taskRun.start', 'taskRun.startHint', 'taskRun.orYourself', 'taskRun.working', 'taskRun.ending',
+const used = [...TASK_RUN_KEYS, 'taskRun.start', 'taskRun.startHint', 'taskRun.orYourself', 'taskRun.working', 'taskRun.ending', 'taskRun.elsewhere',
   'taskRun.endingHint', 'taskRun.quiet', 'taskRun.stop', 'taskRun.couldNotStart', 'taskRun.couldNotStop', 'taskRun.unchecked',
   'taskRun.seeDeliverables', 'taskOwner.bodyBackground', 'taskOwner.recoverTitle', 'taskOwner.recoverBody', 'taskOwner.recover'];
 for (const [name, catalog] of Object.entries(catalogs)) {

@@ -3838,6 +3838,7 @@ export const en = {
   "taskRun.endingHint": "Making sure everything the run started has stopped before the task is released.",
   "taskRun.quiet": "No new step for {minutes} min. Long steps happen (for example writing a big file); you can stop it if you think it is stuck.",
   "taskRun.stop": "Stop",
+  "taskRun.elsewhere": "Started from another dashboard window: its steps and Stop are shown there.",
   "taskRun.couldNotStart": "Could not start the task in the background",
   "taskRun.couldNotStop": "Could not stop the run",
   "taskRun.unchecked": "The dashboard could not check whether this task runs in the background. Check again before starting it.",

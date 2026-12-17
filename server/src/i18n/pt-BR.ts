@@ -3839,6 +3839,7 @@ export default {
   "taskRun.endingHint": "Verificando se tudo o que a execução iniciou parou antes de liberar a tarefa.",
   "taskRun.quiet": "Nenhum passo novo há {minutes} min. Alguns passos demoram (por exemplo, escrever um arquivo grande); você pode parar se achar que travou.",
   "taskRun.stop": "Parar",
+  "taskRun.elsewhere": "Iniciado em outra janela do painel: os passos e o Parar aparecem lá.",
   "taskRun.couldNotStart": "Não foi possível iniciar a tarefa em segundo plano",
   "taskRun.couldNotStop": "Não foi possível parar a execução",
   "taskRun.unchecked": "O painel não conseguiu verificar se esta tarefa está rodando em segundo plano. Verifique de novo antes de iniciar.",

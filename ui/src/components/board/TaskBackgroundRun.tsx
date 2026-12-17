@@ -158,7 +158,10 @@ function Going({ run, label, now, stopping, onStop }: { run: TaskRunView; label:
             <strong>{ending ? t('taskRun.ending') : t('taskRun.working', { label })}</strong>
             {Number.isFinite(since) && <span style={{ color: 'var(--color-text-muted)' }}> · {elapsed(now - since)}</span>}
           </span>
-          {!ending && (
+          {!ending && run.local === false && (
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere' }}>{t('taskRun.elsewhere')}</span>
+          )}
+          {!ending && run.local !== false && (
             <span role="status" aria-live="polite" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere' }}>
               {last
                 ? <>{t('runProgress.step')} {run.step_count ?? run.steps?.length ?? 0} · {t(stepKey(last.kind))}{last.deliverable ? ` ${last.deliverable}` : ''}</>

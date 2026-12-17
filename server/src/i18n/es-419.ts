@@ -3839,6 +3839,7 @@ export default {
   "taskRun.endingHint": "Comprobando que todo lo que inició la ejecución se detuvo antes de liberar la tarea.",
   "taskRun.quiet": "Ningún paso nuevo en {minutes} min. Hay pasos largos (por ejemplo, escribir un archivo grande); puedes detenerla si crees que está atascada.",
   "taskRun.stop": "Detener",
+  "taskRun.elsewhere": "Se inició desde otra ventana del panel: sus pasos y Detener se muestran allí.",
   "taskRun.couldNotStart": "No se pudo iniciar la tarea en segundo plano",
   "taskRun.couldNotStop": "No se pudo detener la ejecución",
   "taskRun.unchecked": "El panel no pudo comprobar si esta tarea se está ejecutando en segundo plano. Vuelve a comprobarlo antes de iniciarla.",
