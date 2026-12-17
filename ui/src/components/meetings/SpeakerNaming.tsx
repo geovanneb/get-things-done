@@ -524,7 +524,9 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
   // Your own voice, in the reader's language: never the English word inside a translated sentence.
   const suggested = row.suggestion ? suggestedName(row.suggestion, t('speakerNaming.you')) : null;
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', alignItems: 'stretch' } : {}) }}>
+    // Stacked is one column that never wraps: a wrapping column is as wide as its widest child (a quote shortened
+    // with an ellipsis is its whole line), and the popover then scrolls sideways.
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 'var(--space-3)', ...(stacked ? { flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'stretch' } : {}) }}>
       <div style={{ flex: stacked ? '0 0 auto' : '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
         {/* In a popover its title says which speaker, and the picker who it is: only what adds to them. */}
         {stacked ? row.remembered && <span><Badge variant="accent-subtle" size="sm">{t('speakerNaming.voiceRemembered')}</Badge></span> : (
@@ -552,16 +554,21 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
         {editable && row.suggestion && suggested && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', background: 'var(--color-accent-subtle)', fontSize: 'var(--text-sm)' }}>
             <span style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.soundsLike', { strong: <strong>{suggested}</strong> })}</span>
-            <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: suggested })} onClick={onUse}>{t('speakerNaming.use')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: suggested })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
+            {/* The two answers stay together: when the name leaves no room, they go under it as one pair, not one by one. */}
+            <span style={{ display: 'inline-flex', gap: 'var(--space-1)', marginLeft: 'auto', flexShrink: 0 }}>
+              <Button size="sm" variant="secondary" disabled={busy} aria-label={t('speakerNaming.name', { label: row.label, name: suggested })} onClick={onUse}>{t('speakerNaming.use')}</Button>
+              <Button size="sm" variant="ghost" disabled={busy} aria-label={t('speakerNaming.isNot', { label: row.label, name: suggested })} onClick={onDismiss}>{t('speakerNaming.notThem')}</Button>
+            </span>
           </div>
         )}
         {editable && invitee && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-md)', border: '1px dashed var(--color-border)', fontSize: 'var(--text-sm)' }}>
             <span id={hintId} style={{ flex: '1 1 140px' }}>{rich(t, 'speakerNaming.onlyExpectedPersonLeft', { strong: <strong>{invitee.ref === 'me' ? t('updateDetail.you2') : invitee.name}</strong> })}</span>
             {/* Named by what they show, described by the hint: voice control finds them by their visible words. */}
-            <Button size="sm" variant="secondary" disabled={busy} aria-describedby={hintId} onClick={onUseInvitee}>{t('speakerNaming.useName')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-describedby={hintId} onClick={onDismissInvitee}>{t('speakerNaming.notThem')}</Button>
+            <span style={{ display: 'inline-flex', gap: 'var(--space-1)', marginLeft: 'auto', flexShrink: 0 }}>
+              <Button size="sm" variant="secondary" disabled={busy} aria-describedby={hintId} onClick={onUseInvitee}>{t('speakerNaming.useName')}</Button>
+              <Button size="sm" variant="ghost" disabled={busy} aria-describedby={hintId} onClick={onDismissInvitee}>{t('speakerNaming.notThem')}</Button>
+            </span>
           </div>
         )}
         {editable && (typing ? (
@@ -588,7 +595,7 @@ export function SpeakerRowControls({ row, evidence, editable: canEdit, busy, inv
         ))}
         {add && name && (
           <>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{add.again ? personWords(t, { me: row.named?.ref === 'me', name }).rememberAgain : personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
+            <Button size="sm" variant="secondary" wrap disabled={busy} onClick={add.onAdd} style={{ alignSelf: 'flex-start' }}>{add.again ? personWords(t, { me: row.named?.ref === 'me', name }).rememberAgain : personWords(t, { me: row.named?.ref === 'me', name }).addToVoice}</Button>
             {add.seconds !== null && add.seconds > 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t('voicesToLearn.needsMore', { count: Math.ceil(add.seconds) })}</span>}
           </>
         )}

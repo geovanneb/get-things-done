@@ -24,6 +24,11 @@ interface ButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>
   iconPosition?: 'left' | 'right';
   /** Stretch to the width of the container (dialog footers on a phone, setup steps). */
   block?: boolean;
+  /**
+   * Let the label wrap onto more lines instead of running past its container: for a label that carries a name or
+   * other text of any length ("Remember <name>'s voice again").
+   */
+  wrap?: boolean;
 }
 
 export default function Button({
@@ -36,11 +41,12 @@ export default function Button({
   icon,
   iconPosition = 'left',
   block,
+  wrap,
   className,
   ...rest
 }: ButtonProps) {
   const isDisabled = disabled || loading;
-  const classes = ['gtd-btn', `gtd-btn--${variant}`, `gtd-btn--${size}`, block && 'gtd-btn--block', className]
+  const classes = ['gtd-btn', `gtd-btn--${variant}`, `gtd-btn--${size}`, block && 'gtd-btn--block', wrap && 'gtd-btn--wrap', className]
     .filter(Boolean)
     .join(' ');
 
