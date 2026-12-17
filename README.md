@@ -65,7 +65,7 @@ The workspace and offline transcription need no Get Things Done account. AI anal
 
 The dashboard is available in English, Japanese, Portuguese (Brazil) and Spanish. It follows your system language; change it in **Settings → Appearance → Language**.
 
-> **New in 1.2:** name speakers right in the transcript, move a line to the right speaker, or find the speakers again without a new transcript. Remember voices after the meeting, with every voice setting in one place, and get asked whether a meeting has ended when the recording goes quiet. [See what changed](CHANGELOG.md).
+> **New in 1.3:** a new speaker model that tells people apart better, also in Japanese. Voices you remembered are remembered again by themselves where the recording is still kept. Name a speaker by typing part of a name, role or organization. [See what changed](CHANGELOG.md).
 
 ## From meetings to memory to finished work
 
