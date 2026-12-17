@@ -3,7 +3,7 @@ import * as fsp from 'fs/promises';
 import { randomBytes } from 'crypto';
 import { AgentRunnerService, runEvents } from './agentRunner';
 import { TaskRunService, onBeforeTaskRunStop, onTaskRunClosed } from './taskRunner';
-import { readTaskRun, type TaskRun } from './taskRunRecord';
+import { readTaskRun, mayBeLive, unfinished, type TaskRun } from './taskRunRecord';
 import { processAlive } from './runState';
 import { WorkspaceService, selectedWorkspacePath, withWorkspacePath } from './workspace';
 import { topLevelName, workspaceEntry, writeWorkspaceFile } from '../utils/files';
@@ -52,6 +52,8 @@ interface Line {
   retryMs: number;
   /** While a run elsewhere is waited for: nothing but the timer looks again before this time. */
   backoffUntil: number;
+  /** Since when a run ending for the account or the plan (anywhere in the workspace) pauses the line. */
+  watchFrom: string;
   heartbeat: NodeJS.Timeout | null;
 }
 
@@ -108,7 +110,7 @@ function httpError(status: number, message: string, code?: string): Error {
 function lineOf(ws: string): Line {
   let line = lines.get(ws);
   if (!line) {
-    line = { ws, items: [], paused: false, token: 0, barrier: null, retry: null, retryMs: RETRY_MIN_MS, backoffUntil: 0, heartbeat: null };
+    line = { ws, items: [], paused: false, token: 0, barrier: null, retry: null, retryMs: RETRY_MIN_MS, backoffUntil: 0, watchFrom: new Date().toISOString(), heartbeat: null };
     lines.set(ws, line);
   }
   return line;
@@ -162,6 +164,21 @@ function cleanShown(value: unknown): Shown | null {
 function keptElsewhere(shown: Shown): boolean {
   if (shown.pid === process.pid) return false;
   return processAlive(shown.pid);
+}
+
+/**
+ * The first reason a task run anywhere in the workspace (another dashboard too) ended for the account or the plan
+ * after `since`: the next start would end the same way.
+ */
+async function pauseReasonSince(ws: string, since: string): Promise<string | null> {
+  const dir = await workspaceEntry(ws, path.join(ws, '.situation-board', 'task-runs'), true).catch(() => null);
+  const names = dir ? await fsp.readdir(dir).catch(() => [] as string[]) : [];
+  for (const n of names) {
+    if (!/^TASK-\d{4}-\d{4}\.json$/.test(n)) continue;
+    const run = await readTaskRun(ws, n.slice(0, -5)).catch(() => null);
+    if (run?.ended_at && run.ended_at > since && run.reason && PAUSE_REASONS.has(run.reason)) return run.reason;
+  }
+  return null;
 }
 
 /** Changes the shown line under a lock every dashboard takes, so two never both admit work for this workspace. */
@@ -273,9 +290,10 @@ export class TaskQueueService {
         throw httpError(409, 'Another dashboard window keeps the waiting line of this workspace. Add the task there.', 'line_elsewhere');
       }
       if (line.items.some((i) => i.task_id === id && i.state !== 'not_started')) throw httpError(409, 'This task is already waiting in line.', 'already_queued');
-      if (TaskRunService.going() === id) throw httpError(409, 'This task is running now.', 'already_running');
+      if (TaskRunService.going() === id || mayBeLive(await readTaskRun(ws, id).catch(() => null))) throw httpError(409, 'This task is running now.', 'already_running');
       if (line.items.length >= MAX_ITEMS) throw httpError(409, 'The waiting line is full. Remove a task from it first.', 'queue_full');
       line.items = line.items.filter((i) => i.task_id !== id);
+      if (!line.items.some((i) => i.state === 'waiting')) line.watchFrom = new Date().toISOString();
       line.items.push({ queue_id: randomBytes(16).toString('hex'), task_id: id, seen, seen_revision: revision, account, queued_at: new Date().toISOString(), state: 'waiting' });
       keepFresh(line);
       await publish(line);
@@ -300,6 +318,7 @@ export class TaskQueueService {
     line.token += 1;
     line.retryMs = RETRY_MIN_MS;
     line.backoffUntil = 0;
+    line.watchFrom = new Date().toISOString();
     changed(line);
     this.wake(line);
     return viewHere(line);
@@ -343,6 +362,8 @@ export class TaskQueueService {
     if (!line) return;
     const ours = !!line.barrier && line.barrier.id === id && line.barrier.runId === run.run_id;
     if (ours) line.barrier = null;
+    // This run's own reason is decided here; later starts watch for runs ending after it.
+    if (ours && !(run.reason && PAUSE_REASONS.has(run.reason))) line.watchFrom = run.ended_at ?? new Date().toISOString();
     if (run.reason && PAUSE_REASONS.has(run.reason) && (ours || line.items.some((i) => i.state === 'waiting'))) this.pauseLine(line, run.reason);
     else if (ours && (run.status === 'starting' || run.status === 'running' || run.status === 'ending')) this.pauseLine(line, 'uncertain');
     // A run ending frees the slot: a waiting line moves on (unless it waits out a run elsewhere: then its timer does).
@@ -383,9 +404,18 @@ export class TaskQueueService {
           return;
         }
         // Run meanwhile from somewhere else (another dashboard, a stale page): never run a second time from the line.
+        // A run anywhere in the workspace that ended for the account or the plan since the line last moved on.
+        const pauseFor = await pauseReasonSince(line.ws, line.watchFrom);
+        if (pauseFor) {
+          this.pauseLine(line, pauseFor);
+          return;
+        }
+        // Worked on elsewhere while it waited (still going, started or ended after it was added), and not the line's
+        // own taken-back attempt: never run again from the line.
         const last = await readTaskRun(line.ws, item.task_id).catch(() => null);
         const ownTry = !!last && !!item.tried && last.started_at >= item.tried.from && last.started_at <= item.tried.to;
-        if (last && last.started_at > item.queued_at && !ownTry) {
+        const meanwhile = !!last && (unfinished(last) || last.started_at > item.queued_at || (!!last.ended_at && last.ended_at > item.queued_at));
+        if (meanwhile && !ownTry) {
           item.state = 'not_started';
           item.reason = 'ran_meanwhile';
           changed(line);

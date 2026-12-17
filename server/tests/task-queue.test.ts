@@ -112,6 +112,8 @@ test('tasks added while a run goes wait in order; each starts when the previous 
   endRun(fake, 0);
   assert.ok(await eventually(() => fake.runs.length === 2), 'the next one starts');
   assert.equal(fake.runs[1]!.prompt, `/gtd-task ${B}`);
+  // Out of the line once its start returned (the launch itself happens a moment before).
+  assert.ok(await eventually(async () => (await queue.get()).items.length === 1));
   assert.deepEqual((await queue.get()).items.map((i) => [i.task_id, i.position]), [[C, 1]]);
 
   // Stopped from its page: the line still moves on.
@@ -354,4 +356,43 @@ test('a line another open dashboard keeps: no second line here, and a direct Sta
   assert.equal((await queue.get()).where, 'elsewhere', 'a quiet heartbeat does not make an open dashboard closed');
   assert.equal(await TaskQueueService.queued(ws, B), true);
   await assert.rejects(queue.add(await seen(C, fake.fingerprint)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'line_elsewhere');
+});
+
+test('a run that started before the task was added but ended after it counts as run meanwhile', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  const before = new Date().toISOString();
+  await new Promise((r) => setTimeout(r, 5));
+  await queue.add(await seen(B, fake.fingerprint));
+  // Another dashboard's direct run of B: begun before B was added, ended after.
+  await new Promise((r) => setTimeout(r, 5));
+  const after = new Date().toISOString();
+  await writeTaskRun(ws, { task_id: B, run_id: 'e'.repeat(32), status: 'failed', reason: 'did_not_finish', started_at: before, ended_at: after, heartbeat_at: after, pid: null });
+  endRun(fake, 0);
+  assert.ok(await eventually(async () => (await queue.get()).items[0]?.state === 'not_started'));
+  assert.equal((await queue.get()).items[0]!.reason, 'ran_meanwhile');
+  assert.equal(fake.runs.length, 1);
+});
+
+test('a run in another dashboard that ended for the plan pauses this line before its next start', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+  await queue.add(await seen(B, fake.fingerprint));
+  await new Promise((r) => setTimeout(r, 5));
+  const at = new Date().toISOString();
+  // Task C, run elsewhere, ended on the plan's limit after B was added.
+  await writeTaskRun(ws, { task_id: C, run_id: 'd'.repeat(32), status: 'failed', reason: 'plan_limit', started_at: at, ended_at: at, heartbeat_at: at, pid: null });
+  endRun(fake, 0);
+  assert.ok(await eventually(async () => (await queue.get()).paused));
+  assert.equal((await queue.get()).paused_reason, 'plan_limit');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(fake.runs.length, 1, 'B did not start');
 });
