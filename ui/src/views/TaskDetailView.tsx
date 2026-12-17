@@ -249,7 +249,8 @@ function TaskFolderButton({ taskId }: { taskId: string }) {
   return <ShowInFolderButton path={() => folderFromServer(`/api/tasks/${encodeURIComponent(taskId)}/folder`)} />;
 }
 
-function FilesTab({ taskId }: { taskId: string }) {
+/** `paused`: an assistant works on the task (#585), so files are shown but not added or removed. */
+function FilesTab({ taskId, paused = false }: { taskId: string; paused?: boolean }) {
   const { t } = useLanguage();
   const confirm = useConfirm();
   const notify = useNotify();
@@ -294,11 +295,12 @@ function FilesTab({ taskId }: { taskId: string }) {
         <input ref={inputRef} type="file" style={{ display: 'none' }} onChange={handleUpload} />
         <div style={{ display: 'flex', gap: 8 }}>
           <TaskFolderButton taskId={taskId} />
-          <Button size="sm" variant="secondary" loading={uploading} onClick={() => inputRef.current?.click()}>
+          <Button size="sm" variant="secondary" loading={uploading} disabled={paused} onClick={() => inputRef.current?.click()}>
             {t('attachFile')}
           </Button>
         </div>
       </div>
+      {paused && <p style={{ margin: '0 0 var(--space-3)', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textAlign: 'right' }}>{t('taskOwner.filesPaused')}</p>}
       {/* A failed load is not an empty folder: say so, and keep a list already shown rather than blank it. */}
       {error && (
         <div style={{ marginBottom: 'var(--space-3)' }}>
@@ -333,7 +335,7 @@ function FilesTab({ taskId }: { taskId: string }) {
                 {formatDate(f.modified)}
               </span>
               <Badge size="sm">{f.type}</Badge>
-              <IconButton onClick={() => handleDelete(f.name)} label={t('removeNamedFile', { name: f.name })} icon={icons.close} tone="danger" />
+              <IconButton onClick={() => handleDelete(f.name)} label={t('removeNamedFile', { name: f.name })} icon={icons.close} tone="danger" disabled={paused} />
             </div>
           ))}
         </div>
@@ -591,7 +593,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
           </div>
         )}
         {(tab === 'work' || readOnly) && <WorkTab task={localTask} onFieldChange={handleFieldChange} savedCount={savedCount} pinError={pinError} onPinned={() => setPinError(null)} dirty={isDirty} onRequested={() => { refetch(); refetchTasks(); }} onRun={() => { refetchOwner(); refetchTasks(); }} readOnly={locked} />}
-        {tab === 'files' && !readOnly && id && <FilesTab taskId={id} />}
+        {tab === 'files' && !readOnly && id && <FilesTab taskId={id} paused={owner.paused} />}
       </div>
     </>,
     localTask.title

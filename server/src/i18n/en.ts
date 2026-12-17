@@ -3800,6 +3800,7 @@ export const en = {
   "taskOwner.unsavedEdits": "Your edits are still here, but they haven't been saved. Copy them before leaving this page.",
   "taskOwner.saveFirst": "Save your changes first, so the assistant starts from the task as you see it.",
   "taskOwner.couldNotStart": "The assistant could not be started. Check whether its window opened before you try again.",
+  "taskOwner.filesPaused": "Files can't be added or removed while changes to this task are paused.",
   "server.taskOwned": "An assistant was asked to work on this task, so changes here are paused to protect its work.",
   "server.taskOwnerUnreadable": "Changes to this task are paused: the record of who is working on it cannot be read. Once no assistant is working on the task, repair or remove the file named on the task page.",
   "server.taskOwnerReplaced": "Someone started the assistant on this task again. Read the task again before resuming editing.",
