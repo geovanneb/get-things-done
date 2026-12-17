@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { checkTaskOutputs, logDate } from '../src/services/outputCheck';
+import { checkTaskOutputs, inputsFingerprint, logDate } from '../src/services/outputCheck';
 import { buildZip } from '../src/utils/zip';
 import { stringifyMarkdown } from '../src/utils/markdown';
 import { compoundFile } from './helpers/compoundFile';
@@ -226,4 +226,18 @@ test('a folder it may not read is unreadable, and an unreadable log folder fails
   } finally {
     await fsp.chmod(logs, 0o755);
   }
+});
+
+test('the fingerprint matches the task as the task API reads it, fill-file rows included', async (t) => {
+  const ws = await workspace(t);
+  await ws.write({ deliverables: [
+    { id: 'DEL-01', status: 'complete', format: 'pdf', file_path: rel('a.pdf') },
+    { id: 'DEL-02', status: 'complete', fill_file: 'sheet.xlsx', format: 'xlsx', file_path: rel('sheet.xlsx') },
+    { id: 'DEL-03', status: 'cancelled' },
+  ] });
+  const { TaskService } = await import('../src/services/taskService');
+  const task = await new TaskService().getTask('TASK-2026-0001');
+  const rows = (task.deliverables as Array<Record<string, unknown>>).filter((d) => d['status'] !== 'cancelled')
+    .map((d) => [d['id'] as string, d['status'], d['file_path'], d['format']] as [string, unknown, unknown, unknown]);
+  assert.equal((await checkTaskOutputs('TASK-2026-0001')).inputs, inputsFingerprint(rows));
 });

@@ -46,7 +46,7 @@ function checkedRows(deliverables: Task['deliverables']) {
 /** The same fingerprint the server returns (server/src/services/outputCheck.ts inputsFingerprint): FNV-1a, 32 bit. */
 export function inputsFingerprint(deliverables: Task['deliverables']): string {
   const text = checkedRows(deliverables)
-    .map(({ id, d }) => [id, d.status, d.file_path].map((v) => (typeof v === 'string' ? v : '')).join('\u0001')).join('\u0002');
+    .map(({ id, d }) => [id, d.status, d.file_path, d.format].map((v) => (typeof v === 'string' ? v : '')).join('\u0001')).join('\u0002');
   let hash = 0x811c9dc5;
   for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
   return hash.toString(16).padStart(8, '0');
@@ -54,7 +54,7 @@ export function inputsFingerprint(deliverables: Task['deliverables']): string {
 
 /**
  * A result is shown only while it describes the task as the page has it saved: same status, same last save, and the
- * same deliverables with the same status and file link.
+ * same deliverables with the same status, file link and format.
  */
 export function matchesSaved(result: OutputCheckResult, task: Pick<Task, 'status' | 'deliverables' | 'updated_at'>): boolean {
   const ids = checkedIds(task.deliverables);
@@ -62,7 +62,7 @@ export function matchesSaved(result: OutputCheckResult, task: Pick<Task, 'status
   const saved = Date.parse(task.updated_at ?? '');
   const checked = Date.parse(result.updated_at ?? '');
   if (Number.isFinite(saved) !== Number.isFinite(checked) || (Number.isFinite(saved) && saved !== checked)) return false;
-  // And so must what was checked: the same rows, each with the same status and file link.
+  // And so must what was checked: the same rows, each with the same status, file link and format.
   if (result.inputs !== undefined && result.inputs !== inputsFingerprint(task.deliverables)) return false;
   return result.status === task.status && result.deliverables.length === ids.length && result.deliverables.every((id, i) => id === ids[i]);
 }

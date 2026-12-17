@@ -34,13 +34,16 @@ check('same save is shown', matchesSaved({ ...result, updated_at: '2026-12-01T10
 check('not for an older save', !matchesSaved({ ...result, updated_at: '2026-12-01T09:00:00.000Z' }, saved));
 check('not when only the page has a save date', !matchesSaved({ ...result, updated_at: null }, saved));
 check('not when only the check has a save date', !matchesSaved({ ...result, updated_at: '2026-12-01T10:00:00.000Z' }, { ...saved, updated_at: '' }));
-const linked = [{ id: 'DEL-01', status: 'complete' as const, file_path: 'tasks/active/T/deliverables/a.pdf' }, { id: 'DEL-02', status: 'cancelled' as const }];
+const linked = [{ id: 'DEL-01', status: 'complete' as const, format: 'pdf', file_path: 'tasks/active/T/deliverables/a.pdf' }, { id: 'DEL-02', status: 'cancelled' as const }];
 const fp = inputsFingerprint(linked);
-check('page and server compute the same fingerprint', fp === serverFingerprint([['DEL-01', 'complete', 'tasks/active/T/deliverables/a.pdf']]), fp);
+check('page and server compute the same fingerprint', fp === serverFingerprint([['DEL-01', 'complete', 'tasks/active/T/deliverables/a.pdf', 'pdf']]), fp);
 const undated = { status: 'in_review' as const, deliverables: linked, updated_at: '' };
 const linkedResult: OutputCheckResult = { status: 'in_review', deliverables: ['DEL-01'], findings: [], latest_log: null, updated_at: null, inputs: fp };
 check('an undated task matches the same inputs', matchesSaved(linkedResult, undated));
 check('not after the file link changed under the same id', !matchesSaved(linkedResult, { ...undated, deliverables: [{ ...linked[0]!, file_path: 'tasks/active/T/deliverables/b.pdf' }, linked[1]!] }));
+check('not after only the expected format changed', !matchesSaved(linkedResult, { ...undated, deliverables: [{ ...linked[0]!, format: 'docx' }, linked[1]!] }));
+const fill = [{ id: 'DEL-03', status: 'complete' as const, fill_file: 'sheet.xlsx', format: 'xlsx', file_path: 'tasks/active/T/deliverables/sheet.xlsx' }];
+check('a fill-file row as the task page reads it matches the server', inputsFingerprint(fill) === serverFingerprint([['DEL-03', 'complete', 'tasks/active/T/deliverables/sheet.xlsx', 'xlsx']]));
 check('not after a row status changed', !matchesSaved(linkedResult, { ...undated, deliverables: [{ ...linked[0]!, status: 'pending' }, linked[1]!] }));
 check('not after the order changed', !matchesSaved({ ...result, deliverables: ['#3', 'DEL-01', '#4'] }, { status: 'in_review', deliverables, updated_at: '' }));
 
