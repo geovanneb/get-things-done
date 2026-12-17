@@ -2,8 +2,11 @@ import { assistantCommand } from '../../../server/src/utils/assistantCommand';
 import { requestText, REVIEW_REQUESTS, type AssistantRequest } from '../../../server/src/utils/assistantRequest';
 import type { AiToolId } from './setup';
 
-/** A request the assistant starts with: run a task, analyze or apply a context update. */
-export interface StartRequest { request: AssistantRequest; id: string }
+/**
+ * A request the assistant starts with: run a task, analyze or apply a context update. A task run says which version
+ * of the task the user saw (`seen`, its updated_at): the server refuses to start from another one.
+ */
+export interface StartRequest { request: AssistantRequest; id: string; seen?: string; revision?: string }
 
 export type OpenAssistantResult =
   /**
@@ -16,7 +19,8 @@ export type OpenAssistantResult =
   /**
    * A team review the server refused (not ready, or a workspace without Claude Code), or could not check or launch:
    * its reason in plain words, or '' when there is none. No command is ever offered for a team review: running it by
-   * hand would skip the server's check.
+   * hand would skip the server's check. The same for a task run the server refused (an assistant already works on
+   * the task, or it changed) or whose launch may or may not have opened: a command then could start a second writer.
    */
   | { opened: false; reason: 'refused'; message: string }
   /** The launch failed: the command to run by hand (with the request, when there is one), and whether it was copied. */
@@ -51,7 +55,8 @@ export async function openAssistant({ tool, workspace, fallbackPath, windows, ke
     }
   };
   try {
-    const opened = await post('/api/workspace/open-assistant', start ? { tool, request: start } : { tool }, workspace);
+    const body = start ? { tool, request: { request: start.request, id: start.id }, ...(start.seen !== undefined ? { seen_updated_at: start.seen } : {}), ...(start.revision !== undefined ? { seen_revision: start.revision } : {}) } : { tool };
+    const opened = await post('/api/workspace/open-assistant', body, workspace);
     if (!start) return { opened: true, via: opened.via, typed: false };
     // A team review is only ever started with the text the server checked: nothing is made up or copied here.
     if (REVIEW_REQUESTS.includes(start.request) && !opened.text) return { opened: true, via: opened.via, typed: false };
@@ -61,6 +66,12 @@ export async function openAssistant({ tool, workspace, fallbackPath, windows, ke
     return { opened: true, via: opened.via, typed: false, text, copied: await tryCopy(text) };
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code === 'other_workspace') return { opened: false, reason: 'other_workspace' };
+    // A task run: only a launch the server says failed outright (the run is recorded, nothing opened) gets the command.
+    if (start?.request === 'task' && (err as { code?: unknown } | null)?.code !== 'launch_failed') {
+      const status = (err as { status?: unknown } | null)?.status;
+      const said = typeof status === 'number' && status >= 400 && err instanceof Error ? err.message : '';
+      return { opened: false, reason: 'refused', message: said };
+    }
     if (start && REVIEW_REQUESTS.includes(start.request)) {
       const status = (err as { status?: unknown } | null)?.status;
       const said = typeof status === 'number' && status >= 400 && status < 500 && err instanceof Error ? err.message : '';

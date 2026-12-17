@@ -4,12 +4,13 @@ import { teamReviewState } from '../services/teamReviewService';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { beginStart } from '../services/appActivity';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { Router, Request, Response, NextFunction } from 'express';
 import { fileInside, sendFile } from '../utils/files';
 import { param } from '../utils/params';
 import { WorkspaceService } from '../services/workspace';
+import { TaskService } from '../services/taskService';
 import { ValidationService } from '../services/validationService';
 import { GitService, GitUnavailableError } from '../services/gitService';
 import { activateWorkspace } from '../services/workspaceActivation';
@@ -142,6 +143,20 @@ export async function reviewTarget(workspacePath: string, request: AssistantRequ
  * folder (see requestTarget). No value from the request body reaches the shell.
  */
 async function openInTerminal(workspacePath: string, program: string, args: readonly string[] = []): Promise<void> {
+  try {
+    await openInTerminalUnchecked(workspacePath, program, args);
+  } catch (err) {
+    // Only a launcher that could not be started at all opened nothing for sure; any other failure may have opened it.
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { notStarted: notStarted(err) });
+  }
+}
+
+/** True when the error says the launcher program itself could not be started (so no window opened). */
+function notStarted(err: unknown): boolean {
+  return (err as { code?: unknown }).code === 'ENOENT' || (err as { notStarted?: unknown }).notStarted === true;
+}
+
+async function openInTerminalUnchecked(workspacePath: string, program: string, args: readonly string[] = []): Promise<void> {
   const shellCommand = `cd ${shellQuote(workspacePath)} && ${[program, ...args.map(shellQuote)].join(' ')}`;
 
   if (process.platform === 'darwin') {
@@ -161,17 +176,19 @@ async function openInTerminal(workspacePath: string, program: string, args: read
     return;
   }
 
-  // Linux: try the common terminal emulators in order.
+  // Linux: the first of the common terminal emulators that is installed. Once one has started, it is the window: some
+  // stay running for the whole session, so the launch is done when it starts, and no other is ever tried after it,
+  // which could send the same request twice.
   const candidates = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm'];
   for (const term of candidates) {
-    try {
-      await execFileAsync(term, ['-e', 'bash', '-lc', `${shellCommand}; exec bash`]);
-      return;
-    } catch {
-      // try the next one
-    }
+    const started = await new Promise<boolean>((resolve, reject) => {
+      const child = spawn(term, ['-e', 'bash', '-lc', `${shellCommand}; exec bash`], { detached: true, stdio: 'ignore' });
+      child.once('spawn', () => { child.unref(); resolve(true); });
+      child.once('error', (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? resolve(false) : reject(err)));
+    });
+    if (started) return;
   }
-  throw new Error('No supported terminal emulator found.');
+  throw Object.assign(new Error('No supported terminal emulator found.'), { notStarted: true });
 }
 
 /** Opens the workspace folder in VS Code, for Copilot without its CLI. The path is an argument, never shell text. */
@@ -521,15 +538,53 @@ router.post('/open-assistant', async (req: Request, res: Response) => {
   const command = assistantCommand(workspacePath, program, process.platform === 'win32', text);
   const typed = Boolean(text) && launch.via === 'terminal';
 
-  try {
+  const open = async () => {
     if (launch.via === 'terminal') await openInTerminal(workspacePath, launch.program, promptArgs(launch.program, text));
     else await openInEditor(workspacePath, launch.program);
+  };
+
+  if (parsed?.request === 'task' && target) {
+    // One writer per task (#585): the run is recorded under the task's lock before the window opens, and the launch
+    // happens under that same lock, so a second dashboard, a save or a release never slips in between. The record stays
+    // until the user resumes editing on the task page: the app cannot see when a terminal session ends.
+    let reserved;
+    try {
+      reserved = await taskService.reserveTask(target, { tool, kind: launch.via === 'terminal' ? 'terminal' : 'editor', seen: body?.['seen_updated_at'], seenRevision: body?.['seen_revision'] }, open, LAUNCH_LIMIT_MS);
+    } catch (err) {
+      const owner = (err as { owner?: unknown }).owner;
+      const status = (err as { statusCode?: unknown }).statusCode;
+      if (!owner && typeof status === 'number' && status < 500) {
+        res.status(status).json({ error: 'Conflict', message: (err as Error).message, ...((err as { details?: unknown }).details ? { details: (err as { details?: unknown }).details } : {}) });
+        return;
+      }
+      if (!owner) throw err;
+      // Recorded, but not confirmed open. Only a launcher that could not start at all gets the command to run by hand
+      // (which the record covers); a timeout or any other failure may still open a window, so no command then: the
+      // request is never sent twice.
+      if (notStarted(err)) {
+        res.status(500).json({ error: 'Failed to open the assistant', message: (err as Error).message, tool, via: launch.via, command, details: { code: 'launch_failed', owner } });
+      } else {
+        res.status(500).json({ error: 'Failed to open the assistant', message: LAUNCH_UNSURE, details: { code: 'launch_uncertain', owner } });
+      }
+      return;
+    }
+    res.json({ opened: true, tool, via: launch.via, command, typed, owner: reserved.owner, ...(text ? { text } : {}) });
+    return;
+  }
+
+  try {
+    await open();
     res.json({ opened: true, tool, via: launch.via, command, typed, ...(text ? { text } : {}) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: 'Failed to open the assistant', message, tool, via: launch.via, command });
   }
 });
+
+const taskService = new TaskService();
+/** How long a task's launch may hold the task's lock: a save waiting behind it gives up after 5 seconds. */
+const LAUNCH_LIMIT_MS = 4000;
+const LAUNCH_UNSURE = "The dashboard couldn't confirm that the assistant started. Its window may still open: check for it before running the task again.";
 
 // GET /api/workspace/validate
 router.get('/validate', async (req: Request, res: Response) => {

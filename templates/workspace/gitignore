@@ -4,6 +4,7 @@
 .situation-board/runs/
 .situation-board/chat/
 .situation-board/task-locks/
+.situation-board/task-owners/
 context-updates/meeting-queue/
 meetings/
 node_modules/
