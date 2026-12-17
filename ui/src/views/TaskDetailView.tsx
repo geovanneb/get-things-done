@@ -39,6 +39,7 @@ import RunInAssistant from '../components/assistant/RunInAssistant';
 import ShowInFolderButton from '../components/common/ShowInFolderButton';
 import { folderFromServer } from '../utils/desktop';
 import { useAssistant } from '../hooks/useAssistant';
+import { useDeliverableProgress } from '../hooks/useDeliverableProgress';
 
 /* ---- Tab type ------------------------------------------------------ */
 type TaskTab = 'work' | 'files';
@@ -162,6 +163,9 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
   // For "Answer in an attached file" (not offered on an archived task, whose files are reached through its deliverables).
   const { data: taskFiles } = useApi<Array<{ name: string }>>(`/api/tasks/${encodeURIComponent(task.id)}/files`, [savedCount]);
 
+  // Each deliverable's step, from the task's folder; not on an archived task.
+  const progress = useDeliverableProgress(task, !readOnly);
+
   const saveField = (field: string) => (value: unknown) => onFieldChange(field, value);
 
   const updateDeliverable = (index: number, patch: Partial<Task['deliverables'][number]>) => {
@@ -203,6 +207,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             files={readOnly ? undefined : (taskFiles ?? []).map((f) => f.name)}
             noFilesHint={t('taskDetail.addTheFileOnTheFilesTab')}
             renderActions={readOnly ? undefined : (item) => <TeamReview taskId={task.id} item={item} dirty={dirty} />}
+            progress={readOnly ? undefined : progress}
           />
         </div>
         <NameCheck task={task} dirty={dirty} />

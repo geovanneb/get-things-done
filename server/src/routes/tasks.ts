@@ -173,6 +173,11 @@ router.get('/:id/folder', async (req: Request, res: Response) => {
   res.json({ folder: await taskService.taskFolder(param(req, 'id')) });
 });
 
+// GET /api/tasks/:id/progress  the deliverables' files and the folder's last change, for each deliverable's progress
+router.get('/:id/progress', async (req: Request, res: Response) => {
+  res.json(await taskService.workProgress(param(req, 'id')));
+});
+
 // GET /api/tasks/:id/files
 router.get('/:id/files', async (req: Request, res: Response) => {
   const files = await taskService.listTaskFiles(param(req, 'id'));

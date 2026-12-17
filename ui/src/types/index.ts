@@ -30,6 +30,8 @@ export interface Task {
   task_type: string;
   created_at: string;
   updated_at: string;
+  /** When work on the task first began (set by the agent on its first run). */
+  start_date?: string;
   due_date?: string;
   review_date?: string;
   tags: string[];

@@ -42,6 +42,15 @@ const SERVER_FIELDS = [
   'meeting_action', 'meeting_action_source', 'change_requests', 'waiting',
 ] as const;
 
+/** What the task's folder shows of the work so far (see TaskService.workProgress). */
+export interface TaskWorkProgress {
+  /** Files in `deliverables/`, newest first: name and when last written. */
+  deliverable_files: Array<{ name: string; modified: string }>;
+  execution_logs: number;
+  /** When task.md or a file in deliverables/, executions/ or notes/ last changed. */
+  last_activity_at: string;
+}
+
 /**
  * What a task waits for (#82): one record, set and resolved with its own actions, never by an ordinary save. Independent
  * of the status: a task can wait on someone's input while other work on it continues. The follow-up date is the user's
@@ -782,6 +791,51 @@ If the executive comes back with feedback on a task that is already \`in_review\
       if (folder) return folder;
     }
     throw new Error(`Task not found: ${id}`);
+  }
+
+  /**
+   * What the task's folder shows of the work so far, for each deliverable's progress on the task page: the files in
+   * `deliverables/` (name and when last written, never their content), how many execution logs there are, and when
+   * anything in the folder last changed. Only what is on disk: an agent that is reading writes nothing, so its reads
+   * never show here. Linked files and the app's own dot files are left out, and a linked folder is refused. Active
+   * tasks only.
+   */
+  async workProgress(id: string): Promise<TaskWorkProgress> {
+    const ws = workspaceService.getWorkspacePath();
+    const taskDir = await this.attachmentDirectory(id);
+    // No part of the path may be a link (a linked folder could list files from outside the workspace).
+    const taskFile = await workspaceEntry(ws, path.join(taskDir, 'task.md')).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') throw new Error(`Task not found: ${id}`);
+      throw err;
+    });
+    // Real files directly in the folder, newest first. A folder that is not there yet is empty; a linked one is refused.
+    const files = async (dir: string): Promise<Array<{ name: string; modified: string }>> => {
+      const full = await workspaceEntry(ws, path.join(taskDir, dir)).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null;
+        throw err;
+      });
+      if (!full) return [];
+      const entries = await fsp.readdir(full, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return [];
+        throw err;
+      });
+      const out: Array<{ name: string; modified: string }> = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || entry.name.startsWith('.')) continue;
+        const stat = await fsp.lstat(path.join(full, entry.name)).catch(() => null);
+        if (stat?.isFile()) out.push({ name: entry.name, modified: stat.mtime.toISOString() });
+      }
+      return out.sort((a, b) => b.modified.localeCompare(a.modified));
+    };
+    const deliverables = await files('deliverables');
+    const executions = await files('executions');
+    const notes = await files('notes');
+    const times = [(await fsp.lstat(taskFile)).mtime.toISOString(), ...[...deliverables, ...executions, ...notes].map((f) => f.modified)];
+    return {
+      deliverable_files: deliverables,
+      execution_logs: executions.length,
+      last_activity_at: times.reduce((a, b) => (b > a ? b : a)),
+    };
   }
 
   async listTaskFiles(id: string): Promise<FolderFile[]> {

@@ -1,10 +1,13 @@
 import type React from 'react';
 import { tr } from '@/i18n/current';
+import { useLanguage } from '@/i18n/LanguageProvider';
 import { useApi } from '@/hooks/useApi';
 import type { OutputTemplate } from '@/types';
 import { sectionLabelStyle } from './styles';
 import AddButton from './AddButton';
 import DeliverableRow, { DeliverableItem } from './DeliverableRow';
+import type { TaskProgress } from '@/utils/deliverableProgress';
+import { formatRelativeTime } from '@/utils/format';
 
 interface DeliverableListProps {
   items: DeliverableItem[];
@@ -21,6 +24,8 @@ interface DeliverableListProps {
   noFilesHint?: string;
   /** Actions on a saved deliverable (team review), shown in its row. */
   renderActions?: (item: DeliverableItem) => React.ReactNode;
+  /** The deliverables' steps, on a saved task's page once known; left out in the New Task modal and routines. */
+  progress?: TaskProgress | null;
 }
 
 /**
@@ -38,8 +43,15 @@ export default function DeliverableList({
   files,
   noFilesHint,
   renderActions,
+  progress,
 }: DeliverableListProps) {
   const { data: templates } = useApi<OutputTemplate[]>('/api/outputs/templates');
+  const { t } = useLanguage();
+  // Said once for the whole task: how long its folder has been quiet, and saved files named after no deliverable.
+  const notes = [
+    progress?.quiet_minutes != null ? t('deliverableSteps.quiet', { minutes: progress.quiet_minutes }) : null,
+    progress?.other_files ? t('deliverableSteps.otherFiles', { count: progress.other_files.count, when: formatRelativeTime(progress.other_files.saved_at) }) : null,
+  ].filter((n): n is string => !!n);
 
   return (
     <div>
@@ -47,6 +59,9 @@ export default function DeliverableList({
         <h3 style={{ margin: 0, ...sectionLabelStyle }}>{label}</h3>
         {!readOnly && <AddButton onClick={onAdd} />}
       </div>
+      {notes.map((note) => (
+        <p key={note} role="status" style={{ margin: '0 0 8px', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{note}</p>
+      ))}
       {items.length === 0 ? (
         <p style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-muted)', fontStyle: 'italic', margin: 0 }}>
           {emptyText}
@@ -64,6 +79,7 @@ export default function DeliverableList({
               files={files}
               actions={renderActions?.(item)}
               noFilesHint={noFilesHint}
+              progress={progress && item.id ? progress.rows.get(item.id) : undefined}
             />
           ))}
         </div>
