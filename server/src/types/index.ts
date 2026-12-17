@@ -10,6 +10,8 @@ export type ValidationLevel = 'error' | 'warning' | 'info';
 
 export interface Task {
   id: string;
+  /** Read only, never written: a hash of task.md as read (#585), so a save or a run from an older read is refused. */
+  file_revision?: string;
   title: string;
   status: TaskStatus;
   priority: Priority;

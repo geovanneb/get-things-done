@@ -2,6 +2,8 @@ import { mapLimit } from '../utils/mapLimit';
 import { deleteAttachment, safeFileName, saveAttachment, topLevelName, workspaceEntry, workspaceFolder, withOfficeCheck, FolderFile } from '../utils/files';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
+import { createHash } from 'crypto';
+import { parseMarkdown } from '../utils/markdown';
 import { Task, TaskStatus, Priority } from '../types';
 import { DONE_STATUSES } from './taskStatus';
 import { BOARD_COLUMN_ID } from './boardColumns';
@@ -12,6 +14,7 @@ import { reserveIds, reservedSequence } from './idReservations';
 import { lock, unlock } from '../utils/fileLock';
 import { StakeholderService } from './stakeholderService';
 import { requireList, requireText, textList, textOf } from '../utils/loose';
+import { readOwner, removeOwner, writeOwner, type OwnerState, type OwnerTool, type TaskOwner } from './taskOwner';
 
 const fileService = new FileService();
 
@@ -95,6 +98,34 @@ const TASK_LOCK_WAIT_MS = 5000;
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode: status });
+}
+
+/**
+ * Tasks whose launch has not settled yet, in this dashboard: task id → the run's owner_id. A launch is dispatched once;
+ * its run is not released while it may still open a window.
+ */
+const dispatching = new Map<string, string>();
+
+/** A short hash of a task file's bytes: its revision. */
+function revisionOf(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+}
+
+/** The task file read once: what it says, and the revision of those very bytes. */
+async function readTaskFile(file: string): Promise<{ data: Task; content: string; revision: string }> {
+  const bytes = await fsp.readFile(file);
+  const parsed = parseMarkdown(bytes.toString('utf-8'));
+  return { data: parsed.data as Task, content: parsed.content.trim(), revision: revisionOf(bytes) };
+}
+
+/** Refuses a dashboard change while the task has an owner record, or one that cannot be read (#585). */
+function refuseOwned(state: OwnerState): void {
+  if (state.state === 'owned') {
+    throw Object.assign(httpError(409, 'An assistant was asked to work on this task, so changes here are paused to protect its work.'), { details: { code: 'task_owned', owner: state.owner } });
+  }
+  if (state.state === 'unreadable') {
+    throw Object.assign(httpError(409, "Changes to this task are paused: the record of who is working on it cannot be read. Once no assistant is working on the task, repair or remove the file named on the task page."), { details: { code: 'task_owned', unreadable: state.file } });
+  }
 }
 
 const STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'in_progress', 'blocked', 'review', 'in_review', 'approved', 'done', 'archived'];
@@ -382,8 +413,9 @@ export class TaskService {
       return buildTask({ ...data, deliverables: inArchive(data.deliverables, id) } as Task, content, archiveFile);
     }
 
-    const { data, content } = await fileService.readMarkdown<Task>(taskFile);
-    return buildTask(data, content, taskFile);
+    // One read for the task and its revision: they always describe the same bytes.
+    const { data, content, revision } = await readTaskFile(taskFile);
+    return { ...buildTask(data, content, taskFile), file_revision: revision };
   }
 
   private async generateSlashCommand(): Promise<void> {
@@ -490,7 +522,7 @@ If the executive comes back with feedback on a task that is already \`in_review\
   }
 
   /** One writer at a time per task, across dashboards: a save and a change request never lose each other's write. */
-  private async withTaskLock<T>(id: string, operation: () => Promise<T>, requireTask = true): Promise<T> {
+  private async withTaskLock<T>(id: string, operation: () => Promise<T>, requireTask = true, allowOwned = false): Promise<T> {
     // Outside the task's own folder, which archiving moves: a write and an archive or delete wait for each other.
     const ws = workspaceService.getWorkspacePath();
     const name = topLevelName(id);
@@ -503,6 +535,8 @@ If the executive comes back with feedback on a task that is already \`in_review\
       // Checked under the lock: a task archived or deleted a moment ago is never written back into tasks/active.
       await workspaceEntry(ws, path.join(this.getActiveDir(), name, 'task.md'), true);
       if (requireTask && !(await fileService.exists(path.join(this.getActiveDir(), name, 'task.md')))) throw httpError(404, `Task not found: ${id}`);
+      // An assistant asked from the dashboard to work on the task (#585): nothing the dashboard does overwrites its work.
+      if (!allowOwned) refuseOwned(await readOwner(ws, name));
       return await operation();
     } finally {
       await unlock(held);
@@ -609,7 +643,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {
     checkTaskInput(data as Record<string, unknown>);
-    if (!Object.keys(data).some((key) => key !== 'expected_updated_at')) throw httpError(400, 'Send at least one task field to update.');
+    if (!Object.keys(data).some((key) => !['expected_updated_at', 'expected_revision', 'file_revision'].includes(key))) throw httpError(400, 'Send at least one task field to update.');
+    const sentRevision = (data as { expected_revision?: unknown }).expected_revision;
+    if (sentRevision !== undefined && typeof sentRevision !== 'string') throw httpError(400, 'Send expected_revision as the file_revision of the task you edited.');
     checkBoardColumn(data.board_column, true);
     if (data.expected_updated_at !== undefined && typeof data.expected_updated_at !== 'string') {
       throw httpError(400, 'Send expected_updated_at as the timestamp of the task you edited.');
@@ -621,11 +657,13 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // `expected_updated_at`: the version the user started editing from (the task page sends it). A save made from an
     // older version is refused, so it can never undo what happened meanwhile (a Request changes, an agent's update).
     // Scripts can still omit it for an unconditional edit.
-    const { expected_updated_at: expected, ...data } = input as Partial<Task> & { expected_updated_at?: unknown };
+    const { expected_updated_at: expected, expected_revision: expectedRevision, file_revision: _revision, ...data } = input as Partial<Task> & { expected_updated_at?: unknown; expected_revision?: unknown };
     const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
-    const { data: read, content: existingContent } = await fileService.readMarkdown<Task>(taskFile);
+    const { data: read, content: existingContent, revision: currentRevision } = await readTaskFile(taskFile);
     const existing = readable(read, id, existingContent, taskFile);
-    if (typeof expected === 'string' && expected !== existing.updated_at) {
+    // The file itself, not only its timestamp: an assistant may change the task without a newer updated_at.
+    if ((typeof expected === 'string' && expected !== existing.updated_at)
+      || (typeof expectedRevision === 'string' && expectedRevision !== currentRevision)) {
       throw httpError(409, 'The task changed since you started editing. Your edits are not saved: load the latest version, then make them again.');
     }
     const now = nextUpdatedAt(existing.updated_at);
@@ -658,8 +696,9 @@ If the executive comes back with feedback on a task that is already \`in_review\
     // body is the markdown content — keep it out of frontmatter
     const { path: _path, body: newBody, ...frontmatter } = updated;
     const content = typeof newBody === 'string' ? newBody : existingContent;
-    await fileService.writeMarkdown(taskFile, frontmatter as Record<string, unknown>, content);
-    const savedTask = { ...updated, path: taskFile };
+    // The revision of the bytes written here, never of a later read: another writer's version is never handed back as ours.
+    const written = await fileService.writeMarkdown(taskFile, frontmatter as Record<string, unknown>, content);
+    const savedTask = { ...updated, path: taskFile, file_revision: revisionOf(Buffer.from(written, 'utf-8')) };
     await this.generateSlashCommand();
     return savedTask;
   }
@@ -680,8 +719,74 @@ If the executive comes back with feedback on a task that is already \`in_review\
    * For a caller that must decide and act on a task in one step (System cleanup): runs `fn` under the task's lock, with
    * an archive that does not take the lock again. Whatever `fn` reads there is what it acts on.
    */
-  async underTaskLock<T>(id: string, fn: (ops: { archive: () => Promise<void> }) => Promise<T>): Promise<T> {
-    return this.withTaskLock(id, () => fn({ archive: () => this.archiveTaskUnlocked(id) }), false);
+  async underTaskLock<T>(id: string, fn: (ops: { archive: () => Promise<void>; owned: boolean }) => Promise<T>): Promise<T> {
+    const ws = workspaceService.getWorkspacePath();
+    return this.withTaskLock(id, async () => {
+      // `owned`: an assistant was asked to work on the task from the dashboard, or its record cannot be read.
+      const owned = (await readOwner(ws, topLevelName(id))).state !== 'free';
+      return fn({ archive: () => this.archiveTaskUnlocked(id), owned });
+    }, false, true);
+  }
+
+  /** Who was asked to work on the task from the dashboard (#585): read only, never changes the record. */
+  async taskOwner(id: string): Promise<OwnerState> {
+    return readOwner(workspaceService.getWorkspacePath(), topLevelName(id));
+  }
+
+  /**
+   * Records that an assistant is asked to work on the task, then starts it with `launch`, all under the task's lock: a
+   * second dashboard, a save or a release waits until the launch is dispatched. Refused (409 `task_owned`) when the task
+   * already has a record, and (409) when it changed since the user saw it (`seen`), so a run never starts from a version
+   * the user did not see. The record stays when the launch fails or times out: the window may still have opened, or the
+   * user runs the command by hand; the user releases it on the task page.
+   */
+  async reserveTask<T>(id: string, input: { tool: OwnerTool; kind: TaskOwner['kind']; seen: unknown; seenRevision?: unknown }, launch: () => Promise<T>, limitMs = 4000): Promise<{ owner: TaskOwner; result: T }> {
+    if (typeof input.seen !== 'string') throw httpError(400, 'Say which version of the task you saw.');
+    if (input.seenRevision !== undefined && typeof input.seenRevision !== 'string') throw httpError(400, 'Say which version of the task you saw.');
+    const ws = workspaceService.getWorkspacePath();
+    return this.withTaskLock(id, async () => {
+      const taskFile = path.join(this.getActiveDir(), topLevelName(id), 'task.md');
+      const { data, revision } = await readTaskFile(taskFile);
+      if (stampText(data.updated_at) !== input.seen
+        || (typeof input.seenRevision === 'string' && input.seenRevision !== revision)) {
+        throw httpError(409, 'The task changed since you opened it. Read it again, then try again.');
+      }
+      const owner = await writeOwner(ws, topLevelName(id), input.tool, input.kind);
+      const key = topLevelName(id);
+      try {
+        // Still opening past the limit: the lock goes, but the run cannot be released until the launch has settled, so a
+        // resume and a new Run never start a second window while the first may still open.
+        const dispatch = launch();
+        dispatching.set(key, owner.owner_id);
+        void dispatch.then(() => undefined, () => undefined).then(() => { if (dispatching.get(key) === owner.owner_id) dispatching.delete(key); });
+        let timer: NodeJS.Timeout | undefined;
+        const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The assistant took too long to open.'), { timedOut: true })), limitMs); });
+        return { owner, result: await Promise.race([dispatch, limit]).finally(() => clearTimeout(timer)) };
+      } catch (err) {
+        throw Object.assign(err instanceof Error ? err : new Error(String(err)), { owner });
+      }
+    });
+  }
+
+  /**
+   * Resumes editing (#585): removes the record, only when it is the one the user saw (`owner_id`), so a release meant
+   * for an earlier run never removes a newer one. A record that cannot be read is never removed here.
+   */
+  async releaseTask(id: string, ownerId: unknown): Promise<void> {
+    if (typeof ownerId !== 'string' || !ownerId) throw httpError(400, 'Say which run to release.');
+    const ws = workspaceService.getWorkspacePath();
+    await this.withTaskLock(id, async () => {
+      const state = await readOwner(ws, topLevelName(id));
+      if (state.state === 'free') return;
+      if (state.state === 'unreadable') refuseOwned(state);
+      if (state.state === 'owned' && state.owner.owner_id !== ownerId) {
+        throw Object.assign(httpError(409, 'Someone started the assistant on this task again. Read the task again before resuming editing.'), { details: { code: 'task_owned', owner: state.owner } });
+      }
+      if (dispatching.get(topLevelName(id)) === ownerId) {
+        throw Object.assign(httpError(409, 'The assistant is still being opened. Try again in a moment.'), { details: { code: 'task_starting' } });
+      }
+      await removeOwner(ws, topLevelName(id));
+    }, false, true);
   }
 
   async archiveTask(id: string): Promise<void> {
@@ -860,15 +965,26 @@ If the executive comes back with feedback on a task that is already \`in_review\
   }
 
   async saveTaskFile(id: string, originalName: string, buffer: Buffer): Promise<FolderFile> {
-    const taskDir = await this.attachmentDirectory(id);
-    if (!(await fileService.exists(taskDir))) throw new Error(`Task not found: ${id}`);
-
-    return saveAttachment(taskDir, originalName, buffer, 'task.md', workspaceService.getWorkspacePath());
+    return this.withTaskLock(id, async () => {
+      const taskDir = await this.attachmentDirectory(id);
+      if (!(await fileService.exists(taskDir))) throw new Error(`Task not found: ${id}`);
+      return saveAttachment(taskDir, originalName, buffer, 'task.md', workspaceService.getWorkspacePath());
+    });
   }
 
   async deleteTaskFile(id: string, filename: string): Promise<void> {
     const safe = topLevelName(filename);
     if (safe.toLowerCase() === 'task.md') throw new Error('Invalid file name: cannot delete task.md');
-    await deleteAttachment(await this.attachmentDirectory(id), safe, workspaceService.getWorkspacePath());
+    // No task folder (or something else in its place): no files either, as before the lock was taken here.
+    const dir = await this.attachmentDirectory(id);
+    if (!(await fsp.stat(dir).then((st) => st.isDirectory(), () => false))) throw httpError(404, `File not found: ${safe}`);
+    await this.withTaskLock(id, async () => {
+      await deleteAttachment(await this.attachmentDirectory(id), safe, workspaceService.getWorkspacePath());
+    });
+  }
+
+  /** Runs `fn` under the task's lock, refused while an assistant was asked to work on the task (an execution package). */
+  async whileNotOwned<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    return this.withTaskLock(id, fn);
   }
 }

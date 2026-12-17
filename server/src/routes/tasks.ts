@@ -118,9 +118,27 @@ router.post('/:id/execution-package', async (req: Request, res: Response) => {
     selectedContextIds: req.body.selectedContextIds,
     selectedStakeholderRefs: req.body.selectedStakeholderRefs,
   };
-  const pkg = await executionPackageService.buildPackage(param(req, 'id'), options);
-  const savedPath = await executionPackageService.savePackage(pkg);
+  const id = param(req, 'id');
+  // Built (it may pin meetings and write a sheet for the run) and saved into the task's folder under the task's lock:
+  // never while an assistant works on the task, nor into a task archived meanwhile.
+  const { pkg, savedPath } = await taskService.whileNotOwned(id, async () => {
+    const built = await executionPackageService.buildPackage(id, options);
+    return { pkg: built, savedPath: await executionPackageService.savePackage(built) };
+  });
   res.status(201).json({ ...pkg, saved_path: savedPath });
+});
+
+// GET /api/tasks/:id/owner  whether an assistant was asked to work on the task from the dashboard (#585). Read only:
+// { state: "free" } | { state: "owned", owner } | { state: "unreadable", file }
+router.get('/:id/owner', async (req: Request, res: Response) => {
+  res.json(await taskService.taskOwner(param(req, 'id')));
+});
+
+// POST /api/tasks/:id/owner/release  { owner_id }  resume editing: removes the record only when it is the one named
+router.post('/:id/owner/release', async (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  await taskService.releaseTask(param(req, 'id'), body?.['owner_id']);
+  res.json({ state: 'free' });
 });
 
 // GET /api/tasks/:id/execution-package/preview

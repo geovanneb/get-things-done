@@ -619,7 +619,8 @@ export class SystemCleanupService {
     // A task is checked and archived, trashed or deleted under its own lock: a reopen or a change request that comes in
     // meanwhile is either done first (and seen by the check) or waits until the task is gone.
     if (item.type === 'completed_tasks' || item.type === 'archived_tasks') {
-      return taskService.underTaskLock(item.id, (ops) => this.executeItem(item, settings, now, ops.archive));
+      // A task an assistant was asked to work on from the dashboard (#585) is left alone until the user resumes editing.
+      return taskService.underTaskLock(item.id, (ops) => ops.owned ? Promise.resolve(false) : this.executeItem(item, settings, now, ops.archive));
     }
     return this.executeItem(item, settings, now, null);
   }

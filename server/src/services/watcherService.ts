@@ -18,6 +18,8 @@ export const IGNORED_PATH = /node_modules|\.git([\\/]|$)|\.tmp$/;
 export const MEETING_MANIFEST = /[\\/]meetings[\\/][^\\/]+[\\/]meeting\.json$/;
 /** An AI tool run's record, written when it starts and when it ends: other dashboards learn a run is going. */
 export const RUN_RECORD = /[\\/]\.situation-board[\\/]runs[\\/]CU-\d{4}-\d{4}\.json$/;
+/** A task's owner record (#585): the task page shows whether an assistant was asked to work on it, in every dashboard. */
+export const TASK_OWNER_RECORD = /[\\/]\.situation-board[\\/]task-owners[\\/]TASK-\d{4}-\d{4}\.json$/;
 
 /** Distinct watch errors logged per start, so running out of file handles cannot flood the log. */
 const MAX_LOGGED_ERRORS = 50;
@@ -47,7 +49,7 @@ function reported(filePath: string): boolean {
     || filePath.endsWith(path.join('.situation-board', 'routines', 'meeting-digest-state.json'))
     // Its settings too: Analyze automatically switched off changes what waits on the user (the Context dot).
     || filePath.endsWith(path.join('.situation-board', 'routines', 'meeting-digest.json'));
-  return filePath.endsWith('.md') || routineState || MEETING_MANIFEST.test(filePath) || RUN_RECORD.test(filePath);
+  return filePath.endsWith('.md') || routineState || MEETING_MANIFEST.test(filePath) || RUN_RECORD.test(filePath) || TASK_OWNER_RECORD.test(filePath);
 }
 
 /**

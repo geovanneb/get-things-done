@@ -15,6 +15,8 @@ interface FileChangeEvent {
 export function scopeForPath(filePath: string): DataScope {
   const p = filePath.replace(/\\/g, '/');
   if (p.includes('/tasks/')) return 'tasks';
+  // A task's owner record (#585): its page pauses or resumes editing in every dashboard.
+  if (/\/\.situation-board\/task-owners\/TASK-\d{4}-\d{4}\.json$/.test(p)) return 'tasks';
   if (p.includes('/stakeholders/')) return 'stakeholders';
   if (p.includes('/outputs/')) return 'outputs';
   if (p.includes('/context-updates/')) return 'context-updates';

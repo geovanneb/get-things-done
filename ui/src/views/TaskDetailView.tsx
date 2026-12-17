@@ -5,6 +5,7 @@ import TaskMeetingAction from '@/components/board/TaskMeetingAction';
 import ChangeRequests from '@/components/board/ChangeRequests';
 import TaskWaiting from '@/components/board/TaskWaiting';
 import NameCheck from '@/components/board/NameCheck';
+import TaskOwnerNotice, { useTaskOwner } from '@/components/board/TaskOwnerNotice';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { sectionLabelStyle } from '@/components/task-form/styles';
 import Input, { Select } from '@/components/common/Input';
@@ -156,7 +157,7 @@ function nextDeliverableId(deliverables: Task['deliverables']): string {
   return `DEL-${String(next).padStart(2, '0')}`;
 }
 
-function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, onRequested, readOnly = false }: { task: Task; onFieldChange: (field: string, value: unknown) => void; savedCount: number; pinError: string | null; onPinned: () => void; dirty: boolean; onRequested: () => void; readOnly?: boolean }) {
+function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, onRequested, onRun, readOnly = false }: { task: Task; onFieldChange: (field: string, value: unknown) => void; savedCount: number; pinError: string | null; onPinned: () => void; dirty: boolean; onRequested: () => void; onRun: () => void; readOnly?: boolean }) {
   const { t } = useLanguage();
   const assistant = useAssistant();
   const { data: allStakeholders } = useApi<Stakeholder[]>('/api/stakeholders');
@@ -192,7 +193,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
   return (
     <div className="gtd-detail">
       <div className="gtd-detail__main">
-        <ChangeRequests task={task} dirty={dirty} onRequested={onRequested} />
+        <ChangeRequests task={task} dirty={dirty} onRequested={onRequested} paused={readOnly} />
         <TaskWaiting task={task} dirty={dirty} onChanged={onRequested} readOnly={readOnly} />
         {task.meeting_action && <TaskMeetingAction taskId={task.id} refreshKey={savedCount} />}
         <MarkdownSection label={t('newTaskModal.objective')} content={task.body ?? ''} onChange={saveField('body')} closeSignal={savedCount} mentions readOnly={readOnly} />
@@ -222,8 +223,11 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
           onChange={(v) => onFieldChange('due_date', v || null)} />
         <SidebarField label={t('taskDetail.assistantCommand')}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            {/* The request sent for the user, or copied to paste: the same text either way. */}
-            {!readOnly && <RunInAssistant request="task" id={task.id} size="sm" hint />}
+            {/* The request sent for the user, or copied to paste: the same text either way. Started only from the
+                version on screen: unsaved edits are saved or discarded first, so the run never works from a version
+                the user did not see, and the edits never overwrite what it does. */}
+            {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} revision={task.file_revision} onDone={onRun} size="sm" hint
+              disabledReason={dirty ? t('taskOwner.saveFirst') : undefined} />}
             <AssistantCommandField command={assistant.request('task', task.id)} />
           </div>
         </SidebarField>
@@ -250,7 +254,8 @@ function TaskFolderButton({ taskId }: { taskId: string }) {
   return <ShowInFolderButton path={() => folderFromServer(`/api/tasks/${encodeURIComponent(taskId)}/folder`)} />;
 }
 
-function FilesTab({ taskId }: { taskId: string }) {
+/** `paused`: an assistant works on the task (#585), so files are shown but not added or removed. */
+function FilesTab({ taskId, paused = false }: { taskId: string; paused?: boolean }) {
   const { t } = useLanguage();
   const confirm = useConfirm();
   const notify = useNotify();
@@ -295,11 +300,12 @@ function FilesTab({ taskId }: { taskId: string }) {
         <input ref={inputRef} type="file" style={{ display: 'none' }} onChange={handleUpload} />
         <div style={{ display: 'flex', gap: 8 }}>
           <TaskFolderButton taskId={taskId} />
-          <Button size="sm" variant="secondary" loading={uploading} onClick={() => inputRef.current?.click()}>
+          <Button size="sm" variant="secondary" loading={uploading} disabled={paused} onClick={() => inputRef.current?.click()}>
             {t('attachFile')}
           </Button>
         </div>
       </div>
+      {paused && <p style={{ margin: '0 0 var(--space-3)', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textAlign: 'right' }}>{t('taskOwner.filesPaused')}</p>}
       {/* A failed load is not an empty folder: say so, and keep a list already shown rather than blank it. */}
       {error && (
         <div style={{ marginBottom: 'var(--space-3)' }}>
@@ -334,7 +340,7 @@ function FilesTab({ taskId }: { taskId: string }) {
                 {formatDate(f.modified)}
               </span>
               <Badge size="sm">{f.type}</Badge>
-              <IconButton onClick={() => handleDelete(f.name)} label={t('removeNamedFile', { name: f.name })} icon={icons.close} tone="danger" />
+              <IconButton onClick={() => handleDelete(f.name)} label={t('removeNamedFile', { name: f.name })} icon={icons.close} tone="danger" disabled={paused} />
             </div>
           ))}
         </div>
@@ -391,6 +397,9 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   // Re-read the task when it changes on disk (agent updating status, deliverables)
   const tasksVersion = useDataVersion('tasks');
   const { data: task, loading, error, refetch } = useApi<Task>(`/api/tasks/${id}`, [id, tasksVersion]);
+  // An assistant asked from the dashboard to work on this task (#585): the page takes no edits until the user resumes.
+  const owner = useTaskOwner(id, tasksVersion);
+  const refetchOwner = owner.refetch;
   // The draft, the version it started from and the newest copy read: see utils/taskDraft. A background refresh never
   // overwrites what the user is typing, and Save shows only for edits made since the draft's own version.
   const [draftState, dispatch] = useReducer(taskDraftReducer, emptyDraft);
@@ -430,12 +439,15 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
       // The version editing started from: a save from an older one is refused rather than undoing what changed meanwhile.
       const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ ...sent, expected_updated_at: sent.updated_at }),
+        // And the file as it was read: an assistant may have changed it without a newer timestamp (#585).
+        body: JSON.stringify({ ...sent, expected_updated_at: sent.updated_at, ...(sent.file_revision ? { expected_revision: sent.file_revision } : {}) }),
       });
       if (res.status === 409) {
         // A busy task (saved elsewhere at this moment) is not a newer version: keep the draft and say to try again.
         const body = await res.json().catch(() => null) as { details?: { code?: string } } | null;
         if (body?.details?.code === 'task_busy') { notify.error(new Error(t('taskDetail.busyTryAgain')), t('taskDetail.couldNotSave')); return; }
+        // Not a newer version either: an assistant now works on the task. The page pauses and keeps the draft.
+        if (body?.details?.code === 'task_owned') { refetchOwner(); return; }
         setConflict(true);
         return;
       }
@@ -446,7 +458,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
       setConflict(false);
       // The saved version is the new start at once, before the refresh: edits made while saving keep going from it,
       // so the next save never claims the old version and is never refused for it.
-      dispatch({ type: 'saved', sent, updatedAt: saved.updated_at });
+      dispatch({ type: 'saved', sent, updatedAt: saved.updated_at, revision: saved.file_revision });
       setSavedCount((n) => n + 1);
       refetch();
       refetchTasks();
@@ -455,7 +467,7 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
     } finally {
       setSaving(false);
     }
-  }, [localTask, id, refetch, refetchTasks, notify, t]);
+  }, [localTask, id, refetch, refetchTasks, refetchOwner, notify, t]);
 
   /** Drops the draft and shows the task as it is now: read fresh, never from an older copy. */
   const loadLatest = useCallback(async () => {
@@ -491,6 +503,8 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
   // An archived task lives in tasks/archive/: shown read-only, and its files are reached through its deliverables.
   const archived = isArchived(draftState);
   const readOnly = archived || gone;
+  // Paused while an assistant works on the task, or while that is not known: shown, never edited or saved.
+  const locked = readOnly || owner.paused;
   const tabs: { key: TaskTab; label: string }[] = [
     { key: 'work', label: t('groupWork') },
     ...(readOnly ? [] : [{ key: 'files' as TaskTab, label: t('newTaskModal.files') }]),
@@ -532,15 +546,15 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
               {t('taskDetail.recordThisMeeting')}
             </Button>
           )}
-          {isDirty && canSave(draftState) && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
-          {!readOnly && <IconButton label={t('taskDetail.deleteTask')} icon={icons.trash} tone="danger" outline onClick={handleDelete} disabled={deleting} />}
+          {isDirty && canSave(draftState) && !owner.paused && <Button variant="primary" size="sm" loading={saving} onClick={handleSave}>{t('orgChartDialogs.saveChanges')}</Button>}
+          {!locked && <IconButton label={t('taskDetail.deleteTask')} icon={icons.trash} tone="danger" outline onClick={handleDelete} disabled={deleting} />}
           <IconButton label={t('taskDetail.closeTask')} icon={icons.close} onClick={close} />
         </div>
         <input
           type="text"
           aria-label={t('newTaskModal.taskTitle')}
           className="gtd-title-input"
-          readOnly={readOnly}
+          readOnly={locked}
           value={localTask.title}
           onChange={(e) => handleFieldChange('title', e.target.value)}
         />
@@ -567,6 +581,8 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
             <Notice tone="info" action={id ? <TaskFolderButton taskId={id} /> : undefined}>{t('taskDetail.archivedReadOnly')}</Notice>
           </div>
         )}
+        {id && !readOnly && <TaskOwnerNotice taskId={id} owner={owner.state} failed={owner.failed} dirty={isDirty}
+          onChanged={() => { refetchOwner(); refetch(); refetchTasks(); }} />}
         {readOnly && isDirty && (
           <div style={{ marginBottom: 'var(--space-4)' }}>
             <Notice tone="critical" title={t('taskDetail.unsavedEditsTitle')}>
@@ -582,8 +598,8 @@ function TaskDetailView({ id, close, panelRef }: { id: string | undefined; close
             </Notice>
           </div>
         )}
-        {(tab === 'work' || readOnly) && <WorkTab task={localTask} onFieldChange={handleFieldChange} savedCount={savedCount} pinError={pinError} onPinned={() => setPinError(null)} dirty={isDirty} onRequested={() => { refetch(); refetchTasks(); }} readOnly={readOnly} />}
-        {tab === 'files' && !readOnly && id && <FilesTab taskId={id} />}
+        {(tab === 'work' || readOnly) && <WorkTab task={localTask} onFieldChange={handleFieldChange} savedCount={savedCount} pinError={pinError} onPinned={() => setPinError(null)} dirty={isDirty} onRequested={() => { refetch(); refetchTasks(); }} onRun={() => { refetchOwner(); refetchTasks(); }} readOnly={locked} />}
+        {tab === 'files' && !readOnly && id && <FilesTab taskId={id} paused={owner.paused} />}
       </div>
     </>,
     localTask.title

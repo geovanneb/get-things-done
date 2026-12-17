@@ -22,7 +22,7 @@ export class FileService {
     frontmatter: T,
     content: string,
     options: { backup?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<string> {
     await this.ensureDir(path.dirname(filePath));
     if (options.backup !== false) await this.backupFile(filePath);
 
@@ -34,6 +34,8 @@ export class FileService {
 
     const body = stringifyMarkdown(content, clean);
     await atomicWrite(filePath, body);
+    // What was written, for a caller that identifies the version by its bytes.
+    return body;
   }
 
   /**

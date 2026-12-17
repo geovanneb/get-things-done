@@ -36,7 +36,7 @@ export type TaskDraftAction =
   | { type: 'refresh'; task: Task }
   | { type: 'edit'; field: string; value: unknown }
   | { type: 'saving' }
-  | { type: 'saved'; sent: Task; updatedAt: string }
+  | { type: 'saved'; sent: Task; updatedAt: string; revision?: string }
   | { type: 'reset'; task: Task }
   | { type: 'gone' }
   | { type: 'deleted' };
@@ -91,9 +91,11 @@ export function taskDraftReducer(state: TaskDraft, action: TaskDraftAction): Tas
       return { ...state, saveSeq: state.seq };
     case 'saved': {
       const { sent, updatedAt } = action;
-      const baseline = { ...sent, updated_at: updatedAt };
+      // The saved file's revision goes with its timestamp: the next save is checked against what this one wrote.
+      const stamp = { updated_at: updatedAt, ...(action.revision !== undefined ? { file_revision: action.revision } : {}) };
+      const baseline = { ...sent, ...stamp };
       // Edits typed while the save ran stay unsaved, now measured from the saved version.
-      const draft = state.draft === sent || !state.draft ? baseline : { ...state.draft, updated_at: updatedAt };
+      const draft = state.draft === sent || !state.draft ? baseline : { ...state.draft, ...stamp };
       // Deleted after the request was sent: still deleted, whenever the response arrives.
       const gone = state.gone && state.goneSeq > state.saveSeq;
       const latest = state.latest;
