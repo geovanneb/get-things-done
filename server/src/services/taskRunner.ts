@@ -289,16 +289,19 @@ export class TaskRunService {
         await writeRunnerSettings(ws);
         // The launch, under the workspace lease: the lease must still be ours, and the last checks (the selection,
         // Stop) run right before it with nothing awaited in between; its process goes into the lease at once.
-        current.handle = await launchUnderLease(ws, () => {
+        // The handle is kept the moment the process exists: a failure after that is never taken for "not launched".
+        current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
+        current.heartbeat.unref?.();
+        await launchUnderLease(ws, () => {
           let selected: string | null = null;
           try { selected = selectedWorkspacePath(); } catch { /* none */ }
           if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
           if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
-          return this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
+          current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
             undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
+          return current.handle;
         }, (h) => h.pid ?? null);
-        current.heartbeat = setInterval(() => this.beat(current), HEARTBEAT_MS);
-        current.heartbeat.unref?.();
+        if (!current.handle) throw httpError(500, 'The run did not start.');
         // Its process in the run record too: a restart then finds it (probed, never signalled). If that cannot be
         // saved, the run is stopped rather than left untraceable.
         const pid = current.handle.pid ?? null;
@@ -316,6 +319,12 @@ export class TaskRunService {
       runEvents.emit('change', ws);
       return { ...current.run, steps: [], step_count: 0, last_step_at: null, local: true };
     } catch (err) {
+      // Launched, but something after it failed: stopped; the claim, the lease and the slot stay until its end is
+      // handled (finish) with everything it started confirmed gone.
+      if (current.handle) {
+        current.stopRequested ??= 'cancelled';
+        void current.handle.stop('cancelled');
+      }
       if (!current.handle) {
         // Proven not launched: remove only this claim, and say how it ended.
         if (claimed) {

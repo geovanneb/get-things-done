@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { mkdirSync, rmSync } from 'node:fs';
 import { AgentRunnerService, accountFingerprint, type AgentRunnerAdapter, type RunLimits, type RunOutcome, type StopReason } from '../src/services/agentRunner';
 import { TaskRunService, TASK_LIMITS } from '../src/services/taskRunner';
 import { TaskService } from '../src/services/taskService';
@@ -49,7 +50,7 @@ async function seen(fake: ReturnType<typeof fakeAdapter>) {
 }
 
 /** An adapter that runs nothing: the test plays the assistant and decides when and how the run ends. */
-function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: boolean } = {}) {
+function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: boolean; onStart?: () => void } = {}) {
   const runs: { prompt: string; limits?: RunLimits; done: (o: RunOutcome) => void; alive: boolean; step?: (s: import('../src/services/runSteps').RunStep) => void }[] = [];
   const stops: StopReason[] = [];
   const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
@@ -59,6 +60,7 @@ function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: bool
     start: (_ws, prompt, done, _gate, onStep, _key, limits) => {
       const run = { prompt, limits, done, alive: true, step: onStep };
       runs.push(run);
+      options.onStart?.();
       return {
         pid: null,
         alive: () => run.alive,
@@ -462,4 +464,37 @@ test('a dashboard whose lease another took over meanwhile never launches (task a
   assert.equal(fake2.runs.length, 0, 'the analysis never launched');
   assert.equal(JSON.parse(await fsp.readFile(file, 'utf-8')).holder, 'TASK-2026-0002');
   assert.ok(await idle());
+});
+
+
+test('a failure right after launch (the lease cannot be written) stops the run but frees nothing until it is gone', posix, async (t) => {
+  const ws = await workspace(t);
+  const cu = path.join(ws, 'context-updates', 'CU-2026-0001');
+  await fsp.mkdir(path.join(cu, 'materials'), { recursive: true });
+  await fsp.writeFile(path.join(cu, 'update.md'), stringifyMarkdown('', { id: 'CU-2026-0001', status: 'ready', title: 'Fictional', source_date: '2026-10-28', created_at: '2026-10-28T00:00:00.000Z' }));
+  const file = path.join(ws, '.situation-board', 'run-slot.json');
+  // Right after the process starts, the lease file cannot be written any more (a folder in its place).
+  const breakLease = () => { rmSync(file, { force: true }); mkdirSync(path.join(file, 'x'), { recursive: true }); };
+  const fixLease = async () => { await fsp.rm(file, { recursive: true, force: true }); };
+
+  for (const kind of ['task', 'analysis'] as const) {
+    const fake = fakeAdapter({ stuck: true, onStart: breakLease });
+    const start = kind === 'task'
+      ? new TaskRunService(fake.adapter).start(ID, await seen(fake))
+      : new AgentRunnerService(fake.adapter).startAnalysis('CU-2026-0001');
+    await assert.rejects(start, undefined, `${kind}: the start reports the failure`);
+    assert.equal(fake.runs.length, 1, `${kind}: launched once`);
+    assert.deepEqual(fake.stops, ['cancelled'], `${kind}: and asked to stop`);
+    assert.ok(AgentRunnerService.busy(), `${kind}: the slot is still held`);
+    if (kind === 'task') assert.equal((await readOwner(ws, ID)).state, 'owned', 'the task is still claimed');
+    const other = fakeAdapter();
+    await assert.rejects(new TaskRunService(other.adapter).start(ID, await seen(other)), undefined, `${kind}: a second start is refused`);
+    assert.equal(other.runs.length, 0);
+    // It ends, and is confirmed gone: everything is released.
+    await fixLease();
+    fake.runs[0]!.alive = false;
+    fake.runs[0]!.done({ exit_code: null, result: null, stderr: '', stopped: 'cancelled', cleanup: 'verified' });
+    assert.ok(await idle(), `${kind}: released once gone`);
+    if (kind === 'task') assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
+  }
 });

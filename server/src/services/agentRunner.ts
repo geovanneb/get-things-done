@@ -1077,13 +1077,18 @@ export class AgentRunnerService {
       }
       const prompt = command === 'analyze' ? `/gtd-context-analyze ${uid}` : `/gtd-context-apply ${uid}`;
       // Under the workspace lease (#585): it must still be ours, and the process goes into it at once.
-      current.handle = await launchUnderLease(workspace, () => this.adapter.start(workspace, prompt, (outcome) => {
-        void this.finish(current, { ...outcome, stopped: outcome.stopped ?? current.stopRequested ?? undefined });
-      }, gate, (step) => {
-        if (current.terminal) return;
-        current.stepCount += 1;
-        current.steps = [...current.steps.slice(1 - KEEP_STEPS), step];
-      }, check.launch_key), (h) => h.pid);
+      // The handle is kept the moment the process exists: a failure after that is never taken for "not launched".
+      await launchUnderLease(workspace, () => {
+        current.handle = this.adapter.start(workspace, prompt, (outcome) => {
+          void this.finish(current, { ...outcome, stopped: outcome.stopped ?? current.stopRequested ?? undefined });
+        }, gate, (step) => {
+          if (current.terminal) return;
+          current.stepCount += 1;
+          current.steps = [...current.steps.slice(1 - KEEP_STEPS), step];
+        }, check.launch_key);
+        return current.handle;
+      }, (h) => h.pid);
+      if (!current.handle) throw httpError(500, 'The run did not start.');
       if (!current.terminal) {
         current.run = { ...current.run, pid: current.handle.pid };
         await this.record(current).catch(() => {});
@@ -1091,6 +1096,13 @@ export class AgentRunnerService {
       // Stop or shutdown asked for while the process was starting: end it now.
       if (current.stopRequested) void current.handle.stop(current.stopRequested);
     } catch (err) {
+      // Launched, but something after it failed: stopped, and the slot, the gate and the lease stay until its end is
+      // handled (finish), with everything it started confirmed gone.
+      if (current.handle) {
+        current.stopRequested ??= 'cancelled';
+        void current.handle.stop('cancelled');
+        throw err;
+      }
       if (current.gate) await removeApprovalGate(current.gate);
       release();
       throw err;
