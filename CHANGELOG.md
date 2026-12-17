@@ -8,40 +8,68 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-17
+
+**Better at telling speakers apart, and quicker to name them.** A new speaker model puts less speech under the wrong
+person and recognizes the same voice across meetings more surely, including Japanese voices. Voices you remembered
+with the earlier model are remembered again by themselves where the recording is still kept. Naming a speaker is now a
+matter of typing part of a name, role or organization. This release also fixes a GPU transcription that failed after
+the Mac woke from sleep, **Open Claude Code in this folder** on macOS, and a misleading message for a GPU model that
+still needs its speed test. Before this release the changes since 1.2.0 went through a regression review
+([docs/release-review-1.3.0.md](docs/release-review-1.3.0.md)).
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.3.0-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.3.0.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.3.0-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.3.0`, or **Update and restart** in Settings. Nothing in your workspace
+changes: the agent instructions and templates are the same as in 1.2.0, so `gtd upgrade` has nothing to do. If you
+tell speakers apart, **Settings > Transcription** offers the new speaker model (28 MB); until it is downloaded,
+transcripts have no speakers. The API only gained optional fields ([docs/api.md](docs/api.md)); nothing was removed or
+renamed. Node 20 still works, but it reached end of life in April 2026 and `npm` prints an engine warning there:
+Node 22 or newer is recommended.
+
 ### Changed
 
-- **A better speaker model.** Telling speakers apart now uses 3D-Speaker CAM++ trained on Chinese and English speech
-  (28 MB instead of 40 MB, Apache-2.0 like the earlier one). On public test recordings, with the app's own speaker
-  steps as they ship now, it put less speech under the wrong person on two- and three-person recordings (2.2% instead
-  of 4.8%), about the same on four-person meetings (1.7%), recognized the same person across meetings more surely, and
-  made about half the mistakes on Japanese voices. It is faster and needs less memory. **Settings > Transcription**
-  offers the download; until then transcripts have no speakers.
-- **Remembered voices are remembered again.** A voice is tied to the model that made it, so voices remembered with
-  the earlier model are not suggested until they are remembered again with the new one. Nothing is deleted, and no one
-  is suggested wrongly meanwhile. Where a meeting still keeps its recording, the app remembers the voice again by itself,
-  from the speakers you named, with the consent already given. The others are listed in **Voices to learn** with
+- **A better speaker model** (#571). Telling speakers apart now uses 3D-Speaker CAM++ trained on Chinese and English
+  speech (28 MB instead of 40 MB, Apache-2.0 like the earlier one). On public test recordings, with the app's own
+  speaker steps as they ship now, it put less speech under the wrong person on two- and three-person recordings (2.2%
+  instead of 4.8%), about the same on four-person meetings (1.7%), recognized the same person across meetings more
+  surely, and made about half the mistakes on Japanese voices. It is faster and needs less memory. **Settings >
+  Transcription** offers the download; until then transcripts have no speakers.
+- **Remembered voices are remembered again** (#571). A voice is tied to the model that made it, so voices remembered
+  with the earlier model are not suggested until they are remembered again with the new one. Nothing is deleted, and no
+  one is suggested wrongly meanwhile. Where a meeting still keeps its recording, the app remembers the voice again by
+  itself, from the speakers you named, with the consent already given. The others are listed in **Voices to learn** with
   **Remember again**, or are remembered again from the next meeting where you name that person.
-- **Naming speakers is quicker.** The person picker beside each speaker finds people as you type: part of a name
+- **Naming speakers is quicker** (#576). The person picker beside each speaker finds people as you type: part of a name
   (kanji, romaji, katakana or hiragana), a role or an organization. **Someone else…** takes what you typed as a new
   name.
-- The list of speakers above the transcript is open while a speaker is still to be named, so you can listen to each
-  one and name them all in one place without scrolling through the transcript. It stays open until you hide it.
-  Naming a speaker in the transcript itself works as before.
+- The list of speakers above the transcript is open while a speaker is still to be named, so you can listen to each one
+  and name them all in one place without scrolling through the transcript. It stays open until you hide it. Naming a
+  speaker in the transcript itself works as before. (#576)
 - Once a speaker is named with a stakeholder whose voice is not remembered yet, the row asks "Remember their voice?"
-  with **Remember voice**, instead of a small button under the picker. Remembering a voice still asks for that
-  person's consent first.
+  with **Remember voice**, instead of a small button under the picker. Remembering a voice still asks for that person's
+  consent first. (#576)
+- Dependency updates: helmet 9.0.0 (#566); express-rate-limit, mdast-util-to-markdown, simple-git, react-router-dom and
+  sherpa-onnx-node 2.0.4, the speech engine, checked with the new speaker model on real recordings (#565); semver 5.7.3,
+  6.3.2 and 7.8.6 in the tools that check the code and build the desktop app, for a moderate advisory
+  (GHSA-rfgr-cjwv-66j6).
 
 ### Fixed
 
 - A Mac that sleeps in the middle of a GPU transcription (a laptop closed, then opened again) carries on where it
   stopped. Before, the time asleep counted as time spent on the part, so it failed with "The GPU engine took too long on
-  a part" as soon as the Mac woke.
+  a part" as soon as the Mac woke. (#572)
 - On macOS, **Open Claude Code in this folder** opens Claude Code ready to answer its questions, such as "trust this
   folder". Before, Claude Code stopped at once with "EINVAL: invalid argument, kqueue", so the problem it was meant to
-  fix stayed.
-- A GPU transcription model that has not passed **Test speed** on this computer no longer fails with "The model
-  chosen for it is not downloaded" when it is downloaded: the message now says to run Test speed for it in Settings >
+  fix stayed. (#570)
+- A GPU transcription model that has not passed **Test speed** on this computer no longer fails with "The model chosen
+  for it is not downloaded" when it is downloaded: the message now says to run Test speed for it in Settings >
   Transcription. Settings no longer marks such a model **Used for transcription**, and points to Test speed instead.
+  (#574)
 
 ## [1.2.0] - 2026-12-15
 
@@ -2144,7 +2172,8 @@ First public release on npm as
   commands), GitHub Copilot and OpenAI Codex.
 - Full-text search, live updates from a file watcher, optional git integration.
 
-[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/geovanneb/get-things-done/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/geovanneb/get-things-done/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/geovanneb/get-things-done/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/geovanneb/get-things-done/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/geovanneb/get-things-done/compare/v1.0.0...v1.0.1
