@@ -56,6 +56,7 @@ const m2 = findingMessage({ code: 'file_missing', deliverable: 'DEL-02', format:
 check('an unknown format reads without one', m2 === 'outputCheck.fileMissingNoFormat {"id":"DEL-02"}', m2);
 const m3 = findingMessage({ code: 'format_unverified', deliverable: 'DEL-02', format: 'pptx' }, null, t);
 check('format not verified has one message', m3.startsWith('outputCheck.formatUnverified '), m3);
+check('a damaged PDF has its own message', findingMessage({ code: 'pdf_damaged', deliverable: 'DEL-03' }, null, t) === 'outputCheck.pdfDamaged {"id":"DEL-03"}', findingMessage({ code: 'pdf_damaged', deliverable: 'DEL-03' }, null, t));
 check('counts are passed on', findingMessage({ code: 'open_change_requests', count: 2 }, null, t) === 'outputCheck.openChangeRequests {"count":2}');
 check('an undated log cannot tell', findingMessage({ code: 'log_before_feedback' }, { at: null }, t).startsWith('outputCheck.logUndatedBeforeFeedback '));
 check('a dated older log says so', findingMessage({ code: 'log_before_feedback' }, { at: '2026-12-01T00:00:00.000Z' }, t).startsWith('outputCheck.logBeforeFeedback '));

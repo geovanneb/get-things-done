@@ -23,6 +23,11 @@ const TEXT_FORMATS = new Set<KnownFormat>(['md', 'html', 'txt']);
 const OFFICE_FOLDER: Partial<Record<KnownFormat, string>> = { docx: 'word/', pptx: 'ppt/', xlsx: 'xl/' };
 const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const PDF = Buffer.from('%PDF-');
+/**
+ * How much of a PDF's end is read for its trailer. A PDF ends with `startxref`, the byte offset and `%%EOF`, usually
+ * followed by at most a line break; some writers add a little padding, so a short window is enough.
+ */
+const PDF_TAIL_BYTES = 2048;
 /** How much of the end of a ZIP is read to find its central directory's entry names (a few entries are enough). */
 const TAIL_BYTES = 64 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
@@ -39,6 +44,8 @@ export type OutputFinding =
   | { code: 'file_missing'; deliverable: string; format: KnownFormat | null }
   | { code: 'file_empty'; deliverable: string; format: KnownFormat | null }
   | { code: 'wrong_format'; deliverable: string; format: KnownFormat }
+  /** Starts like a PDF but has no complete trailer (`startxref` and `%%EOF` at its end): cut short or only a header. */
+  | { code: 'pdf_damaged'; deliverable: string }
   | { code: 'format_unverified'; deliverable: string; format: KnownFormat | null }
   | { code: 'office_encrypted'; deliverable: string }
   | { code: 'unreadable'; deliverable: string }
@@ -171,7 +178,15 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     if (!format) return [{ code: 'format_unverified', deliverable, format: null }];
     if (ext !== format) return [{ code: 'wrong_format', deliverable, format }];
     const head = await read(handle, 0, 8);
-    if (format === 'pdf') return head.subarray(0, 5).equals(PDF) ? [] : [{ code: 'wrong_format', deliverable, format }];
+    if (format === 'pdf') {
+      if (!head.subarray(0, 5).equals(PDF)) return [{ code: 'wrong_format', deliverable, format }];
+      // A basic structure check, not a parse: the trailer every complete PDF ends with. It catches a file that is only
+      // a header or was cut short; it cannot tell whether the pages show the intended content.
+      const tail = (await read(handle, Math.max(0, stat.size - PDF_TAIL_BYTES), Math.min(stat.size, PDF_TAIL_BYTES))).toString('latin1');
+      const end = tail.lastIndexOf('%%EOF');
+      const complete = end >= 0 && tail.slice(end + 5).trim() === '' && tail.lastIndexOf('startxref', end) >= 0;
+      return complete ? [] : [{ code: 'pdf_damaged', deliverable }];
+    }
     if (TEXT_FORMATS.has(format)) {
       const text = (await read(handle, 0, Math.min(stat.size, 4096))).toString('utf-8');
       return text.trim() ? [] : [{ code: 'file_empty', deliverable, format }];

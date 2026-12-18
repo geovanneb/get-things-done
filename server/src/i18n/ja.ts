@@ -347,6 +347,7 @@ export default {
   "outputCheck.wrongFormatNoFormat": "{id}: 正しい種類のファイルではないようです。",
   "outputCheck.formatUnverified": "{id}: ファイルの種類を確認できませんでした。",
   "outputCheck.officeEncrypted": "{id}: ファイルが保護されているため（秘密度ラベルなど）、種類を確認できませんでした。",
+  "outputCheck.pdfDamaged": "{id}: PDF ファイルが壊れているか、途中で切れているようです（完成した PDF の終わり方になっていません）。",
   "outputCheck.unreadable": "{id}: ファイルを読み込めませんでした。",
   "outputCheck.openChangeRequests": {"other": "未対応の変更依頼: {count} 件"},
   "outputCheck.unknownChangeRequests": {"other": "状態が不明な変更依頼: {count} 件"},
