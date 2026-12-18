@@ -194,7 +194,12 @@ export class WritePairing {
     }
     const confirmed: string[] = [];
     for (const { key, ok } of toolResultsFromMessage(message)) {
-      if (!this.calls.has(key)) continue;
+      // A result before (or without) its call: remembered as used up, so a later call with that id is never confirmed.
+      if (!this.calls.has(key)) {
+        this.calls.set(key, null);
+        if (this.calls.size > this.max) { this.full = true; this.calls.clear(); return []; }
+        continue;
+      }
       const target = this.calls.get(key);
       // Used up: a replayed result, or the same id called again, confirms nothing.
       this.calls.set(key, null);

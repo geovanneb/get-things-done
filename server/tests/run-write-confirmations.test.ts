@@ -64,6 +64,15 @@ test('an id shared with another tool, a replayed result and an id reused after i
   assert.deepEqual(p.feed(result('b')), [], 'an id reused after its result');
 });
 
+test('a result heard before its call never confirms that call later; the same id in another parent still pairs', () => {
+  const p = new WritePairing();
+  assert.deepEqual(p.feed(result('early')), []);
+  p.feed(call('early', 'Write', { file_path: 'x/early.md' }));
+  assert.deepEqual(p.feed(result('early')), [], 'the stale success is not this write\'s');
+  p.feed(call('early', 'Write', { file_path: 'x/sub.md' }, 'agent-2'));
+  assert.deepEqual(p.feed(result('early', {}, 'agent-2')), ['x/sub.md']);
+});
+
 test('past its id limit the pairing confirms nothing more for the run', () => {
   const p = new WritePairing(3);
   for (const id of ['1', '2', '3']) p.feed(call(id, 'Write', { file_path: `x/${id}.md` }));
