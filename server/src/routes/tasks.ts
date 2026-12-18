@@ -7,6 +7,7 @@ import { TaskStatus, Priority, type Task } from '../types';
 import { MentionService } from '../services/mentionService';
 import { checkTaskMeetings, refreshTaskMeetings } from '../services/meetingSources';
 import { pinTaskMeetings } from '../services/taskMeetingPins';
+import { checkTaskOutputs } from '../services/outputCheck';
 import { actionNotice } from '../services/meetingActionNotice';
 import { utf8FileNames } from '../utils/uploadNames';
 import { runNameCheck, setDismissed } from '../services/nameCheckService';
@@ -145,6 +146,11 @@ router.post('/:id/owner/release', async (req: Request, res: Response) => {
 router.get('/:id/execution-package/preview', async (req: Request, res: Response) => {
   const preview = await executionPackageService.getPackagePreview(param(req, 'id'));
   res.json(preview);
+});
+
+// GET /api/tasks/:id/output-check  a basic, read-only check of the task's finished files and run log, for review
+router.get('/:id/output-check', async (req: Request, res: Response) => {
+  res.json(await checkTaskOutputs(param(req, 'id')));
 });
 
 // GET /api/tasks/:id/meeting-sources  the meetings the task was made from, as pinned, checked against what is there now

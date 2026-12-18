@@ -67,6 +67,11 @@ export async function checkOfficeFile(fullPath: string): Promise<OfficeCheck | n
   }
 }
 
+/** The same check on a file already open (and known to be a regular file), without the cache. */
+export function checkOfficeHandle(handle: fsp.FileHandle, size: number): Promise<OfficeCheck | null> {
+  return inspect(handle, size);
+}
+
 async function inspect(handle: fsp.FileHandle, size: number): Promise<OfficeCheck | null> {
   const head = await readAt(handle, 0, 512);
   if (head.length >= 4 && head.subarray(0, 4).equals(ZIP_SIGNATURE)) return null;

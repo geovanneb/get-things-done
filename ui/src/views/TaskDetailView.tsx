@@ -11,6 +11,8 @@ import { sectionLabelStyle } from '@/components/task-form/styles';
 import Input, { Select } from '@/components/common/Input';
 import IconButton, { icons } from '@/components/common/IconButton';
 import EmptyState from '@/components/common/EmptyState';
+import TaskOutputCheck from '@/components/board/TaskOutputCheck';
+import { showOutputCheck } from '@/utils/outputCheck';
 import { Tabs } from '@/components/common/Tabs';
 import { useNotify } from '@/hooks/useNotify';
 import { useConfirm } from '@/components/common/ConfirmDialog';
@@ -212,6 +214,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
           />
         </div>
         <NameCheck task={task} dirty={dirty} />
+        {showOutputCheck(task, { dirty, readOnly }) && <TaskOutputCheck task={task} />}
       </div>
 
       <aside className="gtd-detail__aside" aria-label={t('newTaskModal.taskFields')}>
