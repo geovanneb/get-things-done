@@ -263,6 +263,14 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
   const earlier = { ...EARLIER, requested_at: '2026-06-01T11:00:00Z', addressed_at: '2026-06-01T12:00:00Z' };
   const respelled = await runWith(t, (ws) => rework(ws, { requests: [{ ...earlier, requested_at: new Date(earlier.requested_at), addressed_at: new Date(earlier.addressed_at) }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), { change_requests: [earlier, OPEN] });
   assert.equal(respelled.run?.status, 'succeeded', `same moments, other spelling: ${JSON.stringify(respelled.run)}`);
+  const mapping = await runWith(t, (ws) => rework(ws, { data: { metadata: { $date: '2026-06-03T00:00:00.000Z' } } }), { metadata: new Date('2026-06-03') });
+  assert.equal(mapping.run?.reason, 'task_edited', 'a date replaced by a mapping is a change');
+  const spaced = await runWith(t, async (ws) => {
+    await rework(ws);
+    const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+    await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^created_at: .*$/m, 'created_at: 2026-06-01 00:00:00Z'));
+  });
+  assert.equal(spaced.run?.status, 'succeeded', `created_at respelled with a space: ${JSON.stringify(spaced.run)}`);
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.

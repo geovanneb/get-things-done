@@ -167,7 +167,7 @@ function isoText(v: unknown): string {
 
 /** A timestamp as one spelling of its moment (ISO with milliseconds, UTC); '' when it is not one. */
 function isoMoment(v: unknown): string {
-  const text = isoText(v);
+  const text = isoText(v).replace(/^(\d{4}-\d{2}-\d{2})[t ]/, '$1T');
   const ms = text ? Date.parse(text) : Number.NaN;
   return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
 }
@@ -183,14 +183,17 @@ function canonical(value: unknown, key = ''): string {
   if (Array.isArray(value)) return `[${value.map((v) => canonical(v, key)).join(',')}]`;
   if (value instanceof Date) {
     const iso = Number.isNaN(value.getTime()) ? 'invalid' : value.toISOString();
-    return TIMESTAMP_KEYS.has(key) ? JSON.stringify(iso) : `{"$date":${JSON.stringify(iso)}}`;
+    // Outside a timestamp field a date gets a token no parsed value can produce (not JSON).
+    return TIMESTAMP_KEYS.has(key) ? JSON.stringify(iso) : `@date(${iso})`;
   }
   if (value && typeof value === 'object') {
     return `{${Object.keys(value as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k], k)}`).join(',')}}`;
   }
   if (typeof value === 'number' && !Number.isFinite(value)) return `#${String(value)}`;
-  if (typeof value === 'string' && TIMESTAMP_KEYS.has(key) && !Number.isNaN(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
-    return JSON.stringify(new Date(value).toISOString());
+  if (typeof value === 'string' && TIMESTAMP_KEYS.has(key)) {
+    // The same moment however it is spelled (T, t or a space; quoted or not): as in the request check.
+    const moment = isoMoment(value.replace(/^(\d{4}-\d{2}-\d{2})[t ]/, '$1T'));
+    if (moment) return JSON.stringify(moment);
   }
   return JSON.stringify(value) ?? 'undefined';
 }
