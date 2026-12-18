@@ -266,8 +266,12 @@ test('a pause while a start from the line is being checked: it is not launched a
   await queue.add(await seen(B, fake.fingerprint));
   pauseNext = true;
   endRun(fake, 0);
-  assert.ok(await eventually(async () => !(await queue!.get()).items.some((i) => i.state === 'starting') && TaskRunService.going() === null));
-  await new Promise((r) => setTimeout(r, 200));
+  // Wait for the end state itself (paused, nothing starting, no run going): its checks can take a while on a busy
+  // machine, so a fixed pause after an earlier condition could look before the pause happened.
+  assert.ok(await eventually(async () => {
+    const v = await queue!.get();
+    return v.paused && !v.items.some((i) => i.state === 'starting') && TaskRunService.going() === null;
+  }));
   assert.equal(fake.runs.length, 1, 'paused during its checks: never launched');
   const view = await queue.get();
   assert.ok(view.paused);
