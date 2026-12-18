@@ -155,7 +155,7 @@ syncSnapshot(world8, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [t8]));
 run(world8, 60, by8);
 check('a stale task on first load announces no start or pickup',
   world8.ticker.length === 0, world8.ticker.map((l: any) => l.text).join(' | '));
-check('a stale task on first load waits right away', world8.agents[0]?.waiting === true && world8.agents[0]?.activity === 'idle');
+check('a task on first load waits until a work file changes', world8.agents[0]?.waiting === true && world8.agents[0]?.activity === 'idle');
 
 // A removal for that task does not restart the work loop.
 applyLiveEvent(world8, '/ws/tasks/active/TASK-0006/deliverables/a.pdf', 'unlink');
@@ -174,6 +174,40 @@ by8.set(t8b.id, t8b);
 syncSnapshot(world8, snap({ backlog: 0, active: 2, review: 0, done: 0 }, [t8, t8b]));
 check('a task moved to In Progress after the floor opened is announced',
   world8.ticker.some((l: any) => /TASK-0007/.test(l.text)), world8.ticker.map((l: any) => l.text).join(' | '));
+
+// --- Scenario 9: a task-file change or a new run log never wakes a waiting agent ---
+for (const [path, patch] of [
+  ['/ws/tasks/active/TASK-0008/executions/log.md', { last_execution_at: new Date().toISOString() }],
+  ['/ws/tasks/active/TASK-0008/task.md', { updated_at: new Date().toISOString() }],
+] as const) {
+  const w = createWorld();
+  const tt = { ...task('TASK-0008', 'active', 'in_progress'), updated_at: '2020-01-01T00:00:00.000Z' };
+  const bt = new Map([[tt.id, tt]]);
+  syncSnapshot(w, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [tt]));
+  run(w, 10, bt);
+  applyLiveEvent(w, path, 'change');
+  const t2 = { ...tt, ...patch };
+  bt.set(t2.id, t2);
+  syncSnapshot(w, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [t2]));
+  let worked = false;
+  for (let s = 0; s < 6; s++) { run(w, 5, bt); const a = w.agents[0]; if (a && a.activity !== 'idle' && a.activity !== 'walk') worked = true; }
+  check(`a change to ${path.split('/').slice(-2).join('/')} does not put a waiting agent to work`, !worked && w.agents[0]?.waiting === true,
+    `activity=${w.agents[0]?.activity} waiting=${w.agents[0]?.waiting}`);
+}
+
+// A card moved to In Progress during the session: announced as a move only, and the agent waits.
+{
+  const w = createWorld();
+  syncSnapshot(w, snap({ backlog: 1, active: 0, review: 0, done: 0 }, []));
+  const tm = task('TASK-0009', 'active', 'in_progress');
+  const bm = new Map([[tm.id, tm]]);
+  syncSnapshot(w, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [tm]));
+  run(w, 30, bm);
+  check('a card moved to In Progress is announced as a move, not a start',
+    w.ticker.some((l: any) => /TASK-0009/.test(l.text)) && !w.ticker.some((l: any) => /started|picked up/i.test(l.text)),
+    w.ticker.map((l: any) => l.text).join(' | '));
+  check('a card moved to In Progress waits until a work file changes', w.agents[0]?.waiting === true, `activity=${w.agents[0]?.activity}`);
+}
 
 // --- Scenario 7: labels say what the file watcher saw, never "read" -------------
 const labels = [

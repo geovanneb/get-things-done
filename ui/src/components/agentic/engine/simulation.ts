@@ -354,7 +354,6 @@ function stepWalk(agent: FloorAgent, dtSec: number): boolean {
 function onEnterPhase(world: WorldState, agent: FloorAgent, activity: Activity): void {
   if (activity === 'pickup') {
     world.effects.push(makeEffect('exclaim', agent.pos.x, agent.pos.y - 30, 900));
-    pushTicker(world, tr('simulation.pickedUp', { agentName: agent.agentName, taskId: agent.taskId }), true);
   }
   if (activity === 'delivering') {
     world.delivered += 1;
@@ -422,26 +421,23 @@ export function syncSnapshot(world: WorldState, snapshot: AgentActivitySnapshot)
       if (existing.stage === 'handover' || existing.stage === 'leaving') {
         existing.stage = 'working';
         existing.expired = false;
-        pushTicker(world, tr('simulation.isBackInProgressResumed', { id: task.id, agentName: existing.agentName }), true);
+        pushTicker(world, tr('simulation.movedTo', { taskId: task.id, value: tr('board.columnInProgress') }), true);
         goTo(world, existing, nextWorkStep(existing, task));
       }
       continue;
     }
     const agent = spawnAgent(world, task);
     world.agents.push(agent);
-    if (firstSnapshot || !recentlyActive(agent, task, Date.now())) {
-      // Already in progress, or nothing shows work on it: no start is announced. A stale task waits right away.
+    if (firstSnapshot) {
+      // Already in progress before the page opened: nothing is announced, and with no work seen yet the agent waits.
       agent.stage = 'working';
-      if (!agent.blocked && !recentlyActive(agent, task, Date.now())) {
-        agent.waiting = true;
-        startActivity(agent, 'idle');
-        agent.phaseMs = 3000;
-      } else {
-        goTo(world, agent, nextWorkStep(agent, task));
-      }
+      if (!agent.blocked) agent.waiting = true;
+      startActivity(agent, 'idle');
+      agent.phaseMs = 3000;
       continue;
     }
-    pushTicker(world, tr('simulation.started', { agentName: agent.agentName, id: task.id }), true);
+    // The status really changed now: say only that. Moving a card starts no assistant, so no "started" is claimed.
+    pushTicker(world, tr('simulation.movedTo', { taskId: task.id, value: tr('board.columnInProgress') }), true);
     goTo(world, agent, 'pickup');
   }
 
@@ -510,8 +506,9 @@ export function classifyEvent(path: string, type: FileEventType = 'change'): { a
 }
 
 /**
- * The last time anything real showed work on the agent's task: a file created or changed for it (not a removal), a
- * change to the task itself, or its last run log. Null when nothing is known.
+ * The last known change for the agent's task, for "last change …" text only: a work file created or changed for it,
+ * a change to the task itself, or its last run log. Null when nothing is known. It does not decide working or waiting
+ * (see recentlyActive).
  */
 export function lastActiveAt(agent: FloorAgent, task: ActivityTask | undefined): number | null {
   const times = [
@@ -522,10 +519,13 @@ export function lastActiveAt(agent: FloorAgent, task: ActivityTask | undefined):
   return times.length ? Math.max(...times) : null;
 }
 
-/** Whether anything real shows the agent's task is being worked on now. */
-export function recentlyActive(agent: FloorAgent, task: ActivityTask | undefined, nowMs: number): boolean {
-  const at = lastActiveAt(agent, task);
-  return at !== null && nowMs - at < QUIET_MS;
+/**
+ * Whether a file that shows work (a deliverable, note, stakeholder file or template created or changed) changed for
+ * this agent's task in the last few minutes. A change to the task file itself (a status move, a saved field) or a new
+ * run log is not work in progress: moving a card to In Progress must never make the floor look busy.
+ */
+export function recentlyActive(agent: FloorAgent, _task: ActivityTask | undefined, nowMs: number): boolean {
+  return agent.workAt > 0 && nowMs - agent.workAt < QUIET_MS;
 }
 
 /**
