@@ -252,6 +252,13 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
   assert.equal(fromEmpty.run?.status, 'succeeded', `naming the agent where it was empty: ${JSON.stringify(fromEmpty.run)}`);
   const nan = await runWith(t, (ws) => rework(ws, { data: { due_date: Number.NaN } }), { due_date: null });
   assert.equal(nan.run?.reason, 'task_edited', 'a field changed to a number JSON cannot hold is still a change');
+  // A title rewritten as an unquoted date is a change (the app would show it as untitled).
+  const dated = await runWith(t, async (ws) => {
+    await rework(ws);
+    const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+    await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^title: .*$/m, 'title: 2026-05-31T20:00:00-04:00'));
+  }, { title: '2026-06-01T00:00:00.000Z' });
+  assert.equal(dated.run?.reason, 'task_edited', `title turned into a date: ${JSON.stringify(dated.run)}`);
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.

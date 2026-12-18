@@ -165,15 +165,27 @@ function isoText(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-/** JSON with object keys in a fixed order, for comparing parsed task data. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object' && !(value instanceof Date)) {
-    return `{${Object.keys(value as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(',')}}`;
+/** Fields that hold a timestamp: written quoted or unquoted, a text and a date with the same moment are the same. */
+const TIMESTAMP_KEYS = new Set(['created_at', 'updated_at', 'start_date', 'due_date', 'done_date', 'requested_at', 'addressed_at', 'since', 'follow_up', 'set_at']);
+
+/**
+ * JSON with object keys in a fixed order, for comparing parsed task data. A date counts as its text only in a
+ * timestamp field; anywhere else (a title, say) a date is not the same as text. NaN and Infinity keep their own text.
+ */
+function canonical(value: unknown, key = ''): string {
+  if (Array.isArray(value)) return `[${value.map((v) => canonical(v, key)).join(',')}]`;
+  if (value instanceof Date) {
+    const iso = Number.isNaN(value.getTime()) ? 'invalid' : value.toISOString();
+    return TIMESTAMP_KEYS.has(key) ? JSON.stringify(iso) : `{"$date":${JSON.stringify(iso)}}`;
   }
-  // Numbers JSON cannot hold (NaN, Infinity) keep their own text: never the same as null.
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k], k)}`).join(',')}}`;
+  }
   if (typeof value === 'number' && !Number.isFinite(value)) return `#${String(value)}`;
-  return JSON.stringify(value instanceof Date ? value.toISOString() : value) ?? 'undefined';
+  if (typeof value === 'string' && TIMESTAMP_KEYS.has(key) && !Number.isNaN(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+    return JSON.stringify(new Date(value).toISOString());
+  }
+  return JSON.stringify(value) ?? 'undefined';
 }
 
 /** A change request as frozen for comparison; null when the entry is not a well-formed request. */
