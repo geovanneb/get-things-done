@@ -248,6 +248,11 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     const { run } = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }), before === null ? { preferred_agent: null } : {});
     assert.equal(run?.status, 'succeeded', `naming the agent is allowed (was ${before}): ${JSON.stringify(run)}`);
   }
+  const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
+  assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
+  // An unquoted timestamp (read back as a date) is a valid save.
+  const unquoted = await runWith(t, (ws) => rework(ws, { data: { updated_at: new Date() } }));
+  assert.equal(unquoted.run?.status, 'succeeded', `unquoted updated_at: ${JSON.stringify(unquoted.run)}`);
   const named = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'another-agent' } }), { preferred_agent: 'executive-report-writer' });
   assert.equal(named.run?.reason, 'task_edited', 'a named agent may not be changed');
 });
@@ -296,6 +301,22 @@ test('a rework that passed its check is checked again right before it is recorde
       const edited = await runWith(t, (ws) => rework(ws));
       assert.equal(edited.run?.status, 'incomplete', `late task edit: ${JSON.stringify(edited.run)}`);
       assert.equal(edited.run?.reason, 'changed_while_checking');
+      proto.reworkSeal = original;
+      // A change between the two reads of the last seal (the output overwritten): caught.
+      const once = TaskRunService.prototype as unknown as { reworkSealOnce: (...a: unknown[]) => Promise<string | null> };
+      const originalOnce = once.reworkSealOnce;
+      let n = 0;
+      once.reworkSealOnce = async function (this: unknown, ...a: unknown[]) {
+        n += 1;
+        if (n === 6) await fsp.writeFile(path.join(process.env.ESB_WORKSPACE_PATH!, FILE), '# Fictional plan\n\nLate.\n');
+        return originalOnce.apply(this, a);
+      };
+      try {
+        const between = await runWith(t, (ws) => rework(ws));
+        assert.notEqual(between.run?.status, 'succeeded', `changed between the two reads: ${JSON.stringify(between.run)}`);
+      } finally {
+        once.reworkSealOnce = originalOnce;
+      }
     } finally {
       proto.reworkSeal = original;
     }

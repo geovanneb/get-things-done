@@ -110,6 +110,8 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const REWORK_MAX_BYTES = 5 * 1024 * 1024;
 const LOG_MAX_BYTES = 1024 * 1024;
 const MAX_LOGS = 200;
+/** An agent's name as a task names it (`executive-report-writer`). */
+const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const EXTENSION: Record<string, string> = { md: '.md', html: '.html' };
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
@@ -157,6 +159,12 @@ export async function folderNames(ws: string, dir: string): Promise<string[] | n
   }
 }
 
+/** A timestamp as text, whether the YAML kept it as a string or parsed it as a date (unquoted ISO). '' otherwise. */
+function isoText(v: unknown): string {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString();
+  return typeof v === 'string' ? v : '';
+}
+
 /** JSON with object keys in a fixed order, for comparing parsed task data. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -173,14 +181,15 @@ function requestKey(raw: unknown): { key: string; id: string; requestId: string;
   const str = (k: string) => (typeof r[k] === 'string' && (r[k] as string).trim() ? r[k] as string : null);
   const id = str('id');
   const requestId = str('request_id');
-  const requestedAt = str('requested_at');
+  const requestedAt = isoText(r['requested_at']) || null;
   const feedback = str('feedback');
   const status = r['status'];
   if (!id || !requestId || !requestedAt || !feedback || Number.isNaN(Date.parse(requestedAt))) return null;
   if (status !== 'open' && status !== 'addressed') return null;
-  const addressedAt = r['addressed_at'];
-  if (status === 'addressed' && (typeof addressedAt !== 'string' || Number.isNaN(Date.parse(addressedAt)))) return null;
-  if (status === 'open' && addressedAt !== undefined) return null;
+  const addressedRaw = r['addressed_at'];
+  const addressedAt = isoText(addressedRaw);
+  if (status === 'addressed' && (!addressedAt || Number.isNaN(Date.parse(addressedAt)))) return null;
+  if (status === 'open' && addressedRaw !== undefined) return null;
   const key = JSON.stringify([id, requestId, requestedAt, sha256(feedback), status, status === 'addressed' ? addressedAt : '']);
   return { key, id, requestId, open: status === 'open', requestedAt };
 }
@@ -346,7 +355,7 @@ export class TaskRunService {
       kind: 'rework', rows: [row], started_at: new Date().toISOString(),
       rework: {
         output: { path: fp, sha: sha256(output) }, task_sha: sha256(taskFile), squeezed: squeezed(output),
-        updated_at: typeof task['updated_at'] === 'string' ? task['updated_at'] : '', requests: list.map((r) => r.key), open: openAt[0]!, logs,
+        updated_at: isoText(task['updated_at']), requests: list.map((r) => r.key), open: openAt[0]!, logs,
       },
     };
   }
@@ -617,7 +626,7 @@ export class TaskRunService {
     // Changed in its content, not only in spacing (compared with the digest taken before the run).
     if (sha256(now) === rework.output.sha || squeezed(now) === rework.squeezed) return incomplete('nothing_changed', [{ code: 'nothing_changed', deliverable: expected.id }]);
     // The task file was saved by the update: its `updated_at` moved on.
-    const updatedNow = Date.parse(typeof data['updated_at'] === 'string' ? data['updated_at'] : '');
+    const updatedNow = Date.parse(isoText(data['updated_at']));
     if (!(updatedNow > Date.parse(rework.updated_at))) return incomplete('requests_changed');
     // The feedback history: the same requests in the same order; only the open one moved to addressed, after the start.
     const list = requestList(data['change_requests']);
@@ -693,7 +702,10 @@ export class TaskRunService {
       });
       // Naming the agent is allowed when none was named (missing, null or empty), as the task procedure asks.
       const before = (was.data as Record<string, unknown>)['preferred_agent'];
-      if (before === undefined || before === null || before === '') delete d['preferred_agent'];
+      const after = raw['preferred_agent'];
+      if ((before === undefined || before === null || before === '') && (after === undefined || after === null || (typeof after === 'string' && AGENT_NAME.test(after)))) {
+        delete d['preferred_agent'];
+      }
       d['deliverables'] = (Array.isArray(raw['deliverables']) ? raw['deliverables'] : []).map((row) => {
         const r = { ...(row as Record<string, unknown>) };
         delete r['status'];
@@ -705,8 +717,19 @@ export class TaskRunService {
     return canonical(wasData) === canonical(strip(is.data as Record<string, unknown>));
   }
 
-  /** A digest of everything a rework's success rests on, read again from disk. */
+  /**
+   * A digest of everything a rework's success rests on, read from disk twice: both passes must agree, so a change
+   * during the reads is caught. A change after the last read cannot be seen by reading files (only by the app
+   * controlling the writes, as the planned publish step will).
+   */
   private async reworkSeal(current: Going, rework: ReworkSnapshot): Promise<string | null> {
+    const first = await this.reworkSealOnce(current, rework);
+    if (first === null) return null;
+    const second = await this.reworkSealOnce(current, rework);
+    return second === first ? first : null;
+  }
+
+  private async reworkSealOnce(current: Going, rework: ReworkSnapshot): Promise<string | null> {
     const ws = current.workspace;
     const taskDir = path.join(ws, 'tasks', 'active', current.id);
     const task = await ownFile(ws, path.join(taskDir, 'task.md'), REWORK_MAX_BYTES);
