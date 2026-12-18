@@ -187,7 +187,9 @@ test('a refused command, or any other refused step, keeps a run from success eve
     [{ tool_name: 'Bash', tool_input: { command: 'weasyprint report.html report.pdf' } }],
     [{ tool_name: 'SomeNewTool' }],
     ['refused'],
+    [{ tool_name: { toString: 0 } }],
     { tool_name: 'Bash' },
+    null,
   ];
   for (const permission_denials of denials) {
     const ws = await workspace(t);
