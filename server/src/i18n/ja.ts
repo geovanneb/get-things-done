@@ -3832,7 +3832,7 @@ export default {
   "taskStart.confirmTitle": "「{title}」をバックグラウンドで開始しますか？",
   "taskStart.whole": "1つの成果物だけでなく、タスク全体を実行します。作成するもの：",
   "taskStart.account": "{label} がアカウント {account} で作業します。",
-  "taskStart.waits": "ほかのタスクの実行中は、このタスクは順番待ちになり、その実行が終わると自動で開始します。",
+  "taskStart.waits": "ほかのタスクの実行中は、このタスクは順番待ちに入ります。順番が来たとき、順番待ちが一時停止しておらず、タスクがまだ実行できる状態であれば、自動で開始します。",
   "taskStart.start": "タスクを開始",
   "taskStart.changedWhileAsking": "確認している間に、タスク、編集内容、またはアカウントが変わりました。何も開始していません。タスクを確認して、もう一度開始してください。",
   "taskStart.rowStart": "タスクを開始",

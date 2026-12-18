@@ -3835,7 +3835,7 @@ export default {
   "taskStart.confirmTitle": "¿Iniciar “{title}” en segundo plano?",
   "taskStart.whole": "Esto ejecuta toda la tarea, no solo un entregable. Crea:",
   "taskStart.account": "{label} trabaja en ella con la cuenta {account}.",
-  "taskStart.waits": "Si otra tarea se está ejecutando, esta esperará en la fila y empezará sola cuando esa termine.",
+  "taskStart.waits": "Si otra tarea se está ejecutando, esta se suma a la fila. Empieza sola cuando le toque, siempre que la fila no esté en pausa y la tarea todavía se pueda ejecutar.",
   "taskStart.start": "Iniciar tarea",
   "taskStart.changedWhileAsking": "La tarea, tus cambios o la cuenta cambiaron mientras decidías. No se inició nada: revisa la tarea e iníciala de nuevo.",
   "taskStart.rowStart": "Iniciar tarea",

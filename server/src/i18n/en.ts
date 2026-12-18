@@ -3834,7 +3834,7 @@ export const en = {
   "taskStart.confirmTitle": "Start “{title}” in the background?",
   "taskStart.whole": "This runs the whole task, not only one deliverable. It makes:",
   "taskStart.account": "{label} works on it with the account {account}.",
-  "taskStart.waits": "If another task is running, this task will wait in line and start automatically when that run ends.",
+  "taskStart.waits": "If another task is running, this one joins the line. It starts by itself when its turn comes, as long as the line is not paused and the task can still run then.",
   "taskStart.start": "Start task",
   "taskStart.changedWhileAsking": "The task, your edits or the account changed while you were deciding. Nothing was started: check the task and start it again.",
   "taskStart.rowStart": "Start task",

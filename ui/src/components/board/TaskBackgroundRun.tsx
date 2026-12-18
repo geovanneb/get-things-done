@@ -62,7 +62,7 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
       else notify.error(err, t('taskQueue.couldNotChange'));
     } finally {
       setBusy(null);
-      ctx?.refresh();
+      ctx?.mutated();
     }
   };
   const stop = async () => {
@@ -76,7 +76,7 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
       else notify.error(err, t('taskRun.couldNotStop'));
     } finally {
       setBusy(null);
-      ctx?.refresh();
+      ctx?.mutated();
     }
   };
 

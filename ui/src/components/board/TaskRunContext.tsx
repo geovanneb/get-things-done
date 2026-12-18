@@ -22,7 +22,7 @@ import { startOrQueue, type StartFrom } from '@/utils/taskStart';
  * confirmation if any of those change while it is open, and starts or queues with exactly the frozen values.
  */
 
-interface Snapshot { run: TaskRunState; line: TaskQueueView | null }
+interface Snapshot { run: TaskRunState; line: TaskQueueView | null; epoch: number }
 
 export interface TaskRunContextValue {
   state: TaskRunState | null;
@@ -38,6 +38,8 @@ export interface TaskRunContextValue {
   /** Whether a Start button may be offered now (the server still decides). */
   canStart: boolean;
   refresh: () => void;
+  /** A change was just made (Stop, a change to the line): answers to reads begun before it are not shown. */
+  mutated: () => void;
   setLine: (line: TaskQueueView) => void;
   startTask: () => Promise<void>;
 }
@@ -70,6 +72,11 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   const changed = React.useRef(onChanged);
   changed.current = onChanged;
   const poller = React.useRef<RunPoller<Snapshot> | null>(null);
+  // Bumped each time a change settles (a start, a queue change, Stop): a read begun before it may be stale.
+  const epoch = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const open = React.useRef<{ frozen: { workspace?: string; seen?: string; revision?: string; account?: string; dirty: boolean; canStart: boolean }; abort: AbortController } | null>(null);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const taskId = task.id;
 
   const release = React.useCallback(() => {
@@ -83,14 +90,18 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   React.useEffect(() => {
     setSnap(null); setFailed(false); setGaveUp(false);
     const p = new RunPoller<Snapshot>({
+      // Both or nothing: a line that could not be read is not shown as empty (that would hide a waiting task).
       read: async () => {
+        const started = epoch.current;
         const [run, line] = await Promise.all([
           apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace),
-          apiGet<TaskQueueView>('/api/task-queue', workspace).catch(() => null),
+          apiGet<TaskQueueView>('/api/task-queue', workspace),
         ]);
-        return { run, line };
+        return { run, line, epoch: started };
       },
       onValue: (next) => {
+        // Begun before the last change settled: not shown, and a fresh read follows (asked for by that change).
+        if (next.epoch !== epoch.current) return;
         setSnap((old) => {
           // A run going on this page ended: the task and its owner changed too.
           if (unfinished(old?.run.run ?? null) && !unfinished(next.run.run)) queueMicrotask(() => changed.current());
@@ -112,7 +123,12 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     });
     poller.current = p;
     p.refresh();
-    return () => { p.stop(); if (poller.current === p) poller.current = null; };
+    return () => {
+      p.stop();
+      if (poller.current === p) poller.current = null;
+      // Leaving the task (or the workspace) closes a confirmation still open: nothing is started for a page gone.
+      open.current?.abort.abort();
+    };
   }, [taskId, workspace, release]);
 
   // The task changed on disk (a save, the run itself): read again.
@@ -131,7 +147,6 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   const current = { workspace, seen: task.updated_at, revision: task.file_revision, account: runner?.account_fingerprint, dirty, canStart };
   const latest = React.useRef(current);
   latest.current = current;
-  const open = React.useRef<{ frozen: typeof current; abort: AbortController } | null>(null);
   React.useEffect(() => {
     const o = open.current;
     if (!o) return;
@@ -180,7 +195,8 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
       return;
     }
     // Nothing changed between the click and the confirmation: started with exactly what was shown.
-    if (now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.dirty) {
+    if (!mountedRef.current || abort.signal.aborted) { release(); return; }
+    if (now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.dirty || !now.canStart) {
       notify.info(t('taskStart.changedWhileAsking'));
       release();
       return;
@@ -191,13 +207,14 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     if (outcome.kind === 'started') {
       changed.current();
     } else if (outcome.kind === 'queued') {
-      setSnap((old) => (old ? { ...old, line: outcome.line } : old));
+      setSnap((old) => (old ? { ...old, line: outcome.line, epoch: epoch.current + 1 } : old));
       notify.info(t('taskQueue.added', { position: outcome.position }));
     } else {
       const title = outcome.queue ? t('taskQueue.couldNotAdd') : t('taskRun.couldNotStart');
       notify.error(outcome.key ? new Error(t(outcome.key)) : outcome.error, title);
     }
-    // Held until the next read says what the server now has, so no second start can slip in meanwhile.
+    // Held until a read begun after this settled says what the server now has, so no second start can slip in.
+    epoch.current++;
     releaseAfterRead.current = true;
     poller.current?.refresh();
   }, [confirm, notify, release, runner, t, task.deliverables, task.title, taskId, templates]);
@@ -205,6 +222,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   const value: TaskRunContextValue = {
     state, line, mine, failed, gaveUp, runner: runner ?? null, launching, canStart: canStart && !launching,
     refresh: () => poller.current?.refresh(),
+    mutated: () => { epoch.current++; poller.current?.refresh(); },
     setLine: (l) => setSnap((old) => (old ? { ...old, line: l } : old)),
     startTask,
   };

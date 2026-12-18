@@ -3835,7 +3835,7 @@ export default {
   "taskStart.confirmTitle": "Iniciar “{title}” em segundo plano?",
   "taskStart.whole": "Isto executa a tarefa inteira, não só um entregável. Ela cria:",
   "taskStart.account": "O {label} trabalha nela com a conta {account}.",
-  "taskStart.waits": "Se outra tarefa estiver em execução, esta espera na fila e começa sozinha quando aquela terminar.",
+  "taskStart.waits": "Se outra tarefa estiver em execução, esta entra na fila. Ela começa sozinha quando chegar a vez dela, desde que a fila não esteja pausada e a tarefa ainda possa ser executada.",
   "taskStart.start": "Iniciar tarefa",
   "taskStart.changedWhileAsking": "A tarefa, suas edições ou a conta mudaram enquanto você decidia. Nada foi iniciado: confira a tarefa e inicie de novo.",
   "taskStart.rowStart": "Iniciar tarefa",
