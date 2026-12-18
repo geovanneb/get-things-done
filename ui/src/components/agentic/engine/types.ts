@@ -66,6 +66,11 @@ export interface FloorAgent {
   loopIndex: number;
   /** True while the task's status is `blocked`; the agent waits instead of working. */
   blocked: boolean;
+  /**
+   * True while nothing shows the task is being worked on (no real file change for it, and no recent change to the
+   * task itself): the agent waits by its desk instead of miming work that may not be happening.
+   */
+  waiting: boolean;
   signal: AgentSignal | null;
   /** Marks the agent for removal after its exit walk. */
   expired: boolean;

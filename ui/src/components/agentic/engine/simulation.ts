@@ -189,6 +189,7 @@ function spawnAgent(world: WorldState, task: ActivityTask): FloorAgent {
     stage: 'arriving',
     loopIndex: -1,
     blocked: task.status === 'blocked',
+    waiting: false,
     signal: null,
     expired: false,
     seed: hashSeed(task.id) % 1000,
@@ -302,6 +303,14 @@ function advance(world: WorldState, agent: FloorAgent, task: ActivityTask | unde
   }
 
   agent.stage = 'working';
+  // Nothing real shows work on this task: wait by the desk instead of miming it.
+  if (!recentlyActive(agent, task, Date.now())) {
+    agent.waiting = true;
+    startActivity(agent, 'idle');
+    agent.phaseMs = 3000;
+    return;
+  }
+  agent.waiting = false;
   goTo(world, agent, nextWorkStep(agent, task));
 }
 
@@ -438,23 +447,69 @@ export function syncSnapshot(world: WorldState, snapshot: AgentActivitySnapshot)
   }
 }
 
+/** What the file watcher reported about a path. */
+export type FileEventType = 'add' | 'change' | 'unlink';
+
 /**
- * Path fragments that tell us what a changed file means for the floor.
- *
- * A status change is deliberately not classified here. Status is read from the
- * snapshot that follows the event, so the floor reacts to what the file now
- * says rather than guessing from the fact that it was touched.
+ * After this long without a real file change for a task, and without a change to the task itself, its agent waits
+ * instead of working: the floor must never suggest work that is not happening.
  */
-export function classifyEvent(path: string): { activity: Activity | null; label: string } {
+export const QUIET_MS = 5 * 60_000;
+
+const THING = {
+  log: 'simulation.thingExecutionLog',
+  deliverable: 'simulation.thingDeliverable',
+  context: 'simulation.thingContextNote',
+  stakeholder: 'simulation.thingStakeholder',
+  output: 'simulation.thingOutputTemplate',
+  kaizen: 'simulation.thingKaizenNote',
+  task: 'simulation.thingTaskFile',
+  other: 'simulation.thingWorkspaceFile',
+} as const;
+
+/** The kind of file a path is, as the floor names it, and whether a change to it moves the agent. */
+function thingOf(p: string): { key: (typeof THING)[keyof typeof THING]; moves: boolean } {
+  if (p.includes('/executions/')) return { key: THING.log, moves: false };
+  if (p.includes('/deliverables/')) return { key: THING.deliverable, moves: true };
+  if (p.includes('/context/')) return { key: THING.context, moves: true };
+  if (p.includes('/stakeholders/')) return { key: THING.stakeholder, moves: true };
+  if (p.includes('/outputs/')) return { key: THING.output, moves: true };
+  if (p.includes('/kaizen/')) return { key: THING.kaizen, moves: true };
+  if (/\/tasks\/.*task\.md$/.test(p)) return { key: THING.task, moves: false };
+  return { key: THING.other, moves: false };
+}
+
+/**
+ * What a file change means for the floor, from what the watcher actually saw: a file created, changed or removed.
+ * The watcher never sees a file being read, so no label says "read".
+ *
+ * A status change is deliberately not classified here. Status is read from the snapshot that follows the event, so
+ * the floor reacts to what the file now says rather than guessing from the fact that it was touched.
+ */
+export function classifyEvent(path: string, type: FileEventType = 'change'): { activity: Activity | null; label: string } {
   const p = path.replace(/\\/g, '/');
-  if (p.includes('/executions/')) return { activity: null, label: tr('simulation.executionLogWritten') };
-  if (p.includes('/deliverables/')) return { activity: 'writing', label: tr('simulation.deliverableWritten') };
-  if (p.includes('/context/')) return { activity: 'browsing', label: tr('simulation.contextNoteRead') };
-  if (p.includes('/stakeholders/')) return { activity: 'browsing', label: tr('simulation.stakeholderFileRead') };
-  if (p.includes('/outputs/')) return { activity: 'writing', label: tr('simulation.outputTemplateTouched') };
-  if (p.includes('/kaizen/')) return { activity: 'thinking', label: tr('simulation.kaizenNoteWritten') };
-  if (/\/tasks\/.*task\.md$/.test(p)) return { activity: null, label: tr('simulation.taskFileUpdated') };
-  return { activity: null, label: tr('simulation.workspaceFileChanged') };
+  const thing = thingOf(p);
+  const verb = type === 'add' ? 'simulation.fileCreated' : type === 'unlink' ? 'simulation.fileRemoved' : 'simulation.fileChanged';
+  return { activity: thing.moves && type !== 'unlink' ? 'writing' : null, label: tr(verb, { thing: tr(thing.key) }) };
+}
+
+/**
+ * The last time anything real showed work on the agent's task: a file change attributed to it, a change to the task
+ * itself, or its last run log. Null when nothing is known.
+ */
+export function lastActiveAt(agent: FloorAgent, task: ActivityTask | undefined): number | null {
+  const times = [
+    agent.signal?.live ? agent.signal.at : NaN,
+    task ? Date.parse(task.updated_at) : NaN,
+    task?.last_execution_at ? Date.parse(task.last_execution_at) : NaN,
+  ].filter((t) => Number.isFinite(t));
+  return times.length ? Math.max(...times) : null;
+}
+
+/** Whether anything real shows the agent's task is being worked on now. */
+export function recentlyActive(agent: FloorAgent, task: ActivityTask | undefined, nowMs: number): boolean {
+  const at = lastActiveAt(agent, task);
+  return at !== null && nowMs - at < QUIET_MS;
 }
 
 /**
@@ -464,8 +519,8 @@ export function classifyEvent(path: string): { activity: Activity | null; label:
  * agent is working and the attribution is therefore unambiguous. Guessing an
  * owner out of a crowd made the floor jitter without telling the truth.
  */
-export function applyLiveEvent(world: WorldState, path: string): void {
-  const { activity, label } = classifyEvent(path);
+export function applyLiveEvent(world: WorldState, path: string, type: FileEventType = 'change'): void {
+  const { activity, label } = classifyEvent(path, type);
   world.lastLiveEventAt = Date.now();
 
   const working = world.agents.filter((a) => a.stage === 'working' || a.stage === 'arriving');
@@ -479,6 +534,7 @@ export function applyLiveEvent(world: WorldState, path: string): void {
 
   pushTicker(world, `${owner.agentName} — ${label}`, true);
   owner.signal = { label, at: Date.now(), live: true };
+  owner.waiting = false;
 
   // Never interrupt a hand-in or an exit walk; those follow the task's status.
   if (!activity || owner.stage === 'handover' || owner.stage === 'leaving') return;
@@ -526,6 +582,7 @@ function makeCaretaker(): FloorAgent {
     stage: 'working',
     loopIndex: 0,
     blocked: false,
+    waiting: false,
     signal: null,
     expired: false,
     seed: 0,

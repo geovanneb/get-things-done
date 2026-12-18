@@ -7,7 +7,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAppState } from '@/store';
 import AgentFloorStage, { HudSnapshot, StageHandle } from '@/components/agentic/AgentFloorStage';
 import { useAgentActivity } from '@/hooks/useAgentActivity';
-import { describeActivity } from '@/components/agentic/engine/simulation';
+import { describeActivity, QUIET_MS, type FileEventType } from '@/components/agentic/engine/simulation';
 import { Activity } from '@/components/agentic/engine/types';
 import { DEMO_EVENT_PATHS, demoSnapshot } from '@/components/agentic/engine/demo';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
@@ -130,8 +130,8 @@ export default function AgentFloorView() {
     }
   }, [reducedMotion]);
 
-  const handleFileChange = useCallback((path: string) => {
-    stageRef.current?.applyEvent(path);
+  const handleFileChange = useCallback((path: string, type: FileEventType) => {
+    stageRef.current?.applyEvent(path, type);
   }, []);
 
   const { snapshot: liveSnapshot, error, loading, lastEventAt } = useAgentActivity(
@@ -148,8 +148,10 @@ export default function AgentFloorView() {
     if (!demo) return;
     let step = 0;
     const timer = setInterval(() => {
-      stageRef.current?.applyEvent(DEMO_EVENT_PATHS[step % DEMO_EVENT_PATHS.length]);
+      stageRef.current?.applyEvent(DEMO_EVENT_PATHS[step % DEMO_EVENT_PATHS.length], 'change');
       step += 1;
+      // Sample tasks stay "recently changed", so the demo keeps showing work rather than settling into waiting.
+      if (step % 10 === 0) setDemoData(demoSnapshot());
     }, 5200);
     return () => clearInterval(timer);
   }, [demo]);
@@ -164,6 +166,9 @@ export default function AgentFloorView() {
   );
 
   const liveRecently = lastEventAt > 0 && Date.now() - lastEventAt < 60000;
+  // No real file change for a while (or none yet): say plainly that agents are shown waiting, not working.
+  const quietMs = lastEventAt > 0 ? Date.now() - lastEventAt : null;
+  const quiet = !demo && hud.agents.length > 0 && (quietMs === null || quietMs >= QUIET_MS);
 
   if (!agenticVisualMode) {
     return (
@@ -273,6 +278,12 @@ export default function AgentFloorView() {
           </div>
         </div>
       </div>
+
+      {quiet && (
+        <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
+          {quietMs === null ? t('agentFloor.quietNoticeYet') : t('agentFloor.quietNotice', { minutes: Math.floor(quietMs / 60_000) })}
+        </p>
+      )}
 
       {error && (
         <div
@@ -440,12 +451,16 @@ export default function AgentFloorView() {
                       {agent.agentName} —{' '}
                       {agent.blocked
                         ? t('agentFloor.blockedWaiting')
+                        : agent.waiting
+                        ? agent.quietMinutes === null
+                          ? t('agentFloor.waitingNoChangesYet')
+                          : t('agentFloor.waitingNoChanges', { minutes: agent.quietMinutes })
                         : agent.stage === 'handover'
                         ? t('agentFloor.handingInTo', { value: agent.destination === 'done' ? t('done') : t('simulation.needsReview') })
                         : agent.stage === 'leaving'
                         ? t('agentFloor.wrappingUpLeavingTheFloor')
                         : describeActivity(agent.activity as Activity)}
-                      {agent.outputFormat && !agent.blocked
+                      {agent.outputFormat && !agent.blocked && !agent.waiting
                         ? ` (${agent.outputFormat.toUpperCase()})`
                         : ''}
                     </div>

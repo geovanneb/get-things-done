@@ -7,13 +7,13 @@
 let fakeNow = 0;
 (globalThis as any).performance = { now: () => fakeNow };
 
-import { createWorld, syncSnapshot, tick } from './simulation';
+import { applyLiveEvent, classifyEvent, createWorld, syncSnapshot, tick } from './simulation';
 import { AgentActivitySnapshot, ActivityTask } from './activityTypes';
 
 function task(id: string, pile: ActivityTask['pile'], status: string): ActivityTask {
   return {
     id, title: `Task ${id}`, pile, status, priority: 'high', agent: 'writer',
-    updated_at: '', created_at: '', context_count: 2, stakeholder_count: 1,
+    updated_at: new Date().toISOString(), created_at: '', context_count: 2, stakeholder_count: 1,
     deliverables: [{ id: 'DEL-01', format: 'pptx', status: 'pending' }],
     execution_count: 0,
   };
@@ -124,6 +124,43 @@ check('a task sent back to the backlog is not counted as handed in',
 run(world5, 20, by5);
 check('review stays empty when work was pulled back',
   world5.piles.review.target === 0 && world5.agents.length === 0);
+
+// --- Scenario 6: In Progress with no activity: the agent waits, it does not mime work ---
+const world6 = createWorld();
+const t6 = { ...task('TASK-0005', 'active', 'in_progress'), updated_at: new Date(Date.now() - 60 * 60_000).toISOString() };
+const by6 = new Map([[t6.id, t6]]);
+syncSnapshot(world6, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [t6]));
+let mimed = false;
+for (let s = 0; s < 12; s++) {
+  run(world6, 5, by6);
+  const a = world6.agents[0];
+  if (a && a.stage === 'working' && a.activity !== 'idle' && a.activity !== 'walk') mimed = true;
+}
+check('a task only marked In Progress, with no file changes, waits instead of working',
+  !mimed && world6.agents[0]?.waiting === true && world6.agents[0]?.activity === 'idle',
+  `activity=${world6.agents[0]?.activity} waiting=${world6.agents[0]?.waiting}`);
+
+// A real file change for that task puts the agent back to work.
+applyLiveEvent(world6, '/ws/tasks/active/TASK-0005/deliverables/DEL-01_260101.md', 'change');
+run(world6, 2, by6);
+check('a real file change for the task puts the waiting agent back to work',
+  world6.agents[0]?.waiting === false && world6.agents[0]?.activity !== 'idle',
+  `activity=${world6.agents[0]?.activity} waiting=${world6.agents[0]?.waiting}`);
+
+// --- Scenario 7: labels say what the file watcher saw, never "read" -------------
+const labels = [
+  classifyEvent('/ws/context/company/acme/note.md', 'change'),
+  classifyEvent('/ws/stakeholders/people/stk-0001.md', 'add'),
+  classifyEvent('/ws/tasks/active/T/deliverables/x.pdf', 'unlink'),
+  classifyEvent('/ws/tasks/active/T/executions/log.md', 'add'),
+];
+check('no label claims a file was read', labels.every((l) => !/\bread\b/i.test(l.label)), labels.map((l) => l.label).join(' | '));
+check('labels follow the event type',
+  /changed/.test(labels[0].label) && /created/.test(labels[1].label) && /removed/.test(labels[2].label),
+  labels.map((l) => l.label).join(' | '));
+check('a removed file is not drawn as writing', labels[2].activity === null);
+check('a changed context note is drawn as writing, not browsing', labels[0].activity === 'writing', String(labels[0].activity));
+check('an execution log moves nobody', labels[3].activity === null);
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
