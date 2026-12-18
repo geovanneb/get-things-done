@@ -29,8 +29,10 @@ export interface HudSnapshot {
     live: boolean;
     /** Nothing shows work on the task: the agent waits instead of working. */
     waiting: boolean;
-    /** Minutes since anything real showed work on the task; null when nothing is known yet. */
-    quietMinutes: number | null;
+    /** When anything real last showed work on the task (ms); null when nothing is known. */
+    lastActiveAt: number | null;
+    /** The last real file change attributed to this agent, as the watcher saw it, and when; null when none. */
+    lastChange: { label: string; at: number } | null;
   }>;
   ticker: Array<{ id: string; text: string; at: number; live: boolean }>;
   piles: { backlog: number; active: number; review: number; done: number };
@@ -69,10 +71,9 @@ function toHud(world: WorldState, tasks: Map<string, ActivityTask>): HudSnapshot
         blocked: a.blocked,
         live: Boolean(a.signal?.live && nowMs - a.signal.at < 15000),
         waiting: a.stage === 'working' && !a.blocked && (a.waiting || !recentlyActive(a, tasks.get(a.taskId), nowMs)),
-        quietMinutes: null,
+        lastActiveAt: lastActiveAt(a, tasks.get(a.taskId)),
+        lastChange: a.signal?.live ? { label: a.signal.label, at: a.signal.at } : null,
       };
-      const at = lastActiveAt(a, tasks.get(a.taskId));
-      if (at !== null) entry.quietMinutes = Math.max(0, Math.floor((nowMs - at) / 60_000));
       if (a.outputFormat) entry.outputFormat = a.outputFormat;
       return entry;
     }),

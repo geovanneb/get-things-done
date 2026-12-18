@@ -7,7 +7,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAppState } from '@/store';
 import AgentFloorStage, { HudSnapshot, StageHandle } from '@/components/agentic/AgentFloorStage';
 import { useAgentActivity } from '@/hooks/useAgentActivity';
-import { describeActivity, QUIET_MS, type FileEventType } from '@/components/agentic/engine/simulation';
+import { describeActivity, type FileEventType } from '@/components/agentic/engine/simulation';
+import { formatRelativeTime } from '@/utils/format';
 import { Activity } from '@/components/agentic/engine/types';
 import { DEMO_EVENT_PATHS, demoSnapshot } from '@/components/agentic/engine/demo';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
@@ -166,9 +167,9 @@ export default function AgentFloorView() {
   );
 
   const liveRecently = lastEventAt > 0 && Date.now() - lastEventAt < 60000;
-  // No real file change for a while (or none yet): say plainly that agents are shown waiting, not working.
-  const quietMs = lastEventAt > 0 ? Date.now() - lastEventAt : null;
-  const quiet = !demo && hud.agents.length > 0 && (quietMs === null || quietMs >= QUIET_MS);
+  // Every agent on the floor is waiting (nothing shows work on any task): say plainly that none is working.
+  const quiet = !demo && hud.agents.some((a) => a.waiting)
+    && !hud.agents.some((a) => a.stage === 'working' && !a.waiting && !a.blocked);
 
   if (!agenticVisualMode) {
     return (
@@ -281,7 +282,7 @@ export default function AgentFloorView() {
 
       {quiet && (
         <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
-          {quietMs === null ? t('agentFloor.quietNoticeYet') : t('agentFloor.quietNotice', { minutes: Math.floor(quietMs / 60_000) })}
+          {t('agentFloor.quietNotice')}
         </p>
       )}
 
@@ -318,6 +319,8 @@ export default function AgentFloorView() {
             </div>
           ) : (
             <AgentFloorStage
+              // Demo and live data never share a world: switching remounts the stage with an empty floor and ticker.
+              key={demo ? 'demo' : 'live'}
               ref={stageRef}
               snapshot={snapshot}
               options={options}
@@ -452,13 +455,17 @@ export default function AgentFloorView() {
                       {agent.blocked
                         ? t('agentFloor.blockedWaiting')
                         : agent.waiting
-                        ? agent.quietMinutes === null
+                        ? agent.lastActiveAt === null
                           ? t('agentFloor.waitingNoChangesYet')
-                          : t('agentFloor.waitingNoChanges', { minutes: agent.quietMinutes })
+                          : t('agentFloor.waitingSince', { when: formatRelativeTime(new Date(agent.lastActiveAt)) })
                         : agent.stage === 'handover'
                         ? t('agentFloor.handingInTo', { value: agent.destination === 'done' ? t('done') : t('simulation.needsReview') })
                         : agent.stage === 'leaving'
                         ? t('agentFloor.wrappingUpLeavingTheFloor')
+                        : agent.lastChange
+                        ? t('agentFloor.lastChangeWhen', { label: agent.lastChange.label, when: formatRelativeTime(new Date(agent.lastChange.at)) })
+                        : agent.lastActiveAt !== null
+                        ? t('agentFloor.taskChangedWhen', { when: formatRelativeTime(new Date(agent.lastActiveAt)) })
                         : describeActivity(agent.activity as Activity)}
                       {agent.outputFormat && !agent.blocked && !agent.waiting
                         ? ` (${agent.outputFormat.toUpperCase()})`

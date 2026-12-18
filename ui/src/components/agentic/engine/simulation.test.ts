@@ -147,6 +147,34 @@ check('a real file change for the task puts the waiting agent back to work',
   world6.agents[0]?.waiting === false && world6.agents[0]?.activity !== 'idle',
   `activity=${world6.agents[0]?.activity} waiting=${world6.agents[0]?.waiting}`);
 
+// --- Scenario 8: opening the floor announces nothing that did not just happen ---
+const world8 = createWorld();
+const t8 = { ...task('TASK-0006', 'active', 'in_progress'), updated_at: '2020-01-01T00:00:00.000Z' };
+const by8 = new Map([[t8.id, t8]]);
+syncSnapshot(world8, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [t8]));
+run(world8, 60, by8);
+check('a stale task on first load announces no start or pickup',
+  world8.ticker.length === 0, world8.ticker.map((l: any) => l.text).join(' | '));
+check('a stale task on first load waits right away', world8.agents[0]?.waiting === true && world8.agents[0]?.activity === 'idle');
+
+// A removal for that task does not restart the work loop.
+applyLiveEvent(world8, '/ws/tasks/active/TASK-0006/deliverables/a.pdf', 'unlink');
+let worked8 = false;
+for (let s = 0; s < 12; s++) {
+  run(world8, 5, by8);
+  const a = world8.agents[0];
+  if (a && a.activity !== 'idle' && a.activity !== 'walk') worked8 = true;
+}
+check('a removed file does not put the agent back to work', !worked8 && world8.agents[0]?.waiting === true,
+  `activity=${world8.agents[0]?.activity}`);
+
+// A task genuinely moved to In Progress later is still announced.
+const t8b = task('TASK-0007', 'active', 'in_progress');
+by8.set(t8b.id, t8b);
+syncSnapshot(world8, snap({ backlog: 0, active: 2, review: 0, done: 0 }, [t8, t8b]));
+check('a task moved to In Progress after the floor opened is announced',
+  world8.ticker.some((l: any) => /TASK-0007/.test(l.text)), world8.ticker.map((l: any) => l.text).join(' | '));
+
 // --- Scenario 7: labels say what the file watcher saw, never "read" -------------
 const labels = [
   classifyEvent('/ws/context/company/acme/note.md', 'change'),

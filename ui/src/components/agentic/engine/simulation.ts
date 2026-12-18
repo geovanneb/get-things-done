@@ -190,6 +190,7 @@ function spawnAgent(world: WorldState, task: ActivityTask): FloorAgent {
     loopIndex: -1,
     blocked: task.status === 'blocked',
     waiting: false,
+    workAt: 0,
     signal: null,
     expired: false,
     seed: hashSeed(task.id) % 1000,
@@ -385,6 +386,9 @@ function beginHandover(world: WorldState, agent: FloorAgent, destination: Destin
  * agent hands its work in only because its task really changed status.
  */
 export function syncSnapshot(world: WorldState, snapshot: AgentActivitySnapshot): void {
+  // On the first snapshot the tasks were already in progress before the page opened: nothing "starts" or is
+  // "picked up" now, so nothing is announced.
+  const firstSnapshot = !world.initialized;
   world.piles.backlog.target = snapshot.counts.backlog;
   world.piles.active.target = snapshot.counts.active;
   world.piles.review.target = snapshot.counts.review;
@@ -425,6 +429,18 @@ export function syncSnapshot(world: WorldState, snapshot: AgentActivitySnapshot)
     }
     const agent = spawnAgent(world, task);
     world.agents.push(agent);
+    if (firstSnapshot || !recentlyActive(agent, task, Date.now())) {
+      // Already in progress, or nothing shows work on it: no start is announced. A stale task waits right away.
+      agent.stage = 'working';
+      if (!agent.blocked && !recentlyActive(agent, task, Date.now())) {
+        agent.waiting = true;
+        startActivity(agent, 'idle');
+        agent.phaseMs = 3000;
+      } else {
+        goTo(world, agent, nextWorkStep(agent, task));
+      }
+      continue;
+    }
     pushTicker(world, tr('simulation.started', { agentName: agent.agentName, id: task.id }), true);
     goTo(world, agent, 'pickup');
   }
@@ -494,12 +510,12 @@ export function classifyEvent(path: string, type: FileEventType = 'change'): { a
 }
 
 /**
- * The last time anything real showed work on the agent's task: a file change attributed to it, a change to the task
- * itself, or its last run log. Null when nothing is known.
+ * The last time anything real showed work on the agent's task: a file created or changed for it (not a removal), a
+ * change to the task itself, or its last run log. Null when nothing is known.
  */
 export function lastActiveAt(agent: FloorAgent, task: ActivityTask | undefined): number | null {
   const times = [
-    agent.signal?.live ? agent.signal.at : NaN,
+    agent.workAt || NaN,
     task ? Date.parse(task.updated_at) : NaN,
     task?.last_execution_at ? Date.parse(task.last_execution_at) : NaN,
   ].filter((t) => Number.isFinite(t));
@@ -534,7 +550,11 @@ export function applyLiveEvent(world: WorldState, path: string, type: FileEventT
 
   pushTicker(world, `${owner.agentName} — ${label}`, true);
   owner.signal = { label, at: Date.now(), live: true };
-  owner.waiting = false;
+  // Only a change that shows work wakes a waiting agent; a removal, the task file or a run log does not.
+  if (activity) {
+    owner.workAt = Date.now();
+    owner.waiting = false;
+  }
 
   // Never interrupt a hand-in or an exit walk; those follow the task's status.
   if (!activity || owner.stage === 'handover' || owner.stage === 'leaving') return;
@@ -583,6 +603,7 @@ function makeCaretaker(): FloorAgent {
     loopIndex: 0,
     blocked: false,
     waiting: false,
+    workAt: 0,
     signal: null,
     expired: false,
     seed: 0,

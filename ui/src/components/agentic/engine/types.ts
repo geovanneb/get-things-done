@@ -71,6 +71,11 @@ export interface FloorAgent {
    * task itself): the agent waits by its desk instead of miming work that may not be happening.
    */
   waiting: boolean;
+  /**
+   * When a real file change that shows work (a file created or changed, not removed, not task.md or a run log) was
+   * last attributed to this agent; 0 when none. Only this, not any signal, keeps the work animation going.
+   */
+  workAt: number;
   signal: AgentSignal | null;
   /** Marks the agent for removal after its exit walk. */
   expired: boolean;
