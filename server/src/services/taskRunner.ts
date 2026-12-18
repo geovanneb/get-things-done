@@ -167,8 +167,16 @@ function isoText(v: unknown): string {
 
 /** A timestamp as one spelling of its moment (ISO with milliseconds, UTC); '' when it is not one. */
 function isoMoment(v: unknown): string {
+  // A parsed date is already a real moment; text must be a real calendar date and time (no June 31: Date.parse would
+  // roll it over to July 1) before it counts as a moment.
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString();
   const text = isoText(v).replace(/^(\d{4}-\d{2}-\d{2})[t ]/, '$1T');
-  const ms = text ? Date.parse(text) : Number.NaN;
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/.exec(text);
+  if (!m) return '';
+  const [y, mo, d, h = '0', mi = '0', se = '0'] = m.slice(1).map((x) => x ?? '0') as string[];
+  const days = new Date(Date.UTC(Number(y), Number(mo), 0)).getUTCDate();
+  if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > days || Number(h) > 23 || Number(mi) > 59 || Number(se) > 59) return '';
+  const ms = Date.parse(text);
   return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
 }
 

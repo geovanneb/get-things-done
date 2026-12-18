@@ -271,6 +271,12 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^created_at: .*$/m, 'created_at: 2026-06-01 00:00:00Z'));
   });
   assert.equal(spaced.run?.status, 'succeeded', `created_at respelled with a space: ${JSON.stringify(spaced.run)}`);
+  // An impossible date is not the date it would roll over to.
+  const june31 = await runWith(t, (ws) => rework(ws, { data: { due_date: '2026-06-31' } }), { due_date: '2026-07-01' });
+  assert.equal(june31.run?.reason, 'task_edited', `due date made impossible: ${JSON.stringify(june31.run)}`);
+  const before = { ...EARLIER, addressed_at: '2026-07-01T12:00:00Z' };
+  const badRequest = await runWith(t, (ws) => rework(ws, { requests: [{ ...before, addressed_at: '2026-06-31T12:00:00Z' }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), { change_requests: [before, OPEN] });
+  assert.equal(badRequest.run?.status, 'incomplete', `earlier request given an impossible date: ${JSON.stringify(badRequest.run)}`);
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.
