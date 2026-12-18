@@ -16,17 +16,37 @@ const A = 'TASK-2026-0001';
 const B = 'TASK-2026-0002';
 const C = 'TASK-2026-0003';
 
+/**
+ * Every fake run started in the current test. The runner's slot and the run going are process-wide, so a test that
+ * fails while a run is still going must not leave it for the next test (which would then see a busy runner and fail
+ * in turn): each test's clean-up ends them and waits until the runner is idle.
+ */
+const liveRuns: { alive: boolean; done: (o: RunOutcome) => void }[] = [];
+
 /** A throwaway fictional workspace with three tasks ready to run in the background. */
 async function workspace(t: { after: (fn: () => Promise<void> | void) => void }): Promise<string> {
   const dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-taskqueue-')));
   const previous = process.env.ESB_WORKSPACE_PATH;
   process.env.ESB_WORKSPACE_PATH = dir;
   t.after(async () => {
+    // No line moves on while the test's runs are ended here.
     setQueueMover(null);
+    const settled = await eventually(() => {
+      for (const run of liveRuns) {
+        if (!run.alive) continue;
+        run.alive = false;
+        run.done({ exit_code: null, result: null, stderr: '', stopped: 'cancelled', cleanup: 'verified' });
+      }
+      return liveRuns.every((r) => !r.alive) && !AgentRunnerService.busy() && TaskRunService.going() === null;
+    });
+    liveRuns.length = 0;
     restartForTests();
     if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH;
     else process.env.ESB_WORKSPACE_PATH = previous;
-    await fsp.rm(dir, { recursive: true, force: true });
+    // A line's display file can still be landing from a write that began before the clean-up: retry the removal.
+    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    // Said here, at the test that left it, rather than as failures in the tests after it.
+    assert.ok(settled, 'the test left a run going that could not be ended');
   });
   restartForTests();
   await fsp.mkdir(path.join(dir, '.claude', 'commands'), { recursive: true });
@@ -58,6 +78,7 @@ function fakeAdapter(options: { beforeStatus?: () => Promise<void> } = {}) {
     start: (_ws, prompt, done) => {
       const run = { prompt, done, alive: true };
       runs.push(run);
+      liveRuns.push(run);
       return {
         pid: null,
         alive: () => run.alive,
@@ -78,7 +99,11 @@ async function seen(id: string, fingerprint: string) {
   return { task_id: id, seen: task.updated_at, seen_revision: task.file_revision, account: fingerprint };
 }
 
-async function eventually(check: () => Promise<boolean> | boolean, ms = 4000): Promise<boolean> {
+/**
+ * Waits for a condition, returning as soon as it holds: the limit only bounds a real failure, so it is generous (a
+ * full run of every suite on a busy machine can take several seconds for one start to go through its checks).
+ */
+async function eventually(check: () => Promise<boolean> | boolean, ms = 20_000): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await check()) return true;
   return check();
 }
@@ -141,6 +166,8 @@ test('a task that changed since it was added is not started; the line goes on', 
   endRun(fake, 0);
   assert.ok(await eventually(() => fake.runs.length === 2));
   assert.equal(fake.runs[1]!.prompt, `/gtd-task ${C}`, 'C started, B skipped');
+  // C leaves the line once its start returned, a moment after the launch itself: wait for that, then check exactly.
+  assert.ok(await eventually(async () => (await queue.get()).items.length === 1));
   const view = await queue.get();
   assert.deepEqual(view.items.map((i) => [i.task_id, i.state, i.reason, i.position]), [[B, 'not_started', 'changed', null]]);
   endRun(fake, 1);
@@ -239,7 +266,7 @@ test('a pause while a start from the line is being checked: it is not launched a
   await queue.add(await seen(B, fake.fingerprint));
   pauseNext = true;
   endRun(fake, 0);
-  assert.ok(await eventually(async () => !(await queue!.get()).items.some((i) => i.state === 'starting') && TaskRunService.going() === null, 3000));
+  assert.ok(await eventually(async () => !(await queue!.get()).items.some((i) => i.state === 'starting') && TaskRunService.going() === null));
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(fake.runs.length, 1, 'paused during its checks: never launched');
   const view = await queue.get();
