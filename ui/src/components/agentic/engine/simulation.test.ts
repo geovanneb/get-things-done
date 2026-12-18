@@ -154,7 +154,7 @@ const by8 = new Map([[t8.id, t8]]);
 syncSnapshot(world8, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [t8]));
 run(world8, 60, by8);
 check('a stale task on first load announces no start or pickup',
-  world8.ticker.length === 0, world8.ticker.map((l: any) => l.text).join(' | '));
+  world8.ticker.length === 0, world8.ticker.map((l: { text: string }) => l.text).join(' | '));
 check('a task on first load waits until a work file changes', world8.agents[0]?.waiting === true && world8.agents[0]?.activity === 'idle');
 
 // A removal for that task does not restart the work loop.
@@ -173,7 +173,7 @@ const t8b = task('TASK-0007', 'active', 'in_progress');
 by8.set(t8b.id, t8b);
 syncSnapshot(world8, snap({ backlog: 0, active: 2, review: 0, done: 0 }, [t8, t8b]));
 check('a task moved to In Progress after the floor opened is announced',
-  world8.ticker.some((l: any) => /TASK-0007/.test(l.text)), world8.ticker.map((l: any) => l.text).join(' | '));
+  world8.ticker.some((l: { text: string }) => /TASK-0007/.test(l.text)), world8.ticker.map((l: { text: string }) => l.text).join(' | '));
 
 // --- Scenario 9: a task-file change or a new run log never wakes a waiting agent ---
 for (const [path, patch] of [
@@ -204,8 +204,8 @@ for (const [path, patch] of [
   syncSnapshot(w, snap({ backlog: 0, active: 1, review: 0, done: 0 }, [tm]));
   run(w, 30, bm);
   check('a card moved to In Progress is announced as a move, not a start',
-    w.ticker.some((l: any) => /TASK-0009/.test(l.text)) && !w.ticker.some((l: any) => /started|picked up/i.test(l.text)),
-    w.ticker.map((l: any) => l.text).join(' | '));
+    w.ticker.some((l: { text: string }) => /TASK-0009/.test(l.text)) && !w.ticker.some((l: { text: string }) => /started|picked up/i.test(l.text)),
+    w.ticker.map((l: { text: string }) => l.text).join(' | '));
   check('a card moved to In Progress waits until a work file changes', w.agents[0]?.waiting === true, `activity=${w.agents[0]?.activity}`);
 }
 
