@@ -1,4 +1,5 @@
 import * as fsp from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import {
@@ -8,7 +9,7 @@ import {
 import { WorkspaceService, selectedWorkspacePath, withWorkspacePath } from './workspace';
 import { TaskService } from './taskService';
 import { OutputService } from './outputService';
-import { checkTaskOutputs } from './outputCheck';
+import { checkTaskOutputs, logDate } from './outputCheck';
 import { isPlanLimit } from './agentRunner';
 import { refuseWhileUpdating } from './appActivity';
 import { writeOwner } from './taskOwner';
@@ -41,10 +42,27 @@ const CLEANUP_POLL_MS = 2_000;
 export type NotEligible =
   | 'windows' | 'not_found' | 'status' | 'rework' | 'meeting' | 'no_deliverables' | 'bad_row' | 'cancelled_rows'
   | 'not_pending' | 'fill_file' | 'no_template' | 'format' | 'format_mismatch' | 'existing_work' | 'no_command'
-  | 'owned' | 'running_elsewhere';
+  | 'owned' | 'running_elsewhere' | 'rework_shape' | 'rework_requests' | 'rework_file' | 'rework_logs';
+
+/** What kind of run: a task's first run, or an update after Request changes (one file, one open request). */
+export type RunKind = 'first' | 'rework';
+
+/** A rework's frozen state: the file it updates, the whole feedback history, the run logs before it. */
+interface ReworkSnapshot {
+  /** Workspace-relative path of the one deliverable file, and its bytes' digest. */
+  output: { path: string; sha: string };
+  /** The task file's digest when the run started (its copy is kept with the file's). */
+  task_sha: string;
+  /** Every change request in order, as `id, request_id, requested_at, feedback digest, status, addressed_at`. */
+  requests: string[];
+  /** Index of the one open request in `requests`. */
+  open: number;
+  /** The run logs before the run: name and digest. */
+  logs: Array<{ name: string; sha: string }>;
+}
 
 /** What a run started with, to verify it against afterwards. */
-interface Snapshot { rows: Array<{ id: string; format: string; template_ref: string }>; started_at: string }
+interface Snapshot { kind: RunKind; rows: Array<{ id: string; format: string; template_ref: string }>; started_at: string; rework?: ReworkSnapshot }
 
 /** A live step, as the page may see it: what kind of call, and the deliverable it wrote, when that is certain. */
 export interface TaskRunStep { kind: RunStep['kind']; deliverable?: string }
@@ -79,6 +97,89 @@ const KEEP_STEPS = 50;
 const DELIVERABLE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const BACKGROUND_FORMATS = new Set(['md', 'html']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+/** A rework's file and each run log are read whole to digest them: larger ones are refused, never digested in part. */
+const REWORK_MAX_BYTES = 5 * 1024 * 1024;
+const LOG_MAX_BYTES = 1024 * 1024;
+const MAX_LOGS = 200;
+const EXTENSION: Record<string, string> = { md: '.md', html: '.html' };
+
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+
+/**
+ * A file of the task read whole, only when it is plainly a file of its own: no link anywhere on its path, not a link
+ * itself, not hard-linked elsewhere (an edit in place would change the other one too), not empty, not over `max`.
+ * Opened without following links and without blocking (a pipe in its place is not waited on). Null otherwise.
+ */
+async function ownFile(ws: string, full: string, max: number): Promise<Buffer | null> {
+  const entry = await workspaceEntry(ws, full).catch(() => null);
+  if (!entry) return null;
+  let handle: fsp.FileHandle | null = null;
+  try {
+    handle = await fsp.open(entry, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const st = await handle.stat();
+    if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > max) return null;
+    const data = await handle.readFile();
+    return data.length === st.size ? data : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/** The names in one of the task's folders: [] when it is not there, null when it cannot be read or is a link. */
+async function folderNames(ws: string, dir: string): Promise<string[] | null> {
+  try {
+    const full = await workspaceEntry(ws, dir);
+    const st = await fsp.lstat(full);
+    if (!st.isDirectory()) return null;
+    return (await fsp.readdir(full)).sort();
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+  }
+}
+
+/** A change request as frozen for comparison; null when the entry is not a well-formed request. */
+function requestKey(raw: unknown): { key: string; id: string; requestId: string; open: boolean; requestedAt: string } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const str = (k: string) => (typeof r[k] === 'string' && (r[k] as string).trim() ? r[k] as string : null);
+  const id = str('id');
+  const requestId = str('request_id');
+  const requestedAt = str('requested_at');
+  const feedback = str('feedback');
+  const status = r['status'];
+  if (!id || !requestId || !requestedAt || !feedback || Number.isNaN(Date.parse(requestedAt))) return null;
+  if (status !== 'open' && status !== 'addressed') return null;
+  const addressedAt = r['addressed_at'];
+  if (status === 'addressed' && (typeof addressedAt !== 'string' || Number.isNaN(Date.parse(addressedAt)))) return null;
+  if (status === 'open' && addressedAt !== undefined) return null;
+  const key = JSON.stringify([id, requestId, requestedAt, sha256(feedback), status, status === 'addressed' ? addressedAt : '']);
+  return { key, id, requestId, open: status === 'open', requestedAt };
+}
+
+/** Every change request, well-formed and with no id or retry key twice; null otherwise. */
+function requestList(value: unknown): Array<NonNullable<ReturnType<typeof requestKey>>> | null {
+  if (!Array.isArray(value)) return null;
+  const out = value.map(requestKey);
+  if (out.some((r) => r === null)) return null;
+  const list = out as Array<NonNullable<ReturnType<typeof requestKey>>>;
+  if (new Set(list.map((r) => r.id)).size !== list.length || new Set(list.map((r) => r.requestId)).size !== list.length) return null;
+  return list;
+}
+
+/** The run logs in `executions/` with their digests; null when one is not plainly a small file of its own. */
+async function logInventory(ws: string, dir: string): Promise<Array<{ name: string; sha: string }> | null> {
+  const names = await folderNames(ws, dir);
+  if (!names || names.length > MAX_LOGS) return null;
+  const out: Array<{ name: string; sha: string }> = [];
+  for (const name of names) {
+    const data = await ownFile(ws, path.join(dir, name), LOG_MAX_BYTES);
+    if (!data) return null;
+    out.push({ name, sha: sha256(data) });
+  }
+  return out;
+}
 
 let going: Going | null = null;
 const workspaceService = new WorkspaceService();
@@ -144,6 +245,79 @@ export class TaskRunService {
     return going ? going.id : null;
   }
 
+  /** A deliverable row's id, template and format, as background runs accept them (any status); refuses otherwise. */
+  private async rowShape(ws: string, outputs: OutputService, d: Record<string, unknown>): Promise<Snapshot['rows'][number]> {
+    const rid = d['id'];
+    if (typeof rid !== 'string' || !DELIVERABLE_ID.test(rid)) throw notEligible('bad_row', 'A deliverable has no id, or the same id twice. Fix the deliverables first.');
+    if (d['status'] === 'cancelled') throw notEligible('cancelled_rows', 'This task has a cancelled deliverable. Remove it first, or use Run in Claude Code.');
+    if (d['fill_file'] !== undefined) throw notEligible('fill_file', 'This task answers an attached file. That can\'t be done in the background yet: use Run in Claude Code.');
+    const ref = d['template_ref'];
+    if (typeof ref !== 'string' || !ref.trim()) throw notEligible('no_template', 'Each deliverable needs an output template. Choose one under Deliverables first.');
+    let format: string;
+    try {
+      format = (await withWorkspacePath(ws, () => outputs.getTemplate(ref))).format.toLowerCase();
+    } catch {
+      throw notEligible('no_template', 'A deliverable\'s output template could not be found. Choose one under Deliverables first.');
+    }
+    if (!BACKGROUND_FORMATS.has(format)) {
+      throw notEligible('format', 'This task makes a file type that background runs can\'t make yet (they make Markdown and HTML): use Run in Claude Code.', { format: format.toUpperCase().slice(0, 10) });
+    }
+    const rowFormat = typeof d['format'] === 'string' ? d['format'].toLowerCase() : null;
+    if (rowFormat !== format) throw notEligible('format_mismatch', 'A deliverable\'s format does not match its output template. Choose the template again under Deliverables.');
+    return { id: rid, format, template_ref: ref };
+  }
+
+  /** The checks every background run shares, after the task's own: no meeting, and the workspace's task command. */
+  private async commonChecks(ws: string, taskDir: string): Promise<void> {
+    const content = await fsp.readFile(path.join(taskDir, 'task.md'), 'utf-8').catch(() => '');
+    if (/\]\(\/meetings\//.test(content)) {
+      throw notEligible('meeting', 'This task uses a meeting. Its files are checked with a command a background run can\'t use yet: use Run in Claude Code.');
+    }
+    const command = await workspaceEntry(ws, path.join(ws, '.claude', 'commands', 'gtd-task.md')).catch(() => null);
+    const readable = command
+      ? await fsp.lstat(command).then(async (st) => st.isFile() && (await fsp.access(command, fsp.constants.R_OK).then(() => true, () => false)), () => false)
+      : false;
+    if (!readable) throw notEligible('no_command', 'This workspace is not set up for Claude Code (its task command is missing). Set up Claude Code for the workspace first.');
+  }
+
+  /**
+   * An update after Request changes, in the narrow shape a background run can check afterwards: one Markdown or HTML
+   * deliverable, complete, whose file is the only entry in the task's deliverables folder; exactly one open change
+   * request, every request well-formed; run logs that are plain small files. The snapshot freezes all of it.
+   */
+  private async reworkEligibility(ws: string, name: string, taskDir: string, task: Record<string, unknown>): Promise<Snapshot> {
+    const list = requestList(task['change_requests']);
+    if (!list) throw notEligible('rework_requests', 'A change request on this task is incomplete or appears twice. Reworking it in the background needs every request saved in full: use Run in Claude Code.');
+    const openAt = list.flatMap((r, i) => (r.open ? [i] : []));
+    if (openAt.length !== 1) throw notEligible('rework_shape', 'Background updates handle one open change request at a time. This task has more: use Run in Claude Code.');
+    const rows = Array.isArray(task['deliverables']) ? task['deliverables'] as unknown[] : [];
+    if (rows.length !== 1) throw notEligible('rework_shape', 'Background updates handle a task with one deliverable. This task has more (or none): use Run in Claude Code.');
+    const d = (rows[0] && typeof rows[0] === 'object' ? rows[0] : {}) as Record<string, unknown>;
+    const row = await this.rowShape(ws, new OutputService(), d);
+    if (d['status'] !== 'complete') throw notEligible('rework_shape', 'The deliverable is not marked complete yet, so there is no version to update: use Run in Claude Code.');
+    const prefix = `tasks/active/${name}/deliverables/`;
+    const fp = typeof d['file_path'] === 'string' ? d['file_path'] : '';
+    const file = fp.slice(prefix.length);
+    if (!fp.startsWith(prefix) || !file || file.includes('/') || file.includes('\\') || file.startsWith('.') || !file.toLowerCase().endsWith(EXTENSION[row.format]!)) {
+      throw notEligible('rework_file', 'The deliverable\'s file is not where background updates can check it (a file of its own in the task\'s deliverables folder): use Run in Claude Code.');
+    }
+    const names = await folderNames(ws, path.join(taskDir, 'deliverables'));
+    if (!names || names.length !== 1 || names[0] !== file) {
+      throw notEligible('rework_file', 'The task\'s deliverables folder holds other files too. Background updates change one file and nothing else: use Run in Claude Code.');
+    }
+    const output = await ownFile(ws, path.join(ws, ...fp.split('/')), REWORK_MAX_BYTES);
+    if (!output) throw notEligible('rework_file', 'The deliverable\'s file could not be read as a file of its own (missing, empty, linked or very large): use Run in Claude Code.');
+    const logs = await logInventory(ws, path.join(taskDir, 'executions'));
+    if (!logs) throw notEligible('rework_logs', 'The task\'s run logs could not all be read as plain files: use Run in Claude Code.');
+    const taskFile = await ownFile(ws, path.join(taskDir, 'task.md'), REWORK_MAX_BYTES);
+    if (!taskFile) throw notEligible('not_found', 'This task is not in the active list.');
+    await this.commonChecks(ws, taskDir);
+    return {
+      kind: 'rework', rows: [row], started_at: new Date().toISOString(),
+      rework: { output: { path: fp, sha: sha256(output) }, task_sha: sha256(taskFile), requests: list.map((r) => r.key), open: openAt[0]!, logs },
+    };
+  }
+
   /**
    * Whether the task can run in the background now, without changing anything: the first refusal, or the snapshot to
    * start with. Run again under the task's lock right before the claim.
@@ -162,10 +336,14 @@ export class TaskRunService {
     // The file in the task's folder must be that task (a copied folder could name another).
     if (task['id'] !== name) throw notEligible('not_found', 'This task is not in the active list.');
     const status = typeof task['status'] === 'string' ? task['status'] : '';
+    const requests = task['change_requests'];
+    // After Request changes: an update of the task's one file (a rework run), checked on its own.
+    if (status === 'in_progress' && Array.isArray(requests) && requests.some((r) => r && typeof r === 'object' && (r as Record<string, unknown>)['status'] === 'open')) {
+      return this.reworkEligibility(ws, name, taskDir, task);
+    }
     if (status !== 'backlog' && status !== 'ready') {
       throw notEligible('status', 'Background runs start a task that has not been worked on yet. This one is past that: use Run in Claude Code.');
     }
-    const requests = task['change_requests'];
     if (Array.isArray(requests) && requests.length) throw notEligible('rework', 'Changes were requested on this task. Reworking it can\'t be done in the background yet: use Run in Claude Code.');
     // The Objective is the file's body: read as it is now (a meeting link anywhere in the task counts).
     const content = await fsp.readFile(path.join(taskDir, 'task.md'), 'utf-8').catch(() => '');
@@ -209,7 +387,7 @@ export class TaskRunService {
       ? await fsp.lstat(command).then(async (st) => st.isFile() && (await fsp.access(command, fsp.constants.R_OK).then(() => true, () => false)), () => false)
       : false;
     if (!readable) throw notEligible('no_command', 'This workspace is not set up for Claude Code (its task command is missing). Set up Claude Code for the workspace first.');
-    return { rows: out, started_at: new Date().toISOString() };
+    return { kind: 'first', rows: out, started_at: new Date().toISOString() };
   }
 
   /** The task's current or last run; with live steps while this dashboard runs it. */
@@ -233,7 +411,10 @@ export class TaskRunService {
    * Starts the task's run. `seen` / `seenRevision`: the version the page showed; `account`: the runner account the page
    * showed (its fingerprint). Refused (409, with a code) when anything differs or the task cannot run in the background.
    */
-  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown }): Promise<TaskRunView> {
+  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown; kind?: unknown }): Promise<TaskRunView> {
+    // The kind of run the page offered: a first run unless it says otherwise (older pages say nothing).
+    if (input.kind !== undefined && input.kind !== 'first' && input.kind !== 'rework') throw httpError(400, 'Unknown kind of run.');
+    const expectedKind: RunKind = input.kind === 'rework' ? 'rework' : 'first';
     if (typeof input.seen !== 'string' || typeof input.seenRevision !== 'string' || !input.seenRevision) {
       throw httpError(400, 'Say which version of the task you saw.');
     }
@@ -250,7 +431,7 @@ export class TaskRunService {
     const done = new Promise<void>((r) => { resolveDone = r; });
     const now = new Date().toISOString();
     const current: Going = {
-      workspace: ws, id: name, ownerId: '', snapshot: { rows: [], started_at: now },
+      workspace: ws, id: name, ownerId: '', snapshot: { kind: 'first', rows: [], started_at: now },
       run: { task_id: name, run_id: runId, status: 'starting', started_at: now, ended_at: null, heartbeat_at: now, pid: null },
       handle: null, stopRequested: null, steps: [], stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
     };
@@ -279,13 +460,20 @@ export class TaskRunService {
         if (file.stamp !== input.seen || file.revision !== input.seenRevision) {
           throw httpError(409, 'The task changed since you opened it. Read it again, then start it.', 'changed');
         }
-        current.snapshot = { ...(await this.eligibility(ws, name, file.data as unknown as Record<string, unknown>)), started_at: current.run.started_at };
+        const snapshot = await this.eligibility(ws, name, file.data as unknown as Record<string, unknown>);
+        // Never a different kind of run than the page offered (the task changed under it).
+        if (snapshot.kind !== expectedKind) throw httpError(409, 'The task changed. Review it again before starting.', 'kind_changed');
+        current.snapshot = { ...snapshot, started_at: current.run.started_at };
+        if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+        // A rework keeps the previous version first: a copy of the file and the task file, outside the task's folder,
+        // checked against the snapshot. Without it the run does not start.
+        if (current.snapshot.rework) await this.keepPrevious(ws, name, runId, current.snapshot.rework);
         if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
         const owner = await writeOwner(ws, name, 'claude-code', 'background', new Date(), runId);
         current.ownerId = owner.owner_id;
         claimed = true;
         // The intent, before the launch: a crash from here on still leaves a record that blocks a second writer.
-        current.run = await writeTaskRun(ws, { ...current.run, heartbeat_at: new Date().toISOString() });
+        current.run = await writeTaskRun(ws, { ...current.run, ...(current.snapshot.kind === 'rework' ? { kind: 'rework' as const } : {}), heartbeat_at: new Date().toISOString() });
         await writeRunnerSettings(ws);
         // The launch, under the workspace lease: the lease must still be ours, and the last checks (the selection,
         // Stop) run right before it with nothing awaited in between; its process goes into the lease at once.
@@ -337,6 +525,93 @@ export class TaskRunService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Keeps the previous version of a rework's file and the task file in `.situation-board/task-runs/previous/<TASK-ID>/
+   * <run>/` (outside what the assistant may change in the task's folder): created new for this run, never replaced,
+   * never removed by the app, each copy read back and compared with the snapshot's digest.
+   */
+  private async keepPrevious(ws: string, name: string, runId: string, rework: ReworkSnapshot): Promise<void> {
+    const failed = () => httpError(409, 'The previous version could not be kept safely, so the update did not start.', 'backup_failed');
+    const dir = await workspaceEntry(ws, path.join(ws, '.situation-board', 'task-runs', 'previous', name, runId), true).catch(() => null);
+    if (!dir) throw failed();
+    try {
+      await fsp.mkdir(path.dirname(dir), { recursive: true });
+      await fsp.mkdir(dir);
+      const copies: Array<[string, string, string]> = [
+        [path.join(ws, ...rework.output.path.split('/')), path.join(dir, path.posix.basename(rework.output.path)), rework.output.sha],
+        [path.join(ws, 'tasks', 'active', name, 'task.md'), path.join(dir, 'task.md'), rework.task_sha],
+      ];
+      for (const [from, to, sha] of copies) {
+        await fsp.copyFile(from, to, fsConstants.COPYFILE_EXCL);
+        const copy = await ownFile(ws, to, REWORK_MAX_BYTES);
+        if (!copy || sha256(copy) !== sha) throw failed();
+      }
+    } catch (err) {
+      throw (err as { details?: { code?: string } }).details?.code === 'backup_failed' ? err : failed();
+    }
+  }
+
+  /** A rework after a clean end: the one file changed, the open request addressed, nothing else touched. */
+  private async verifyRework(current: Going, rework: ReworkSnapshot, data: Record<string, unknown>): Promise<Pick<TaskRun, 'status' | 'reason' | 'findings'>> {
+    const incomplete = (reason: TaskRunReason, findings: TaskRunFinding[] = []) => ({ status: 'incomplete' as const, reason, findings });
+    const ws = current.workspace;
+    const taskDir = path.join(ws, 'tasks', 'active', current.id);
+    const expected = current.snapshot.rows[0]!;
+    const rows = (Array.isArray(data['deliverables']) ? data['deliverables'] : []) as Array<Record<string, unknown>>;
+    const d = rows[0];
+    if (rows.length !== 1 || !d || d['id'] !== expected.id || d['template_ref'] !== expected.template_ref
+      || String(d['format']).toLowerCase() !== expected.format || d['fill_file'] !== undefined) return incomplete('rows_changed');
+    if (d['status'] !== 'complete') return incomplete('not_complete', [{ code: 'not_complete', deliverable: expected.id }]);
+    // The same file, at the same place: a new name is not checked here (the previous version stays kept either way).
+    if (d['file_path'] !== rework.output.path) return incomplete('path_changed', [{ code: 'path_changed', deliverable: expected.id }]);
+    const names = await folderNames(ws, path.join(taskDir, 'deliverables'));
+    if (!names || names.length !== 1 || names[0] !== path.posix.basename(rework.output.path)) return incomplete('extra_files');
+    const now = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
+    if (!now) return incomplete('file_missing', [{ code: 'file_missing', deliverable: expected.id }]);
+    const before = await ownFile(ws, path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
+    // Changed in its content, not only in spacing: the kept copy is the previous version to compare with.
+    const squeeze = (b: Buffer) => b.toString('utf-8').replace(/\s+/g, '');
+    if (sha256(now) === rework.output.sha || (before && squeeze(before) === squeeze(now))) return incomplete('nothing_changed', [{ code: 'nothing_changed', deliverable: expected.id }]);
+    // The feedback history: the same requests in the same order; only the open one moved to addressed, after the start.
+    const list = requestList(data['change_requests']);
+    if (!list || list.length !== rework.requests.length) return incomplete('requests_changed');
+    const since = Date.parse(current.snapshot.started_at) - 1000;
+    for (let i = 0; i < list.length; i++) {
+      const was = JSON.parse(rework.requests[i]!) as string[];
+      const is = JSON.parse(list[i]!.key) as string[];
+      if (was.slice(0, 4).join('\u0000') !== is.slice(0, 4).join('\u0000')) return incomplete('requests_changed');
+      if (i !== rework.open) {
+        if (list[i]!.key !== rework.requests[i]) return incomplete('requests_changed');
+        continue;
+      }
+      if (list[i]!.open) return incomplete('requests_open');
+      if (!(Date.parse(is[5]!) >= since)) return incomplete('requests_changed');
+    }
+    // The run logs: every earlier one as it was, and one new, non-empty Markdown log dated within the run.
+    const logs = await logInventory(ws, path.join(taskDir, 'executions'));
+    if (!logs) return incomplete('logs_changed');
+    const was = new Map(rework.logs.map((l) => [l.name, l.sha]));
+    for (const [n, sha] of was) if (logs.find((l) => l.name === n)?.sha !== sha) return incomplete('logs_changed');
+    const end = Date.now() + 60_000;
+    const fresh = logs.filter((l) => !was.has(l.name)).filter((l) => {
+      const at = Date.parse(logDate(l.name) ?? '');
+      return l.name.endsWith('.md') && !l.name.startsWith('.') && at >= since && at <= end;
+    });
+    if (!fresh.length) return incomplete('no_new_log');
+    for (const l of fresh) {
+      const text = await ownFile(ws, path.join(taskDir, 'executions', l.name), LOG_MAX_BYTES);
+      if (!text || !text.toString('utf-8').trim()) return incomplete('no_new_log');
+    }
+    const check = await checkTaskOutputs(current.id);
+    if (check.findings.length) {
+      return incomplete('output_check', check.findings.slice(0, 20).map((f) => {
+        const fd = (f as { deliverable?: unknown }).deliverable;
+        return typeof fd === 'string' && DELIVERABLE_ID.test(fd) ? { code: f.code, deliverable: fd } : { code: f.code };
+      }));
+    }
+    return { status: 'succeeded' };
   }
 
   private beat(current: Going): void {
@@ -457,6 +732,7 @@ export class TaskRunService {
     const { parseMarkdown } = await import('../utils/markdown');
     const data = parseMarkdown(await fsp.readFile(file, 'utf-8')).data as Record<string, unknown>;
     if (data['status'] !== 'in_review') return incomplete('not_in_review');
+    if (current.snapshot.kind === 'rework' && current.snapshot.rework) return this.verifyRework(current, current.snapshot.rework, data);
     const rows = (Array.isArray(data['deliverables']) ? data['deliverables'] : []) as Array<Record<string, unknown>>;
     // The same rows as at the start: same ids, each with the template and format it started with.
     const now = rows.map((d) => `${String(d?.['id'])}\u0000${String(d?.['template_ref'])}\u0000${String(d?.['format']).toLowerCase()}`).sort();

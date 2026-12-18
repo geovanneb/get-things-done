@@ -1,0 +1,193 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { AgentRunnerService, accountFingerprint, type AgentRunnerAdapter, type RunOutcome } from '../src/services/agentRunner';
+import { TaskRunService } from '../src/services/taskRunner';
+import { TaskService } from '../src/services/taskService';
+import { readOwner } from '../src/services/taskOwner';
+import { readTaskRun } from '../src/services/taskRunRecord';
+import { stringifyMarkdown, parseMarkdown } from '../src/utils/markdown';
+
+/**
+ * Rework runs (#585): an update of a task's one file after Request changes, in the background. Fictional workspaces and
+ * a fake adapter only: nothing is ever launched.
+ */
+
+const ID = 'TASK-2026-0001';
+const posix = { skip: process.platform === 'win32' };
+const FILE = `tasks/active/${ID}/deliverables/DEL-01_260601.md`;
+const OLD_LOG = '2026-06-01T10-00-00Z.md';
+const EARLIER = { id: 'CR-1', request_id: 'req-00000001', requested_at: '2026-06-01T11:00:00.000Z', feedback: 'Add a date.', status: 'addressed', addressed_at: '2026-06-01T12:00:00.000Z' };
+const { addressed_at: _unused, ...EARLIER_OPEN } = { ...EARLIER, status: 'open' };
+void _unused;
+const OPEN = { id: 'CR-2', request_id: 'req-00000002', requested_at: '2026-06-02T09:00:00.000Z', feedback: 'Make the plan shorter.', status: 'open' };
+const ROW = { id: 'DEL-01', template_ref: 'brief', format: 'md', status: 'complete', file_path: FILE };
+
+async function writeTask(ws: string, data: Record<string, unknown>, body = 'Write a short fictional plan.'): Promise<void> {
+  const dir = path.join(ws, 'tasks', 'active', ID);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, 'task.md'), stringifyMarkdown(body, {
+    schema_version: '1.0', type: 'task', id: ID, title: 'Fictional plan', priority: 'medium',
+    created_at: '2026-06-01T00:00:00.000Z', updated_at: '2026-06-02T09:00:00.000Z', ...data,
+  }));
+}
+
+/** A fictional task after Request changes: one finished file, one earlier addressed request and one open one. */
+async function workspace(t: { after: (fn: () => Promise<void> | void) => void }, overrides: Record<string, unknown> = {}): Promise<string> {
+  const ws = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'gtd-rework-')));
+  const previous = process.env.ESB_WORKSPACE_PATH;
+  process.env.ESB_WORKSPACE_PATH = ws;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ESB_WORKSPACE_PATH;
+    else process.env.ESB_WORKSPACE_PATH = previous;
+    await fsp.rm(ws, { recursive: true, force: true });
+  });
+  await fsp.mkdir(path.join(ws, '.claude', 'commands'), { recursive: true });
+  await fsp.writeFile(path.join(ws, '.claude', 'commands', 'gtd-task.md'), 'Fictional command.\n');
+  for (const [slug, format] of [['brief', 'md'], ['deck', 'pdf']]) {
+    await fsp.mkdir(path.join(ws, 'outputs', 'templates', slug!), { recursive: true });
+    await fsp.writeFile(path.join(ws, 'outputs', 'templates', slug!, 'output.md'), stringifyMarkdown('Fictional template.', { id: slug, name: slug, format }));
+  }
+  const dir = path.join(ws, 'tasks', 'active', ID);
+  await fsp.mkdir(path.join(dir, 'deliverables'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'executions'), { recursive: true });
+  await fsp.writeFile(path.join(ws, FILE), '# Fictional plan\n\nA long first version.\n');
+  await fsp.writeFile(path.join(dir, 'executions', OLD_LOG), 'Fictional first log.\n');
+  await writeTask(ws, { status: 'in_progress', deliverables: [ROW], change_requests: [EARLIER, OPEN], ...overrides });
+  return ws;
+}
+
+function fakeAdapter() {
+  const runs: { done: (o: RunOutcome) => void }[] = [];
+  const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
+  const adapter: AgentRunnerAdapter = {
+    id: 'fake', label: 'Fake tool',
+    status: async () => ({ ...status }),
+    start: (_ws, _prompt, done) => {
+      const run = { done, alive: true };
+      runs.push(run);
+      return { pid: null, alive: () => run.alive, stop: async (reason) => { run.alive = false; done({ exit_code: null, result: null, stderr: '', stopped: reason, cleanup: 'verified' }); } };
+    },
+  };
+  return { adapter, runs, fingerprint: accountFingerprint(status) };
+}
+
+async function seen(fake: ReturnType<typeof fakeAdapter>, ...kind: unknown[]) {
+  const task = await new TaskService().getTask(ID) as unknown as { updated_at: string; file_revision: string };
+  // No kind given: a rework; an explicit `undefined`: a page that says nothing (an older one).
+  return { seen: task.updated_at, seenRevision: task.file_revision, account: fake.fingerprint, kind: kind.length ? kind[0] : 'rework' };
+}
+
+const success: RunOutcome = { exit_code: 0, result: { subtype: 'success', num_turns: 12, permission_denials: [] }, stderr: '', cleanup: 'verified' };
+
+async function eventually(check: () => Promise<boolean> | boolean, ms = 4000): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await check()) return true;
+  return check();
+}
+const idle = () => eventually(() => !AgentRunnerService.busy() && TaskRunService.going() === null);
+
+const logName = () => `${new Date().toISOString().replace(/:/g, '-').replace(/\.\d{3}Z$/, 'Z')}.md`;
+
+/** Plays an assistant that did the update (each part can be left out or done wrong). */
+async function rework(ws: string, o: { content?: string; address?: boolean; log?: boolean | string; status?: string; requests?: unknown[]; row?: Record<string, unknown>; extra?: boolean; oldLog?: string } = {}): Promise<void> {
+  const dir = path.join(ws, 'tasks', 'active', ID);
+  if (o.content !== undefined) await fsp.writeFile(path.join(ws, FILE), o.content);
+  else await fsp.writeFile(path.join(ws, FILE), '# Fictional plan\n\nShort.\n');
+  if (o.extra) await fsp.writeFile(path.join(dir, 'deliverables', 'notes.md'), 'extra');
+  if (o.oldLog !== undefined) await fsp.writeFile(path.join(dir, 'executions', OLD_LOG), o.oldLog);
+  if (o.log !== false) await fsp.writeFile(path.join(dir, 'executions', logName()), typeof o.log === 'string' ? o.log : 'Fictional update log.\n');
+  const raw = parseMarkdown(await fsp.readFile(path.join(dir, 'task.md'), 'utf-8'));
+  const data = raw.data as Record<string, unknown>;
+  const requests = o.requests ?? [EARLIER, o.address === false ? OPEN : { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }];
+  await writeTask(ws, { ...data, status: o.status ?? 'in_review', updated_at: new Date().toISOString(), deliverables: [o.row ?? ROW], change_requests: requests }, raw.content);
+}
+
+async function runWith(t: Parameters<typeof workspace>[0], play: (ws: string) => Promise<void>, overrides: Record<string, unknown> = {}) {
+  const ws = await workspace(t, overrides);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  const started = await service.start(ID, await seen(fake));
+  assert.equal(fake.runs.length, 1, 'launched once');
+  await play(ws);
+  fake.runs[0]!.done(success);
+  assert.ok(await idle(), 'the run ended');
+  const run = await readTaskRun(ws, ID);
+  return { ws, started, run };
+}
+
+test('a rework run keeps the previous version first, and succeeds when the file changed and the request is addressed', posix, async (t) => {
+  const { ws, started, run } = await runWith(t, (ws) => rework(ws));
+  assert.equal(run?.status, 'succeeded', JSON.stringify(run));
+  assert.equal(run?.kind, 'rework');
+  const kept = path.join(ws, '.situation-board', 'task-runs', 'previous', ID, started.run_id);
+  assert.equal(await fsp.readFile(path.join(kept, 'DEL-01_260601.md'), 'utf-8'), '# Fictional plan\n\nA long first version.\n', 'the previous file is kept as it was');
+  assert.match(await fsp.readFile(path.join(kept, 'task.md'), 'utf-8'), /Make the plan shorter/, 'the task file as it was is kept');
+  assert.deepEqual(await readOwner(ws, ID), { state: 'free' }, 'released after the run');
+  assert.equal(JSON.stringify(run).includes('Make the plan shorter'), false, 'no feedback text in the record');
+});
+
+test('the run page offers a rework only as one, and a start for another kind is refused before anything is claimed', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  assert.equal((await service.eligibility(ws, ID)).kind, 'rework');
+  for (const kind of [undefined, 'first']) {
+    await assert.rejects(service.start(ID, await seen(fake, kind)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'kind_changed', String(kind));
+    assert.equal(fake.runs.length, 0);
+    assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
+    assert.ok(await idle());
+  }
+  await assert.rejects(service.start(ID, await seen(fake, 'later')), /Unknown kind/);
+  assert.equal(await fsp.stat(path.join(ws, '.situation-board', 'task-runs', 'previous')).catch(() => null), null, 'no copy kept for a start that did not happen');
+});
+
+test('a task outside the narrow rework shape is refused with its reason', posix, async (t) => {
+  const cases: Array<[string, Record<string, unknown>, string, ((ws: string) => Promise<void>)?]> = [
+    ['two open requests', { change_requests: [EARLIER_OPEN, OPEN] }, 'rework_shape'],
+    ['request without feedback', { change_requests: [EARLIER, { ...OPEN, feedback: '  ' }] }, 'rework_requests'],
+    ['request id twice', { change_requests: [EARLIER, { ...OPEN, id: 'CR-1' }] }, 'rework_requests'],
+    ['retry key twice', { change_requests: [EARLIER, { ...OPEN, request_id: EARLIER.request_id }] }, 'rework_requests'],
+    ['two deliverables', { deliverables: [ROW, { ...ROW, id: 'DEL-02', file_path: `tasks/active/${ID}/deliverables/DEL-02.md` }] }, 'rework_shape'],
+    ['row not complete', { deliverables: [{ ...ROW, status: 'pending' }] }, 'rework_shape'],
+    ['pdf', { deliverables: [{ ...ROW, template_ref: 'deck', format: 'pdf' }] }, 'format'],
+    ['file elsewhere', { deliverables: [{ ...ROW, file_path: `tasks/active/${ID}/notes/DEL-01.md` }] }, 'rework_file'],
+    ['other file in deliverables', {}, 'rework_file', (ws) => fsp.writeFile(path.join(ws, 'tasks', 'active', ID, 'deliverables', 'copy.md'), 'x')],
+    ['file missing', {}, 'rework_file', (ws) => fsp.rm(path.join(ws, FILE))],
+    ['file empty', {}, 'rework_file', (ws) => fsp.writeFile(path.join(ws, FILE), '')],
+    ['file hard-linked', {}, 'rework_file', (ws) => fsp.link(path.join(ws, FILE), path.join(ws, 'elsewhere.md'))],
+    ['log is a folder', {}, 'rework_logs', (ws) => fsp.mkdir(path.join(ws, 'tasks', 'active', ID, 'executions', 'sub'))],
+  ];
+  for (const [label, overrides, code, prepare] of cases) {
+    const ws = await workspace(t, overrides);
+    await prepare?.(ws);
+    const fake = fakeAdapter();
+    await assert.rejects(new TaskRunService(fake.adapter).start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === code, label);
+    assert.equal(fake.runs.length, 0, `${label}: nothing launched`);
+    assert.ok(await idle(), `${label}: slot free`);
+  }
+});
+
+test('a rework is incomplete unless the file really changed, the request was addressed and nothing else was touched', posix, async (t) => {
+  const cases: Array<[string, (ws: string) => Promise<void>, string]> = [
+    ['nothing changed', (ws) => rework(ws, { content: '# Fictional plan\n\nA long first version.\n' }), 'nothing_changed'],
+    ['only spacing changed', (ws) => rework(ws, { content: '#  Fictional plan\n\n\nA long first   version.\n' }), 'nothing_changed'],
+    ['request left open', (ws) => rework(ws, { address: false }), 'requests_open'],
+    ['request reworded', (ws) => rework(ws, { requests: [EARLIER, { ...OPEN, feedback: 'Something else.', status: 'addressed', addressed_at: new Date().toISOString() }] }), 'requests_changed'],
+    ['earlier request removed', (ws) => rework(ws, { requests: [{ ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), 'requests_changed'],
+    ['request added', (ws) => rework(ws, { requests: [EARLIER, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }, { ...OPEN, id: 'CR-3', request_id: 'req-00000003', status: 'addressed', addressed_at: new Date().toISOString() }] }), 'requests_changed'],
+    ['addressed before the run', (ws) => rework(ws, { requests: [EARLIER, { ...OPEN, status: 'addressed', addressed_at: '2026-06-02T10:00:00.000Z' }] }), 'requests_changed'],
+    ['not in review', (ws) => rework(ws, { status: 'in_progress' }), 'not_in_review'],
+    ['saved under a new name', (ws) => rework(ws, { row: { ...ROW, file_path: `tasks/active/${ID}/deliverables/DEL-01_260602.md` } }), 'path_changed'],
+    ['another file added', (ws) => rework(ws, { extra: true }), 'extra_files'],
+    ['no new log', (ws) => rework(ws, { log: false }), 'no_new_log'],
+    ['blank new log', (ws) => rework(ws, { log: '   \n' }), 'no_new_log'],
+    ['earlier log changed', (ws) => rework(ws, { oldLog: 'rewritten' }), 'logs_changed'],
+  ];
+  for (const [label, play, reason] of cases) {
+    const { run } = await runWith(t, play);
+    assert.equal(run?.status, 'incomplete', label);
+    assert.equal(run?.reason, reason, `${label}: ${JSON.stringify(run)}`);
+  }
+});

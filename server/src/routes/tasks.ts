@@ -145,9 +145,11 @@ router.get('/:id/run', async (req: Request, res: Response) => {
   const id = param(req, 'id');
   const run = await taskRuns.get(id);
   // Codes only, never an error's text (it can hold a path): the page words each code.
-  let eligible: { ok: boolean; code?: string; format?: string } = { ok: true };
+  let eligible: { ok: boolean; code?: string; format?: string; kind?: 'first' | 'rework' };
   try {
-    await taskRuns.eligibility(workspaces.getWorkspacePath(), id);
+    // While a run goes, the page shows it, not a start: the (heavier) checks are not repeated on every poll.
+    if (run && ['starting', 'running', 'ending'].includes(run.status)) eligible = { ok: false, code: 'owned' };
+    else eligible = { ok: true, kind: (await taskRuns.eligibility(workspaces.getWorkspacePath(), id)).kind };
   } catch (err) {
     const d = (err as { details?: { code?: unknown; format?: unknown } }).details;
     const code = typeof d?.code === 'string' && /^[a-z_]{1,40}$/.test(d.code) ? d.code : 'other';
@@ -164,14 +166,15 @@ router.get('/:id/run', async (req: Request, res: Response) => {
 function runRefusal(err: unknown): never {
   const e = err as { statusCode?: unknown; details?: { code?: unknown } };
   if (typeof e.statusCode === 'number' && e.statusCode < 500 && typeof e.details?.code === 'string') throw err;
-  if (e.statusCode === 400 && err instanceof Error && /^(Say which|Invalid task id)/.test(err.message)) throw err;
+  if (e.statusCode === 400 && err instanceof Error && /^(Say which|Invalid task id|Unknown kind of run)/.test(err.message)) throw err;
   throw Object.assign(new Error('The task could not be checked. Read the page again, then try again.'), { statusCode: 409, details: { code: 'unchecked' } });
 }
 
-// POST /api/tasks/:id/run  { seen, seen_revision, account }  starts the task's background run
+// POST /api/tasks/:id/run  { seen, seen_revision, account, kind? }  starts the task's background run: a first run, or a
+// rework (`kind: 'rework'`, after Request changes); the kind must be the one the task is now, else 409 kind_changed
 router.post('/:id/run', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'] }).catch(runRefusal);
+  const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'], kind: body['kind'] }).catch(runRefusal);
   res.status(201).json(run);
 });
 

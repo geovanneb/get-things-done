@@ -23,11 +23,13 @@ export interface TaskRunView {
   local?: boolean;
   /** Ended, and the task changed since: an earlier run, not the task's state now. */
   earlier?: boolean;
+  /** An update after Request changes; absent for a first run. */
+  kind?: 'rework';
 }
 
 export interface TaskRunState {
   run: TaskRunView | null;
-  eligible: { ok: boolean; code?: string; format?: string };
+  eligible: { ok: boolean; code?: string; format?: string; kind?: 'first' | 'rework' };
 }
 
 /** After this long without a new step the page says so (long steps happen; it never stops a run by itself). */
@@ -50,6 +52,7 @@ export function stepKey(kind: string): PlainMessageKey {
 const NOT_ELIGIBLE = new Set([
   'windows', 'not_found', 'status', 'rework', 'meeting', 'no_deliverables', 'bad_row', 'cancelled_rows', 'not_pending',
   'fill_file', 'no_template', 'format', 'format_mismatch', 'existing_work', 'no_command', 'owned', 'running_elsewhere',
+  'rework_shape', 'rework_requests', 'rework_file', 'rework_logs',
 ]);
 
 /** Why the task cannot run in the background now; an unknown code gets the general sentence. */
@@ -58,7 +61,8 @@ export function notEligibleKey(code: string | undefined): PlainMessageKey {
 }
 
 const FAILED = new Set(['shutdown', 'timeout', 'max_turns', 'plan_limit', 'sign_in', 'api_key', 'not_trusted', 'did_not_finish', 'cleanup_uncertain', 'launch_failed']);
-const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside', 'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed']);
+const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside', 'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed',
+  'path_changed', 'extra_files', 'file_missing', 'nothing_changed', 'requests_changed', 'requests_open', 'logs_changed']);
 
 /** How a run ended, from its status and reason code. */
 export function reasonKey(status: TaskRunStatus, reason: string | undefined): PlainMessageKey {
@@ -68,7 +72,7 @@ export function reasonKey(status: TaskRunStatus, reason: string | undefined): Pl
   return status === 'incomplete' ? 'taskRun.incomplete.other' : 'taskRun.end.did_not_finish';
 }
 
-const START_ERRORS = new Set(['busy', 'changed', 'account_changed', 'workspace_changed', 'stopped', 'running_elsewhere', 'unchecked', 'not_going']);
+const START_ERRORS = new Set(['busy', 'changed', 'account_changed', 'workspace_changed', 'stopped', 'running_elsewhere', 'unchecked', 'not_going', 'kind_changed', 'backup_failed']);
 
 /** A start or stop refusal, worded from its code; null for one without a known code (the server's own words then). */
 export function refusalKey(code: unknown): PlainMessageKey | null {
@@ -77,6 +81,6 @@ export function refusalKey(code: unknown): PlainMessageKey | null {
 
 /** Every catalog key this file can return, for the catalog check. */
 export const TASK_RUN_KEYS: readonly string[] = [
-  ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
+  ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.reworkSucceeded', 'taskRun.update', 'taskRun.updateHint', 'taskRun.keptCopy', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
   ...[...START_ERRORS].map((c) => `taskRun.err.${c}`), ...[...NOT_ELIGIBLE].map((c) => `taskRun.no.${c}`), ...[...FAILED].map((c) => `taskRun.end.${c}`), ...[...INCOMPLETE].map((c) => `taskRun.incomplete.${c}`),
 ];

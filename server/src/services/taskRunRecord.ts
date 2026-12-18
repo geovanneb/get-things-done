@@ -20,7 +20,9 @@ export type TaskRunReason =
   | 'did_not_finish' | 'cleanup_uncertain' | 'launch_failed'
   // Finished but not verified (incomplete):
   | 'not_in_review' | 'rows_changed' | 'not_complete' | 'same_file' | 'file_outside' | 'file_old' | 'no_new_log'
-  | 'output_check' | 'writes_refused' | 'verify_failed';
+  | 'output_check' | 'writes_refused' | 'verify_failed'
+  // A rework (update after Request changes) that is not verified:
+  | 'path_changed' | 'extra_files' | 'file_missing' | 'nothing_changed' | 'requests_changed' | 'requests_open' | 'logs_changed';
 
 /** One thing the check found, per deliverable id where it has one. */
 export interface TaskRunFinding { code: string; deliverable?: string }
@@ -44,6 +46,8 @@ export interface TaskRun {
   turns?: number | null;
   /** The task file's revision when the result was decided: a later change makes the result an earlier one. */
   task_revision?: string;
+  /** A rework (update after Request changes); absent for a first run (records from before it have none). */
+  kind?: 'rework';
 }
 
 /** While a run is going it is refreshed this often; older than FRESH_MS, it is no longer evidence of a live run. */
@@ -56,7 +60,8 @@ const STATUSES: readonly TaskRunStatus[] = ['starting', 'running', 'ending', 'su
 const REASONS: readonly TaskRunReason[] = [
   'stopped', 'shutdown', 'timeout', 'max_turns', 'plan_limit', 'sign_in', 'api_key', 'not_trusted', 'did_not_finish',
   'cleanup_uncertain', 'launch_failed', 'not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside',
-  'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed',
+  'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed', 'path_changed', 'extra_files',
+  'file_missing', 'nothing_changed', 'requests_changed', 'requests_open', 'logs_changed',
 ];
 const CODE = /^[a-z_]{1,40}$/;
 const DELIVERABLE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -105,6 +110,10 @@ export function cleanTaskRun(value: unknown, id: string): TaskRun | null {
   }
   if (r['turns'] === null) run.turns = null;
   else if (count(r['turns']) !== undefined) run.turns = count(r['turns']);
+  if (r['kind'] !== undefined) {
+    if (r['kind'] !== 'rework') return null;
+    run.kind = 'rework';
+  }
   if (r['task_revision'] !== undefined) {
     if (typeof r['task_revision'] !== 'string' || !RUN_ID.test(r['task_revision'])) return null;
     run.task_revision = r['task_revision'];
