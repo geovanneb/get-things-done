@@ -53,6 +53,10 @@ interface ReworkSnapshot {
   output: { path: string; sha: string };
   /** The task file's digest when the run started (its copy is kept with the file's). */
   task_sha: string;
+  /** The previous file's digest with all spacing removed: a change of spacing only is no change. */
+  squeezed: string;
+  /** The task's `updated_at` when the run started: an update must move it on. */
+  updated_at: string;
   /** Every change request in order, as `id, request_id, requested_at, feedback digest, status, addressed_at`. */
   requests: string[];
   /** Index of the one open request in `requests`. */
@@ -88,6 +92,8 @@ interface Going {
   heartbeat: NodeJS.Timeout | null;
   /** Set when the run's end is being handled: it is handled once, whatever reports it again. */
   ending: boolean;
+  /** When the assistant was launched (ms): what the run did is dated from here. */
+  launchedAt?: number;
   writes: Promise<unknown>;
   done: Promise<void>;
   resolveDone: () => void;
@@ -104,6 +110,7 @@ const MAX_LOGS = 200;
 const EXTENSION: Record<string, string> = { md: '.md', html: '.html' };
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+const squeezed = (data: Buffer) => sha256(data.toString('utf-8').replace(/\s+/g, ''));
 
 /**
  * A file of the task read whole, only when it is plainly a file of its own: no link anywhere on its path, not a link
@@ -314,7 +321,10 @@ export class TaskRunService {
     await this.commonChecks(ws, taskDir);
     return {
       kind: 'rework', rows: [row], started_at: new Date().toISOString(),
-      rework: { output: { path: fp, sha: sha256(output) }, task_sha: sha256(taskFile), requests: list.map((r) => r.key), open: openAt[0]!, logs },
+      rework: {
+        output: { path: fp, sha: sha256(output) }, task_sha: sha256(taskFile), squeezed: squeezed(output),
+        updated_at: typeof task['updated_at'] === 'string' ? task['updated_at'] : '', requests: list.map((r) => r.key), open: openAt[0]!, logs,
+      },
     };
   }
 
@@ -490,6 +500,7 @@ export class TaskRunService {
           return current.handle;
         }, (h) => h.pid ?? null);
         if (!current.handle) throw httpError(500, 'The run did not start.');
+        current.launchedAt = Date.now();
         // Its process in the run record too: a restart then finds it (probed, never signalled). If that cannot be
         // saved, the run is stopped rather than left untraceable.
         const pid = current.handle.pid ?? null;
@@ -570,14 +581,21 @@ export class TaskRunService {
     if (!names || names.length !== 1 || names[0] !== path.posix.basename(rework.output.path)) return incomplete('extra_files');
     const now = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
     if (!now) return incomplete('file_missing', [{ code: 'file_missing', deliverable: expected.id }]);
-    const before = await ownFile(ws, path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
-    // Changed in its content, not only in spacing: the kept copy is the previous version to compare with.
-    const squeeze = (b: Buffer) => b.toString('utf-8').replace(/\s+/g, '');
-    if (sha256(now) === rework.output.sha || (before && squeeze(before) === squeeze(now))) return incomplete('nothing_changed', [{ code: 'nothing_changed', deliverable: expected.id }]);
+    // The kept copies of the previous version must still be exactly what was kept: a success promises them.
+    const kept = path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id);
+    const keptFile = await ownFile(ws, path.join(kept, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
+    const keptTask = await ownFile(ws, path.join(kept, 'task.md'), REWORK_MAX_BYTES);
+    if (!keptFile || sha256(keptFile) !== rework.output.sha || !keptTask || sha256(keptTask) !== rework.task_sha) return incomplete('copy_lost');
+    // Changed in its content, not only in spacing (compared with the digest taken before the run).
+    if (sha256(now) === rework.output.sha || squeezed(now) === rework.squeezed) return incomplete('nothing_changed', [{ code: 'nothing_changed', deliverable: expected.id }]);
+    // The task file was saved by the update: its `updated_at` moved on.
+    const updatedNow = Date.parse(typeof data['updated_at'] === 'string' ? data['updated_at'] : '');
+    if (!(updatedNow > Date.parse(rework.updated_at))) return incomplete('requests_changed');
     // The feedback history: the same requests in the same order; only the open one moved to addressed, after the start.
     const list = requestList(data['change_requests']);
     if (!list || list.length !== rework.requests.length) return incomplete('requests_changed');
     const since = Date.parse(current.snapshot.started_at) - 1000;
+    const launched = current.launchedAt ?? Date.parse(current.snapshot.started_at);
     for (let i = 0; i < list.length; i++) {
       const was = JSON.parse(rework.requests[i]!) as string[];
       const is = JSON.parse(list[i]!.key) as string[];
@@ -587,14 +605,17 @@ export class TaskRunService {
         continue;
       }
       if (list[i]!.open) return incomplete('requests_open');
-      if (!(Date.parse(is[5]!) >= since)) return incomplete('requests_changed');
+      // Addressed during this run: after it was launched (and after the request), and not in the future.
+      const at = Date.parse(is[5]!);
+      const from = Math.max(launched, Date.parse(list[i]!.requestedAt)) - 1000;
+      if (!(at >= from && at <= Date.now() + 5_000)) return incomplete('requests_changed');
     }
     // The run logs: every earlier one as it was, and one new, non-empty Markdown log dated within the run.
     const logs = await logInventory(ws, path.join(taskDir, 'executions'));
     if (!logs) return incomplete('logs_changed');
     const was = new Map(rework.logs.map((l) => [l.name, l.sha]));
     for (const [n, sha] of was) if (logs.find((l) => l.name === n)?.sha !== sha) return incomplete('logs_changed');
-    const end = Date.now() + 60_000;
+    const end = Date.now() + 5_000;
     const fresh = logs.filter((l) => !was.has(l.name)).filter((l) => {
       const at = Date.parse(logDate(l.name) ?? '');
       return l.name.endsWith('.md') && !l.name.startsWith('.') && at >= since && at <= end;
@@ -731,6 +752,8 @@ export class TaskRunService {
     const file = await workspaceEntry(ws, path.join(taskDir, 'task.md'));
     const { parseMarkdown } = await import('../utils/markdown');
     const data = parseMarkdown(await fsp.readFile(file, 'utf-8')).data as Record<string, unknown>;
+    // Still this task: a task file that now names another task is not this task's result.
+    if (data['id'] !== current.id) return incomplete('task_changed');
     if (data['status'] !== 'in_review') return incomplete('not_in_review');
     if (current.snapshot.kind === 'rework' && current.snapshot.rework) return this.verifyRework(current, current.snapshot.rework, data);
     const rows = (Array.isArray(data['deliverables']) ? data['deliverables'] : []) as Array<Record<string, unknown>>;

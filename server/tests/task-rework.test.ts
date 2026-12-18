@@ -104,6 +104,21 @@ async function rework(ws: string, o: { content?: string; address?: boolean; log?
   await writeTask(ws, { ...data, status: o.status ?? 'in_review', updated_at: new Date().toISOString(), deliverables: [o.row ?? ROW], change_requests: requests }, raw.content);
 }
 
+/** The kept previous version, removed from outside (whatever removes it). */
+async function removeKept(ws: string): Promise<void> {
+  const dir = path.join(ws, '.situation-board', 'task-runs', 'previous', ID);
+  const [run] = await fsp.readdir(dir);
+  await fsp.rm(path.join(dir, run!, 'DEL-01_260601.md'));
+}
+
+async function editTask(ws: string, change: (data: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+  const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+  const raw = parseMarkdown(await fsp.readFile(file, 'utf-8'));
+  await fsp.writeFile(file, stringifyMarkdown(raw.content, change(raw.data as Record<string, unknown>)));
+}
+const renameTask = (ws: string) => editTask(ws, (d) => ({ ...d, id: 'TASK-2026-0002' }));
+const keepUpdatedAt = (ws: string) => editTask(ws, (d) => ({ ...d, updated_at: '2026-06-02T09:00:00.000Z' }));
+
 async function runWith(t: Parameters<typeof workspace>[0], play: (ws: string) => Promise<void>, overrides: Record<string, unknown> = {}) {
   const ws = await workspace(t, overrides);
   const fake = fakeAdapter();
@@ -184,6 +199,10 @@ test('a rework is incomplete unless the file really changed, the request was add
     ['no new log', (ws) => rework(ws, { log: false }), 'no_new_log'],
     ['blank new log', (ws) => rework(ws, { log: '   \n' }), 'no_new_log'],
     ['earlier log changed', (ws) => rework(ws, { oldLog: 'rewritten' }), 'logs_changed'],
+    ['kept copy removed', async (ws) => { await rework(ws); await removeKept(ws); }, 'copy_lost'],
+    ['task file names another task', async (ws) => { await rework(ws); await renameTask(ws); }, 'task_changed'],
+    ['addressed in the future', (ws) => rework(ws, { requests: [EARLIER, { ...OPEN, status: 'addressed', addressed_at: '2099-01-01T00:00:00.000Z' }] }), 'requests_changed'],
+    ['task file not saved again', async (ws) => { await rework(ws); await keepUpdatedAt(ws); }, 'requests_changed'],
   ];
   for (const [label, play, reason] of cases) {
     const { run } = await runWith(t, play);
