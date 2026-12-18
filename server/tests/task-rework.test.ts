@@ -286,6 +286,16 @@ test('a rework that passed its check is checked again right before it is recorde
       const late = await runWith(t, (ws) => rework(ws));
       assert.notEqual(late.run?.status, 'succeeded', `kept copy lost at the last moment: ${JSON.stringify(late.run)}`);
       assert.equal(late.run?.kept, false, 'and the record says the copy is not intact');
+      // The task file edited at the last moment: never recorded as a success.
+      calls = 0;
+      proto.reworkSeal = async function (this: unknown, ...a: unknown[]) {
+        calls += 1;
+        if (calls === 3) await editTask(process.env.ESB_WORKSPACE_PATH!, (d) => ({ ...d, title: 'Late edit' }));
+        return original.apply(this, a);
+      };
+      const edited = await runWith(t, (ws) => rework(ws));
+      assert.equal(edited.run?.status, 'incomplete', `late task edit: ${JSON.stringify(edited.run)}`);
+      assert.equal(edited.run?.reason, 'changed_while_checking');
     } finally {
       proto.reworkSeal = original;
     }
@@ -301,4 +311,23 @@ test('a folder reads as empty only when it alone is missing under a folder that 
   assert.equal(await folderNames(ws, path.join(dir, 'gone', 'executions')), null, 'missing parent: unknown, not empty');
   await fsp.writeFile(path.join(dir, 'plain'), 'x');
   assert.equal(await folderNames(ws, path.join(dir, 'plain', 'executions')), null, 'parent is a file: unknown');
+});
+
+test('a rework counts entries in the run logs folder by name: a folder added is extra, and a full folder still takes the one new log', posix, async (t) => {
+  const dir = (ws: string) => path.join(ws, 'tasks', 'active', ID, 'executions');
+  const extra = await runWith(t, async (ws) => { await rework(ws); await fsp.mkdir(path.join(dir(ws), 'extra')); });
+  assert.equal(extra.run?.reason, 'extra_log', `a folder next to the log: ${JSON.stringify(extra.run)}`);
+  const onlyFolder = await runWith(t, async (ws) => { await rework(ws, { log: false }); await fsp.mkdir(path.join(dir(ws), 'extra')); });
+  assert.equal(onlyFolder.run?.reason, 'no_new_log', `a folder and no log: ${JSON.stringify(onlyFolder.run)}`);
+  // 200 earlier logs (the most a rework accepts): the one new log still makes it a success.
+  const ws = await workspace(t);
+  for (let i = 0; i < 199; i++) await fsp.writeFile(path.join(dir(ws), `2026-05-${String(1 + (i % 28)).padStart(2, '0')}T00-00-${String(i).padStart(3, '0')}Z.md`), 'Earlier fictional log.\n');
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  await rework(ws);
+  fake.runs[0]!.done(success);
+  assert.ok(await idle());
+  const run = await readTaskRun(ws, ID);
+  assert.equal(run?.status, 'succeeded', `200 earlier logs: ${JSON.stringify(run)}`);
 });

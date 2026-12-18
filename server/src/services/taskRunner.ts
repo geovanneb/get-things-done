@@ -196,9 +196,9 @@ function requestList(value: unknown): Array<NonNullable<ReturnType<typeof reques
 }
 
 /** The run logs in `executions/` with their digests; null when one is not plainly a small file of its own. */
-async function logInventory(ws: string, dir: string): Promise<Array<{ name: string; sha: string }> | null> {
+async function logInventory(ws: string, dir: string, max = MAX_LOGS): Promise<Array<{ name: string; sha: string }> | null> {
   const names = await folderNames(ws, dir);
-  if (!names || names.length > MAX_LOGS) return null;
+  if (!names || names.length > max) return null;
   const out: Array<{ name: string; sha: string }> = [];
   for (const name of names) {
     const data = await ownFile(ws, path.join(dir, name), LOG_MAX_BYTES);
@@ -638,20 +638,24 @@ export class TaskRunService {
       const from = Math.max(launched, Date.parse(list[i]!.requestedAt)) - 1000;
       if (!(at >= from && at <= Date.now() + 5_000)) return incomplete('requests_changed');
     }
-    // The run logs: every earlier one as it was, and one new, non-empty Markdown log dated within the run.
-    const logs = await logInventory(ws, path.join(taskDir, 'executions'));
-    if (!logs) return incomplete('logs_changed');
+    // The run logs: every earlier one as it was, and exactly one new entry, which is a non-empty Markdown log dated
+    // within the run. Names are compared first, so an extra entry (even a folder) is said as extra, not as damage.
+    const execDir = path.join(taskDir, 'executions');
+    const logNames = await folderNames(ws, execDir);
+    if (!logNames) return incomplete('logs_changed');
     const was = new Map(rework.logs.map((l) => [l.name, l.sha]));
-    for (const [n, sha] of was) if (logs.find((l) => l.name === n)?.sha !== sha) return incomplete('logs_changed');
-    // Exactly one new entry, and it is the run's log: anything else added to the folder is not an update's work.
-    const added = logs.filter((l) => !was.has(l.name));
+    for (const [n, sha] of was) {
+      const data = logNames.includes(n) ? await ownFile(ws, path.join(execDir, n), LOG_MAX_BYTES) : null;
+      if (!data || sha256(data) !== sha) return incomplete('logs_changed');
+    }
+    const added = logNames.filter((n) => !was.has(n));
     if (!added.length) return incomplete('no_new_log');
     if (added.length !== 1) return incomplete('extra_log');
     const end = Date.now() + 5_000;
     const log = added[0]!;
-    const at = Date.parse(logDate(log.name) ?? '');
-    if (!log.name.endsWith('.md') || log.name.startsWith('.') || !(at >= since && at <= end)) return incomplete('no_new_log');
-    const text = await ownFile(ws, path.join(taskDir, 'executions', log.name), LOG_MAX_BYTES);
+    const at = Date.parse(logDate(log) ?? '');
+    if (!log.endsWith('.md') || log.startsWith('.') || !(at >= since && at <= end)) return incomplete('no_new_log');
+    const text = await ownFile(ws, path.join(execDir, log), LOG_MAX_BYTES);
     if (!text || !text.toString('utf-8').trim()) return incomplete('no_new_log');
     const check = await checkTaskOutputs(current.id);
     if (check.findings.length) {
@@ -708,13 +712,16 @@ export class TaskRunService {
     const task = await ownFile(ws, path.join(taskDir, 'task.md'), REWORK_MAX_BYTES);
     const file = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
     const names = await folderNames(ws, path.join(taskDir, 'deliverables'));
-    const logs = await logInventory(ws, path.join(taskDir, 'executions'));
+    const logs = await logInventory(ws, path.join(taskDir, 'executions'), MAX_LOGS + 1);
     // The kept copies of the previous version too: a success promises them.
     const keptDir = path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id);
     const keptFile = await ownFile(ws, path.join(keptDir, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
     const keptTask = await ownFile(ws, path.join(keptDir, 'task.md'), REWORK_MAX_BYTES);
     if (!task || !file || !names || !logs || !keptFile || !keptTask) return null;
     if (sha256(keptFile) !== rework.output.sha || sha256(keptTask) !== rework.task_sha) return null;
+    // The task file read again last: changed during these reads, the seal cannot stand for what was checked.
+    const taskAgain = await ownFile(ws, path.join(taskDir, 'task.md'), REWORK_MAX_BYTES);
+    if (!taskAgain || sha256(taskAgain) !== sha256(task)) return null;
     return sha256(Buffer.from(JSON.stringify([sha256(task), sha256(file), names, logs, sha256(keptFile), sha256(keptTask)])));
   }
 
@@ -795,13 +802,19 @@ export class TaskRunService {
     const revision = await taskRevision(current.workspace, current.id);
     // A rework says whether its kept copies are intact however it ended (stopped, failed or done): the page promises
     // the previous version only when they are.
-    // The recorded revision belongs to the bytes that were checked (the seal covers the task file and the kept copies).
-    if (current.snapshot.rework && result.status === 'succeeded' && await this.reworkSeal(current, current.snapshot.rework) !== current.reworkSeal) {
-      result = { status: 'incomplete', reason: 'changed_while_checking' };
+    // The last reads before recording. A success: the seal (task file read first and last, the file, both folders and
+    // the kept copies) must still be exactly what was checked; it then also stands for the kept copies being intact.
+    // Anything else: whether the kept copies are intact, read last.
+    let kept: boolean | undefined;
+    if (current.snapshot.rework && result.status === 'succeeded') {
+      const seal = await this.reworkSeal(current, current.snapshot.rework).catch(() => null);
+      if (seal === null || seal !== current.reworkSeal) {
+        result = { status: 'incomplete', reason: 'changed_while_checking' };
+        kept = await this.keptIntact(current, current.snapshot.rework).catch(() => false);
+      } else kept = true;
+    } else if (current.snapshot.rework) {
+      kept = await this.keptIntact(current, current.snapshot.rework).catch(() => false);
     }
-    // Read last: whether the kept copies are intact, as recorded; a success never stands with its copy lost.
-    const kept = current.snapshot.rework ? await this.keptIntact(current, current.snapshot.rework).catch(() => false) : undefined;
-    if (current.snapshot.rework && result.status === 'succeeded' && !kept) result = { status: 'incomplete', reason: 'copy_lost' };
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
       refused: denials.length, refused_writes: refusedWrites, turns: typeof outcome.result?.num_turns === 'number' ? outcome.result.num_turns : null,
