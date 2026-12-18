@@ -1,7 +1,7 @@
 /**
  * Unit tests for the recording uploader. Run with: npm run test:recording-upload --workspace=ui
  */
-import { BYTES_PER_SECOND, lostAudio, mayDiscard, RecordingUploader, savingChoice, type CompleteResult, type FinishResult, type SendResult, type StartTimer } from './recordingUpload';
+import { BYTES_PER_SECOND, keepSaved, lostAudio, mayDiscard, mayRetry, RecordingUploader, savingChoice, type CompleteResult, type FinishResult, type SendResult, type StartTimer } from './recordingUpload';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -346,9 +346,48 @@ async function main(): Promise<void> {
 
   await stopAndSave();
   await reviewFollowUps();
+  await diskAndKeep();
 
   console.log(failures ? `\n${failures} failed` : '\nAll recording upload tests passed');
   process.exit(failures ? 1 : 0);
+}
+
+/** A nearly full disk waits instead of ending the recording; a recording that ends anyway keeps what was stored. */
+async function diskAndKeep(): Promise<void> {
+  check('a nearly full disk (507) is waited out', mayRetry(507));
+  check('a restart or overload is waited out', mayRetry(500) && mayRetry(503) && mayRetry(429));
+  check('a refusal is final', !mayRetry(409) && !mayRetry(413) && !mayRetry(400));
+
+  // The disk is full for a while, then has room again: nothing is lost and the uploader never fails.
+  let full = true;
+  const disk = server(() => (full ? { ok: false, retry: true } : null));
+  const diskClock = fakeClock();
+  const up = new RecordingUploader({ send: disk.send, sleep: diskClock.sleep });
+  up.add(bytes(6));
+  const sending = up.flush();
+  await settle();
+  await diskClock.tick();
+  check('while the disk is full the audio waits in the page', up.unsaved === 6 && up.failed === null && up.offline && diskClock.waits.length === 2);
+  full = false;
+  await diskClock.tick();
+  await sending;
+  check('once there is room it is all stored', disk.stored.length === 6 && up.unsaved === 0 && up.failed === null);
+
+  const seen: number[] = [];
+  check('keeps what was stored', await keepSaved(10, async (offset) => { seen.push(offset); return { ok: true }; }) && seen.join() === '10');
+  seen.length = 0;
+  check('keeps a block stored after the last reply too',
+    await keepSaved(10, async (offset) => { seen.push(offset); return offset === 10 ? { ok: false, retry: false, message: 'on its way', offset: 14 } : { ok: true }; }) && seen.join() === '10,14');
+  let tries = 0;
+  check('an offset that keeps moving is tried twice at most',
+    !(await keepSaved(10, async (offset) => { tries++; return { ok: false, retry: false, message: 'on its way', offset: offset + 2 }; })) && tries === 2);
+  check('the same offset again is not tried again', !(await keepSaved(10, async () => ({ ok: false, retry: false, message: 'x', offset: 10 }))));
+  check('nothing stored: nothing to keep', !(await keepSaved(0, async () => ({ ok: true }))));
+  check('a refusal without a newer offset is left to the Meetings page', !(await keepSaved(10, async () => ({ ok: false, retry: false, message: 'gone' }))));
+  check('an older offset is never sealed', !(await keepSaved(10, async () => ({ ok: false, retry: false, message: 'x', offset: 8 }))));
+  check('a server that cannot be reached is left to the Meetings page', !(await keepSaved(10, async () => ({ ok: false, retry: true }))));
+  check('a server that never answers is left to the Meetings page',
+    !(await keepSaved(10, () => new Promise<FinishResult>(() => undefined), (_ms, fire) => { setTimeout(fire, 0); return () => undefined; })));
 }
 
 void main();

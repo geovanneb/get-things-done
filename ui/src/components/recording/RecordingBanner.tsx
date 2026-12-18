@@ -72,8 +72,9 @@ function SavingProgress() {
       <p role="status" style={line}>{t('recordingBanner.savedAndUnsent', { saved: duration(r.saved, less), unsent: duration(r.unsent, less) })}</p>
       {r.offline && (r.gaveUp
         ? <p role="status" style={warn}>{t('recordingBanner.finishingWithSaved', { saved: duration(r.saved, less) })}</p>
+        // A nearly full disk is said by the banner's warning: the server answers, so it is not a connection problem.
         : r.unsent > 0
-          ? <p role="status" style={warn}>{t('recordingBanner.serverUnreachableTrying')}</p>
+          ? (r.diskFull ? null : <p role="status" style={warn}>{t('recordingBanner.serverUnreachableTrying')}</p>)
           : <p role="status" style={warn}>{t('recordingBanner.allSavedWaitingToFinish')}</p>)}
       {savingChoice(r) === 'keep-trying' && <p role="status" style={warn}>{t('recordingBanner.nothingConfirmedYet')}</p>}
     </>
@@ -132,6 +133,8 @@ export function RecordingBanner() {
     const open = discardDialog.current;
     if (open && (!live || open.meetingId !== r.meetingId)) { open.controller.abort(); discardDialog.current = null; }
   }, [live, r.meetingId]);
+  // Gone (a new recording, or the banner could not be drawn): its open Discard confirmation goes with it.
+  useEffect(() => () => { discardDialog.current?.controller.abort(); discardDialog.current = null; }, []);
   const askDiscard = async () => {
     const meetingId = r.meetingId;
     if (!meetingId) return;

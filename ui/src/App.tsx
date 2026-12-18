@@ -1,6 +1,7 @@
 import { tr } from '@/i18n/current';
 import { RecordingProvider } from '@/components/recording/RecordingProvider';
 import { RecordingBanner } from '@/components/recording/RecordingBanner';
+import { RecordingBannerArea } from '@/components/recording/RecordingBannerBoundary';
 import { RecordLauncherProvider } from '@/components/recording/RecordLauncher';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
@@ -87,6 +88,8 @@ function AppRoutes() {
 
   return (
     <RecordLauncherProvider>
+      {/* Inside the launcher: a failure in the sidebar, header or a page leaves its handling of the menu bar's Stop. */}
+      <PageErrorBoundary resetKey="routes">
       <AppInitializer />
       <Suspense fallback={loading()}>
       <Routes>
@@ -123,6 +126,7 @@ function AppRoutes() {
         </Route>
       </Routes>
       </Suspense>
+      </PageErrorBoundary>
     </RecordLauncherProvider>
   );
 }
@@ -132,13 +136,16 @@ export default function App() {
     <AppProvider>
       <BrowserRouter>
         <ConfirmProvider>
-          {/* The last resort, for a failure outside a page (the sidebar, the header): a message instead of a blank window. */}
-          <PageErrorBoundary resetKey="app">
-            <RecordingProvider>
+          {/* Above every error boundary: a part of the dashboard that fails to draw never ends a recording. */}
+          <RecordingProvider>
+            {/* The last resort, for a failure outside a page (the sidebar, the header): a message instead of a blank window. */}
+            <PageErrorBoundary resetKey="app">
               <AppRoutes />
+            </PageErrorBoundary>
+            <RecordingBannerArea>
               <RecordingBanner />
-            </RecordingProvider>
-          </PageErrorBoundary>
+            </RecordingBannerArea>
+          </RecordingProvider>
         </ConfirmProvider>
       </BrowserRouter>
     </AppProvider>

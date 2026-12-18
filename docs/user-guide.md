@@ -940,7 +940,12 @@ settings, or **Prepare meetings for review automatically** (below).
   well; headphones give the cleanest recording. In a browser only the microphone is
   recorded. Audio is saved as it arrives, about 115 MB an hour; what the page
   has not sent yet is lost if the page crashes, so the banner warns when the server stops
-  answering. In the desktop app the recording keeps going with the window closed, and the
+  answering. When the disk is nearly full (the server keeps 2 GB free), the audio waits in the
+  page and the banner asks you to free some space; it is saved once there is room again. The
+  page holds up to about half an hour of audio: before that runs out the recording stops and
+  goes on as **Stop and save**, still waiting for space, so nothing it holds is dropped. If
+  the server refuses the audio for good, the recording stops and the page tries to finish what
+  was saved and queue it for its transcript by itself; if it cannot, Finish on the Meetings page does the same. In the desktop app the recording keeps going with the window closed, and the
   computer stays awake. A recording whose page is gone is never cleaned up: it stays
   until you choose Finish or remove the meeting, and a new recording waits for that.
   Stay on one workspace while recording.

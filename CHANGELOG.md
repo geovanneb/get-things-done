@@ -8,6 +8,16 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A recording no longer ends when the disk is nearly full for a moment.** The server keeps 2 GB of disk free and
+  refused a block of audio below that; the page took the refusal as final, so a long meeting on a nearly full disk
+  could stop near its end, and had to be finished and transcribed by hand from the Meetings page. The audio now waits
+  in the page, the banner asks you to free some space (also while saving), and it is saved once there is room again;
+  before the page's half hour of audio runs out, the recording stops and goes on as **Stop and save**. When the server refuses a
+  recording for good, the page now tries to finish and queue what was saved, as **Stop and save** would. A part of the
+  dashboard that fails to draw, the recording banner included, no longer ends a recording or the menu bar's Stop.
+
 ## [1.3.0] - 2026-12-17
 
 **Better at telling speakers apart, and quicker to name them.** A new speaker model puts less speech under the wrong

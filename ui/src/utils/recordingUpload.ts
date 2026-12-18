@@ -10,7 +10,7 @@ export const BYTES_PER_SECOND = 32_000;
 /** Half a megabyte: under the server's limit for a block, and quick to send after an outage. */
 const MAX_BLOCK = 512 * 1024;
 /** What may wait in memory while the server cannot be reached: 30 minutes. After that, recording stops visibly. */
-const MAX_BACKLOG = 30 * 60 * BYTES_PER_SECOND;
+export const MAX_BACKLOG = 30 * 60 * BYTES_PER_SECOND;
 
 /** The server's answer: stored up to `offset`; try again later; or a refusal, with where it stands if it knows. */
 export type SendResult = { ok: true; offset: number } | { ok: false; retry: true } | { ok: false; retry: false; message: string; offset?: number };
@@ -40,6 +40,36 @@ export function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>, ms: nu
     const clear = startTimer(ms, () => { controller.abort(); reject(new Error('The server did not answer in time')); });
     run(controller.signal).then((value) => { clear(); resolve(value); }, (err: unknown) => { clear(); reject(err); });
   });
+}
+
+/**
+ * Whether a refusal from the server is for a moment, so the audio waits in the page and is sent again: a restart or a
+ * crash (5xx), too many requests (429), and a disk that is nearly full (507). The free space of a nearly full disk
+ * moves by gigabytes (the system's swap and snapshots share it), and an hour of audio is about 115 MB: one refusal must
+ * not end a meeting's recording. Everything else is final.
+ */
+export function mayRetry(status: number): boolean {
+  return status >= 500 || status === 429;
+}
+
+/** How long sealing what was saved of a recording that stopped may take. */
+export const KEEP_DEADLINE_MS = 15_000;
+
+/**
+ * A recording that stopped on its own (the server refused its audio for good): seals what the server stored, at
+ * `saved` bytes, and queues the meeting, as Stop and save would have. A block the server stored after the last reply to
+ * the page counts too. False when it could not: the meeting then waits on the Meetings page, where Finish does the same.
+ */
+export async function keepSaved(saved: number, finish: (offset: number, signal: AbortSignal) => Promise<FinishResult>, startTimer: StartTimer = realTimer): Promise<boolean> {
+  if (saved <= 0) return false;
+  let offset = saved;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await withDeadline((signal) => finish(offset, signal), KEEP_DEADLINE_MS, startTimer).catch(() => null);
+    if (result?.ok) return true;
+    if (!result || result.retry || result.offset === undefined || result.offset <= offset) return false;
+    offset = result.offset;
+  }
+  return false;
 }
 
 /**
