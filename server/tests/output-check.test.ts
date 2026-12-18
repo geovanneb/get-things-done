@@ -110,7 +110,11 @@ test('a PDF that is only a header, cut short or without an end is reported as da
   await ws.file('deliverables/cut.pdf', MINI_PDF.slice(0, 120));
   await ws.file('deliverables/noend.pdf', MINI_PDF.replace('%%EOF', ''));
   await ws.file('deliverables/noxref.pdf', MINI_PDF.replace('startxref', 'nothing').replace('\nxref\n', '\n'));
+  await ws.file('deliverables/nooffset.pdf', MINI_PDF.replace('startxref\n120\n', 'startxref\n'));
+  await ws.file('deliverables/glued.pdf', MINI_PDF.replace('startxref\n120', 'xstartxref\n120'));
   await ws.file('deliverables/trailing.pdf', MINI_PDF + '\n'.repeat(200));
+  await ws.file('deliverables/crlf.pdf', MINI_PDF.replace(/\n/g, '\r\n'));
+  await ws.file('deliverables/cr.pdf', MINI_PDF.replace(/\n/g, '\r'));
   await ws.file('executions/2026-12-01.md', 'log');
   await ws.write({ deliverables: [
     { id: 'DEL-01', status: 'complete', format: 'pdf', file_path: rel('header.pdf') },
@@ -118,6 +122,10 @@ test('a PDF that is only a header, cut short or without an end is reported as da
     { id: 'DEL-03', status: 'complete', format: 'pdf', file_path: rel('noend.pdf') },
     { id: 'DEL-04', status: 'complete', format: 'pdf', file_path: rel('noxref.pdf') },
     { id: 'DEL-05', status: 'complete', format: 'pdf', file_path: rel('trailing.pdf') },
+    { id: 'DEL-06', status: 'complete', format: 'pdf', file_path: rel('nooffset.pdf') },
+    { id: 'DEL-07', status: 'complete', format: 'pdf', file_path: rel('glued.pdf') },
+    { id: 'DEL-08', status: 'complete', format: 'pdf', file_path: rel('crlf.pdf') },
+    { id: 'DEL-09', status: 'complete', format: 'pdf', file_path: rel('cr.pdf') },
   ] });
   const r = await checkTaskOutputs('TASK-2026-0001');
   assert.deepEqual(r.findings.map((f) => [('deliverable' in f) ? f.deliverable : '', f.code]), [
@@ -125,7 +133,9 @@ test('a PDF that is only a header, cut short or without an end is reported as da
     ['DEL-02', 'pdf_damaged'],
     ['DEL-03', 'pdf_damaged'],
     ['DEL-04', 'pdf_damaged'],
-  ], 'a few blank lines after %%EOF are fine');
+    ['DEL-06', 'pdf_damaged'],
+    ['DEL-07', 'pdf_damaged'],
+  ], 'a few blank lines after %%EOF, CRLF and CR line ends are fine');
 });
 
 test('a linked deliverables folder or file is not followed', { skip: process.platform === 'win32' }, async (t) => {

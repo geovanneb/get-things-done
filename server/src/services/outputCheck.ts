@@ -28,6 +28,7 @@ const PDF = Buffer.from('%PDF-');
  * followed by at most a line break; some writers add a little padding, so a short window is enough.
  */
 const PDF_TAIL_BYTES = 2048;
+const PDF_TRAILER = /(?:^|[\r\n])startxref[ \t]*(?:\r\n|\r|\n)[ \t]*\d+[ \t]*(?:\r\n|\r|\n)[ \t]*%%EOF\s*$/;
 /** How much of the end of a ZIP is read to find its central directory's entry names (a few entries are enough). */
 const TAIL_BYTES = 64 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
@@ -183,9 +184,8 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
       // A basic structure check, not a parse: the trailer every complete PDF ends with. It catches a file that is only
       // a header or was cut short; it cannot tell whether the pages show the intended content.
       const tail = (await read(handle, Math.max(0, stat.size - PDF_TAIL_BYTES), Math.min(stat.size, PDF_TAIL_BYTES))).toString('latin1');
-      const end = tail.lastIndexOf('%%EOF');
-      const complete = end >= 0 && tail.slice(end + 5).trim() === '' && tail.lastIndexOf('startxref', end) >= 0;
-      return complete ? [] : [{ code: 'pdf_damaged', deliverable }];
+      // The last thing in the file: `startxref` on its own line, the cross-reference offset, then `%%EOF`.
+      return PDF_TRAILER.test(tail) ? [] : [{ code: 'pdf_damaged', deliverable }];
     }
     if (TEXT_FORMATS.has(format)) {
       const text = (await read(handle, 0, Math.min(stat.size, 4096))).toString('utf-8');
