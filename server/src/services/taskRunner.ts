@@ -165,6 +165,13 @@ function isoText(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+/** A timestamp as one spelling of its moment (ISO with milliseconds, UTC); '' when it is not one. */
+function isoMoment(v: unknown): string {
+  const text = isoText(v);
+  const ms = text ? Date.parse(text) : Number.NaN;
+  return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
+}
+
 /** Fields that hold a timestamp: written quoted or unquoted, a text and a date with the same moment are the same. */
 const TIMESTAMP_KEYS = new Set(['created_at', 'updated_at', 'start_date', 'due_date', 'done_date', 'requested_at', 'addressed_at', 'since', 'follow_up', 'set_at']);
 
@@ -195,13 +202,13 @@ function requestKey(raw: unknown): { key: string; id: string; requestId: string;
   const str = (k: string) => (typeof r[k] === 'string' && (r[k] as string).trim() ? r[k] as string : null);
   const id = str('id');
   const requestId = str('request_id');
-  const requestedAt = isoText(r['requested_at']) || null;
+  const requestedAt = isoMoment(r['requested_at']) || null;
   const feedback = str('feedback');
   const status = r['status'];
   if (!id || !requestId || !requestedAt || !feedback || Number.isNaN(Date.parse(requestedAt))) return null;
   if (status !== 'open' && status !== 'addressed') return null;
   const addressedRaw = r['addressed_at'];
-  const addressedAt = isoText(addressedRaw);
+  const addressedAt = isoMoment(addressedRaw);
   if (status === 'addressed' && (!addressedAt || Number.isNaN(Date.parse(addressedAt)))) return null;
   if (status === 'open' && addressedRaw !== undefined) return null;
   const key = JSON.stringify([id, requestId, requestedAt, sha256(feedback), status, status === 'addressed' ? addressedAt : '']);
