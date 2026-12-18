@@ -58,7 +58,7 @@ export function notEligibleKey(code: string | undefined): PlainMessageKey {
 }
 
 const FAILED = new Set(['shutdown', 'timeout', 'max_turns', 'plan_limit', 'sign_in', 'api_key', 'not_trusted', 'did_not_finish', 'cleanup_uncertain', 'launch_failed']);
-const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside', 'file_old', 'no_new_log', 'output_check', 'writes_refused', 'verify_failed']);
+const INCOMPLETE = new Set(['not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside', 'file_old', 'no_new_log', 'output_check', 'writes_refused', 'command_refused', 'verify_failed']);
 
 /** How a run ended, from its status and reason code. */
 export function reasonKey(status: TaskRunStatus, reason: string | undefined): PlainMessageKey {

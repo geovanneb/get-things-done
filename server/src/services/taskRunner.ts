@@ -448,9 +448,16 @@ export class TaskRunService {
   private async verify(current: Going, outcome: RunOutcome): Promise<Pick<TaskRun, 'status' | 'reason' | 'findings'>> {
     const incomplete = (reason: TaskRunReason, findings: TaskRunFinding[] = []) => ({ status: 'incomplete' as const, reason, findings });
     const ws = current.workspace;
-    const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
+    const reported = outcome.result?.permission_denials;
+    const denials: unknown[] = Array.isArray(reported) ? reported : [];
     if (denials.some((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name'])))) {
       return incomplete('writes_refused');
+    }
+    // Any other refused step (a command such as a converter or a script, another tool, a refusal in a shape it does not
+    // know) also keeps the run from success: the files may look done without the step the work needed. Conservative on
+    // purpose; the refused step itself is never kept or shown.
+    if (denials.length > 0 || (reported !== undefined && reported !== null && !Array.isArray(reported))) {
+      return incomplete('command_refused');
     }
     const taskDir = path.join(ws, 'tasks', 'active', current.id);
     const file = await workspaceEntry(ws, path.join(taskDir, 'task.md'));

@@ -3877,6 +3877,7 @@ export default {
   "taskRun.incomplete.no_new_log": "A execução terminou sem escrever o registro.",
   "taskRun.incomplete.output_check": "A execução terminou, mas a verificação encontrou problemas. Veja a verificação abaixo.",
   "taskRun.incomplete.writes_refused": "A execução terminou, mas as regras do espaço de trabalho recusaram algumas gravações de arquivos, então pode faltar trabalho.",
+  "taskRun.incomplete.command_refused": "A execução terminou, mas o assistente não pôde fazer uma etapa de que precisava (as regras do espaço de trabalho a recusaram), então o trabalho pode estar faltando ou incompleto.",
   "taskRun.incomplete.verify_failed": "A execução terminou, mas o trabalho não pôde ser conferido. Abra a tarefa para ver o que há.",
   "taskRun.no.windows": "A execução de tarefas em segundo plano ainda não está disponível no Windows.",
   "taskRun.no.not_found": "Esta tarefa não está na lista de ativas.",

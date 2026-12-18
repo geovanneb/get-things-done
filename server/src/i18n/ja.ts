@@ -3874,6 +3874,7 @@ export default {
   "taskRun.incomplete.no_new_log": "実行は終わりましたが、実行ログが書かれていません。",
   "taskRun.incomplete.output_check": "実行は終わりましたが、成果物チェックで問題が見つかりました。下のチェックを確認してください。",
   "taskRun.incomplete.writes_refused": "実行は終わりましたが、ワークスペースのルールで一部のファイル書き込みが拒否されたため、作業が欠けている可能性があります。",
+  "taskRun.incomplete.command_refused": "実行は終わりましたが、必要な手順の一部をアシスタントが実行できませんでした（ワークスペースのルールで拒否されました）。成果物が欠けているか、未完成の可能性があります。",
   "taskRun.incomplete.verify_failed": "実行は終わりましたが、作業内容を確認できませんでした。タスクを開いて中身を確認してください。",
   "taskRun.no.windows": "タスクのバックグラウンド実行はWindowsではまだ使えません。",
   "taskRun.no.not_found": "このタスクはアクティブな一覧にありません。",

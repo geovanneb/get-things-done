@@ -3876,6 +3876,7 @@ export const en = {
   "taskRun.incomplete.no_new_log": "The run ended without writing its run log.",
   "taskRun.incomplete.output_check": "The run ended, but the output check found problems. See the check below.",
   "taskRun.incomplete.writes_refused": "The run ended, but the workspace rules refused some of its file writes, so the work may be missing.",
+  "taskRun.incomplete.command_refused": "The run ended, but the assistant was not allowed to run a step it needed (the workspace rules refused it), so the work may be missing or unfinished.",
   "taskRun.incomplete.verify_failed": "The run ended, but its work could not be checked. Open the task to see what is there.",
   "taskRun.no.windows": "Background runs of tasks are not available on Windows yet.",
   "taskRun.no.not_found": "This task is not in the active list.",

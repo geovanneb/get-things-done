@@ -180,6 +180,39 @@ test('a clean exit without the work is "incomplete", never success', posix, asyn
   assert.equal((await service2.get(ID))?.reason, 'writes_refused');
 });
 
+test('a refused command, or any other refused step, keeps a run from success even when the files look done', posix, async (t) => {
+  // Bash (a converter, a script), an unknown tool, a refusal in a shape it does not know, and a refusal field that is
+  // not a list: each ends the run as incomplete with command_refused. Nothing of the refused step is kept or shown.
+  const denials: unknown[] = [
+    [{ tool_name: 'Bash', tool_input: { command: 'weasyprint report.html report.pdf' } }],
+    [{ tool_name: 'SomeNewTool' }],
+    ['refused'],
+    { tool_name: 'Bash' },
+  ];
+  for (const permission_denials of denials) {
+    const ws = await workspace(t);
+    const fake = fakeAdapter();
+    const service = new TaskRunService(fake.adapter);
+    await service.start(ID, await seen(fake));
+    await doTheWork(ws);
+    fake.runs[0]!.done({ ...success, result: { ...success.result!, permission_denials: permission_denials as never } });
+    assert.ok(await idle());
+    const run = await service.get(ID);
+    assert.equal(run?.status, 'incomplete', JSON.stringify(permission_denials));
+    assert.equal(run?.reason, 'command_refused', JSON.stringify(permission_denials));
+    assert.ok(!JSON.stringify(run).includes('weasyprint'), 'the refused command is never kept');
+  }
+  // A refused write still says so in its own words.
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  await doTheWork(ws);
+  fake.runs[0]!.done({ ...success, result: { ...success.result!, permission_denials: [{ tool_name: 'Bash' }, { tool_name: 'Edit' }] } });
+  assert.ok(await idle());
+  assert.equal((await service.get(ID))?.reason, 'writes_refused');
+});
+
 test('one slot: a task run refuses while an analysis goes, and an analysis asked for during a task run waits for it', posix, async (t) => {
   const ws = await workspace(t);
   const cu = path.join(ws, 'context-updates', 'CU-2026-0001');
