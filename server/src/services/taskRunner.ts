@@ -99,6 +99,8 @@ interface Going {
   steps: TaskRunStep[];
   /** Per deliverable: when a confirmed save of its file was last seen during this run (#585 part 6b). */
   observed: Record<string, string>;
+  /** File checks going for confirmed writes: at most MAX_INSPECTIONS; more are dropped, never queued. */
+  inspecting: number;
   stepCount: number;
   lastStepAt: string | null;
   heartbeat: NodeJS.Timeout | null;
@@ -318,6 +320,9 @@ async function taskRunElsewhere(ws: string): Promise<string | null> {
   return null;
 }
 
+/** At most this many file checks for confirmed writes at once per run; more are dropped (never queued). */
+export const MAX_INSPECTIONS = 8;
+
 /**
  * The one deliverable a file name belongs to: its name starts with exactly one of the task's deliverable ids followed by
  * `_`, `-` or `.` (any case). Two matches (DEL-01 and DEL-01-A for `DEL-01-A.md`) or none: no deliverable.
@@ -335,6 +340,8 @@ export function deliverableForName(name: string, ids: string[]): string | null {
  */
 export async function confirmedDeliverable(ws: string, taskId: string, target: string, ids: string[]): Promise<string | null> {
   try {
+    // A parent step anywhere ("a/b/../x") could pass through a linked folder before it is folded away: refused as named.
+    if (target.split(/[\\/]/).some((part) => part === '..' || part === '.')) return null;
     const roots = [ws];
     try { roots.push(await fsp.realpath(ws)); } catch { /* the workspace path alone */ }
     let candidate: string | null = null;
@@ -346,7 +353,9 @@ export async function confirmedDeliverable(ws: string, taskId: string, target: s
     const folder = path.join(ws, 'tasks', 'active', topLevelName(taskId), 'deliverables');
     if (path.dirname(candidate) !== folder) return null;
     const full = await workspaceEntry(ws, candidate);
-    if (!(await fsp.lstat(full)).isFile()) return null;
+    const stat = await fsp.lstat(full);
+    // A hard link is another name for some other file: not this deliverable's own file.
+    if (!stat.isFile() || stat.nlink !== 1) return null;
     return deliverableForName(path.basename(candidate), ids);
   } catch {
     return null;
@@ -567,7 +576,7 @@ export class TaskRunService {
     const current: Going = {
       workspace: ws, id: name, ownerId: '', snapshot: { kind: 'first', rows: [], started_at: now },
       run: { task_id: name, run_id: runId, status: 'starting', started_at: now, ended_at: null, heartbeat_at: now, pid: null },
-      handle: null, stopRequested: null, steps: [], observed: {}, stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
+      handle: null, stopRequested: null, steps: [], observed: {}, inspecting: 0, stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
     };
     going = current;
     localTaskRuns.set(localKey(ws, name), runId);
@@ -891,11 +900,12 @@ export class TaskRunService {
 
   /** A write the tool reported done: tie it to a deliverable only once its file checks out (confirmedDeliverable). */
   private onWrite(current: Going, target: string): void {
-    if (going !== current || current.run.status !== 'running') return;
+    if (going !== current || current.run.status !== 'running' || current.inspecting >= MAX_INSPECTIONS) return;
+    current.inspecting += 1;
     void confirmedDeliverable(current.workspace, current.id, target, current.snapshot.rows.map((r) => r.id)).then((id) => {
       if (!id || going !== current || current.run.status !== 'running') return;
       current.observed = { ...current.observed, [id]: new Date().toISOString() };
-    });
+    }).finally(() => { current.inspecting -= 1; });
   }
 
   /** Stop: only the run the page saw (`runId`). Before launch it never launches; after, its whole tree is ended. */

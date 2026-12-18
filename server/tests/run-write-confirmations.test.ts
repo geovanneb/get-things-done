@@ -39,21 +39,46 @@ test('a result with no call, a call heard twice, a read and a call with no resul
   assert.deepEqual(p.feed(result('a', {}, 'other-parent')), []);
 });
 
-test('calls and results pair within their parent; the pending list stays bounded', () => {
-  const p = new WritePairing(2);
+test('calls and results pair within their parent; a malformed parent is ignored, never merged into the main scope', () => {
+  const p = new WritePairing();
   p.feed(call('same', 'Write', { file_path: 'x/main.md' }));
   p.feed(call('same', 'Write', { file_path: 'x/sub.md' }, 'agent-1'));
   assert.deepEqual(p.feed(result('same', {}, 'agent-1')), ['x/sub.md']);
   assert.deepEqual(p.feed(result('same')), ['x/main.md']);
-  p.feed(call('1', 'Write', { file_path: 'x/1.md' }));
-  p.feed(call('2', 'Write', { file_path: 'x/2.md' }));
-  p.feed(call('3', 'Write', { file_path: 'x/3.md' }));
-  assert.deepEqual(p.feed(result('1')), [], 'the oldest was dropped');
+  const q = new WritePairing();
+  q.feed(call('m', 'Write', { file_path: 'x/m.md' }));
+  assert.deepEqual(q.feed({ ...result('m'), parent_tool_use_id: 42 }), [], 'a parent that is not an id');
+  assert.deepEqual(q.feed({ ...result('m'), parent_tool_use_id: 'p'.repeat(300) }), [], 'an oversized parent');
+  assert.deepEqual(q.feed(result('m')), ['x/m.md'], 'the real result still pairs');
 });
 
-test('targets with control characters or no text are never kept', () => {
-  assert.deepEqual(writeCallsFromMessage(call('a', 'Write', { file_path: 'x/‮a.md' })), []);
-  assert.deepEqual(writeCallsFromMessage(call('a', 'Write', { file_path: '  ' })), []);
+test('an id shared with another tool, a replayed result and an id reused after its result confirm nothing', () => {
+  const p = new WritePairing();
+  p.feed(call('a', 'Write', { file_path: 'x/a.md' }));
+  p.feed(call('a', 'Read', { file_path: 'x/other.md' }));
+  assert.deepEqual(p.feed(result('a')), [], 'the success could be the read\'s');
+  p.feed(call('b', 'Write', { file_path: 'x/b.md' }));
+  assert.deepEqual(p.feed(result('b')), ['x/b.md']);
+  assert.deepEqual(p.feed(result('b')), [], 'a replayed result');
+  p.feed(call('b', 'Write', { file_path: 'x/b2.md' }));
+  assert.deepEqual(p.feed(result('b')), [], 'an id reused after its result');
+});
+
+test('past its id limit the pairing confirms nothing more for the run', () => {
+  const p = new WritePairing(3);
+  for (const id of ['1', '2', '3']) p.feed(call(id, 'Write', { file_path: `x/${id}.md` }));
+  p.feed(call('4', 'Read', { file_path: 'x/4.md' }));
+  assert.deepEqual(p.feed(result('1')), []);
+  p.feed(call('5', 'Write', { file_path: 'x/5.md' }));
+  assert.deepEqual(p.feed(result('5')), []);
+});
+
+test('targets with control characters or no text are never kept as targets, but their ids still block pairing', () => {
+  assert.deepEqual(writeCallsFromMessage(call('a', 'Write', { file_path: 'x/\u202ea.md' })).map((c) => c.target), [null]);
+  assert.deepEqual(writeCallsFromMessage(call('a', 'Write', { file_path: '  ' })).map((c) => c.target), [null]);
+  const p = new WritePairing();
+  p.feed(call('u', 'Write', { file_path: 'x/\u202eu.md' }));
+  assert.deepEqual(p.feed(result('u')), []);
   assert.deepEqual(toolResultsFromMessage({ type: 'assistant', message: { content: [] } }), []);
 });
 
@@ -87,6 +112,15 @@ test('a confirmed write counts only for a regular file directly in the task\'s d
   assert.equal(await confirmedDeliverable(ws, id, path.join(dir, 'DEL-01_missing.md'), ids), null, 'not there');
   assert.equal(await confirmedDeliverable(ws, id, path.join(outside, 'DEL-01_c.md'), ids), null, 'outside the workspace');
   assert.equal(await confirmedDeliverable(ws, id, `tasks/active/${id}/deliverables/../../../../x/DEL-01_a.md`, ids), null, 'traversal');
+  // A parent step through a linked folder ("jump/..") would land on the real file while the write went elsewhere.
+  await fsp.mkdir(path.join(outside, 'deep'), { recursive: true });
+  await fsp.symlink(path.join(outside, 'deep'), path.join(dir, 'jump'), 'dir');
+  assert.equal(await confirmedDeliverable(ws, id, path.join(dir, 'jump') + '/../DEL-01_a.md', ids), null, 'a parent step');
+  assert.equal(await confirmedDeliverable(ws, id, `tasks/active/${id}/deliverables/./DEL-01_a.md`, ids), null, 'a dot step');
+  // A hard link is another name for a file: never a deliverable's own.
+  await fsp.link(path.join(dir, 'DEL-01_a.md'), path.join(dir, 'DEL-02_alias.md'));
+  assert.equal(await confirmedDeliverable(ws, id, path.join(dir, 'DEL-02_alias.md'), ['DEL-01', 'DEL-02']), null, 'a hard link');
+  assert.equal(await confirmedDeliverable(ws, id, path.join(dir, 'DEL-01_a.md'), ids), null, 'nor its other name');
   await fsp.rm(path.join(ws, 'tasks', 'active', id, 'deliverables'), { recursive: true });
   await fsp.mkdir(path.join(ws, 'tasks', 'active', id), { recursive: true });
   await fsp.symlink(outside, path.join(ws, 'tasks', 'active', id, 'deliverables'), 'dir');

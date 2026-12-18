@@ -230,8 +230,8 @@ const KILL_GRACE_MS = 3_000;
 const STDERR_KEEP = 4096;
 const MAX_LINE = 1024 * 1024;
 const MAX_HEARD = 500;
-/** File writes waiting for their result: the last few only. */
-const MAX_PENDING_WRITES = 200;
+/** Tool call ids remembered per run for pairing writes with results; past this, no more saves are confirmed. */
+const MAX_CALL_IDS = 2000;
 
 /** Variables that would make Claude Code use an API account or another provider instead of the user's plan. */
 export const BILLING_OVERRIDES = [
@@ -575,7 +575,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     // Tool calls already heard, by id: the last MAX_HEARD only, so a long run stays small.
     const heard = new Set<string>();
     // File writes waiting for their result (#585 part 6b).
-    const writes = new WritePairing(MAX_PENDING_WRITES);
+    const writes = new WritePairing(MAX_CALL_IDS);
 
     const stop = (reason: StopReason): Promise<void> => {
       stopped ??= reason;

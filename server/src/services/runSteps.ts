@@ -114,32 +114,39 @@ export function stepsFromMessage(message: Record<string, unknown>, roots: string
 /** Tools that write a file, and the input that names it. */
 const WRITE_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
 
-/** Calls and results are paired within one parent (a sub-agent's calls have their own ids). */
-function scope(message: Record<string, unknown>): string {
+/**
+ * Calls and results are paired within one parent (a sub-agent's calls have their own ids): '' for the main agent, the
+ * parent's id, or null when the field is there but not a usable id (that message is then ignored, never merged).
+ */
+function scope(message: Record<string, unknown>): string | null {
   const parent = message['parent_tool_use_id'];
-  return typeof parent === 'string' && parent.length <= 200 ? parent : '';
+  if (parent === undefined || parent === null) return '';
+  return typeof parent === 'string' && parent.length > 0 && parent.length <= 200 && !UNSAFE.test(parent) ? parent : null;
 }
 
+const usableId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200 && !UNSAFE.test(id);
+
 /**
- * The file writes asked for in one assistant message: their call id (with its scope) and the target as the agent named
- * it. Kept on the server only, to check after a confirmed result (#585 part 6b); never shown.
+ * Every tool call in one assistant message: its id (with its scope) and, for a file write, the target as the agent named
+ * it (null for any other tool, or a write whose target is not usable). Kept on the server only (#585 part 6b).
  */
-export function writeCallsFromMessage(message: Record<string, unknown>): { key: string; target: string }[] {
+export function writeCallsFromMessage(message: Record<string, unknown>): { key: string; target: string | null }[] {
   if (message['type'] !== 'assistant') return [];
+  const sc = scope(message);
+  if (sc === null) return [];
   const inner = message['message'];
   const content = typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>)['content'] : undefined;
   if (!Array.isArray(content)) return [];
-  const out: { key: string; target: string }[] = [];
+  const out: { key: string; target: string | null }[] = [];
   for (const block of content as unknown[]) {
     if (typeof block !== 'object' || block === null) continue;
     const b = block as Record<string, unknown>;
-    if (b['type'] !== 'tool_use' || typeof b['id'] !== 'string' || b['id'].length > 200 || typeof b['name'] !== 'string') continue;
-    const field = WRITE_TOOLS[b['name']];
-    if (!field) continue;
+    if (b['type'] !== 'tool_use' || !usableId(b['id'])) continue;
+    const field = typeof b['name'] === 'string' ? WRITE_TOOLS[b['name']] : undefined;
     const input = typeof b['input'] === 'object' && b['input'] !== null ? b['input'] as Record<string, unknown> : {};
-    const target = input[field];
-    if (typeof target !== 'string' || !target.trim() || target.length > 4096 || UNSAFE.test(target)) continue;
-    out.push({ key: `${scope(message)}\n${b['id']}`, target });
+    const raw = field ? input[field] : undefined;
+    const target = typeof raw === 'string' && raw.trim() && raw.length <= 4096 && !UNSAFE.test(raw) ? raw : null;
+    out.push({ key: `${sc}\n${b['id']}`, target });
   }
   return out;
 }
@@ -150,6 +157,8 @@ export function writeCallsFromMessage(message: Record<string, unknown>): { key: 
  */
 export function toolResultsFromMessage(message: Record<string, unknown>): { key: string; ok: boolean }[] {
   if (message['type'] !== 'user') return [];
+  const sc = scope(message);
+  if (sc === null) return [];
   const inner = message['message'];
   const content = typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>)['content'] : undefined;
   if (!Array.isArray(content)) return [];
@@ -157,32 +166,38 @@ export function toolResultsFromMessage(message: Record<string, unknown>): { key:
   for (const block of content as unknown[]) {
     if (typeof block !== 'object' || block === null) continue;
     const b = block as Record<string, unknown>;
-    if (b['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string' || b['tool_use_id'].length > 200) continue;
+    if (b['type'] !== 'tool_result' || !usableId(b['tool_use_id'])) continue;
     const flag = b['is_error'];
-    out.push({ key: `${scope(message)}\n${b['tool_use_id']}`, ok: flag === undefined || flag === false });
+    out.push({ key: `${sc}\n${b['tool_use_id']}`, ok: flag === undefined || flag === false });
   }
   return out;
 }
 
 /**
  * Pairs file-write calls with their results within one run (#585 part 6b). `feed` takes each stream-json message and
- * returns the targets of writes whose result just said success. A call id seen twice is never trusted; a result with no
- * call, an error result or one with a malformed flag confirms nothing; nothing is inferred from silence.
+ * returns the targets of writes whose one result just said success. Every call id is remembered for the whole run:
+ * an id seen twice (another tool, a reuse after its result) is never trusted, and a second result for an id confirms
+ * nothing. A result with no call, an error or a malformed flag confirms nothing; nothing is inferred from silence. Once
+ * more than `max` ids were seen, it confirms nothing more for this run (bounded memory, never a guess).
  */
 export class WritePairing {
-  private readonly pending = new Map<string, string | null>();
-  constructor(private readonly max = 200) {}
+  /** Call id → the write target while it waits; null when it is not (or no longer) a trustworthy write. */
+  private readonly calls = new Map<string, string | null>();
+  private full = false;
+  constructor(private readonly max = 2000) {}
 
   feed(message: Record<string, unknown>): string[] {
+    if (this.full) return [];
     for (const { key, target } of writeCallsFromMessage(message)) {
-      this.pending.set(key, this.pending.has(key) ? null : target);
-      if (this.pending.size > this.max) this.pending.delete(this.pending.keys().next().value!);
+      this.calls.set(key, this.calls.has(key) ? null : target);
+      if (this.calls.size > this.max) { this.full = true; this.calls.clear(); return []; }
     }
     const confirmed: string[] = [];
     for (const { key, ok } of toolResultsFromMessage(message)) {
-      if (!this.pending.has(key)) continue;
-      const target = this.pending.get(key);
-      this.pending.delete(key);
+      if (!this.calls.has(key)) continue;
+      const target = this.calls.get(key);
+      // Used up: a replayed result, or the same id called again, confirms nothing.
+      this.calls.set(key, null);
       if (ok && target) confirmed.push(target);
     }
     return confirmed;
