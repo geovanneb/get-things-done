@@ -285,6 +285,14 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     assert.match(await fsp.readFile(file, 'utf-8'), /addressed_at: 2026-06-31T12:00:00Z$/m, 'the test writes it unquoted');
   }, { change_requests: [before, OPEN] });
   assert.equal(unquotedBad.run?.status, 'incomplete', `unquoted impossible date: ${JSON.stringify(unquotedBad.run)}`);
+  for (const [label, value, extra] of [['one-digit month', '2026-6-31T12:00:00Z', {}], ['same text elsewhere', '2026-06-31T12:00:00Z', { note: '2026-06-31T12:00:00Z' }]] as const) {
+    const masked = await runWith(t, async (ws) => {
+      await rework(ws, { requests: [{ ...before, addressed_at: 'PLACEHOLDER' }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] });
+      const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+      await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/(['"]?)PLACEHOLDER\1/, value));
+    }, { change_requests: [before, OPEN], ...extra });
+    assert.equal(masked.run?.status, 'incomplete', `${label}: ${JSON.stringify(masked.run)}`);
+  }
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.

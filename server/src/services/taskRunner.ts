@@ -1,3 +1,5 @@
+import matter from 'gray-matter';
+import yaml from 'js-yaml';
 import * as fsp from 'fs/promises';
 import { constants as fsConstants } from 'fs';
 import * as path from 'path';
@@ -180,17 +182,16 @@ function isoMoment(v: unknown): string {
   return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
 }
 
-/**
- * Date-like values written in a task file's frontmatter that are not real calendar dates (June 31, hour 25), read from
- * the raw text: the YAML parser rolls them over to a real date (June 31 → July 1) before any parsed check sees them.
- */
-function impossibleDates(text: string): Set<string> {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-  const out = new Set<string>();
-  for (const m of front.matchAll(/(?:^|[\s:[,-])['"]?(\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?)?)['"]?(?=\s*(?:$|[,\]#]))/gm)) {
-    if (!isoMoment(m[1]!)) out.add(m[1]!);
+/** A task file's frontmatter read with YAML's core schema (no dates: timestamps stay their text) and its body. */
+function rawTask(text: string): { data: Record<string, unknown>; content: string } | null {
+  try {
+    const parsed = matter(text, { engines: { yaml: (str: string) => yaml.safeLoad(str, { schema: yaml.CORE_SCHEMA }) as object } });
+    const data = parsed.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    return { data: data as Record<string, unknown>, content: parsed.content };
+  } catch {
+    return null;
   }
-  return out;
 }
 
 /** Fields that hold a timestamp: written quoted or unquoted, a text and a date with the same moment are the same. */
@@ -727,16 +728,19 @@ export class TaskRunService {
 
   /** The task file now, compared with the copy kept before the run: only the fields an update may change differ. */
   private async taskFileOnlyUpdated(current: Going, rework: ReworkSnapshot): Promise<boolean> {
-    const { parseMarkdown } = await import('../utils/markdown');
     const kept = path.join(current.workspace, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id, 'task.md');
     const before = await ownFile(current.workspace, kept, REWORK_MAX_BYTES);
     const after = await ownFile(current.workspace, path.join(current.workspace, 'tasks', 'active', current.id, 'task.md'), REWORK_MAX_BYTES);
     if (!before || !after || sha256(before) !== rework.task_sha) return false;
-    // An impossible date written into the file (in any field, quoted or not) that the kept copy did not have.
-    const hadBefore = impossibleDates(before.toString('utf-8'));
-    for (const bad of impossibleDates(after.toString('utf-8'))) if (!hadBefore.has(bad)) return false;
-    const was = parseMarkdown(before.toString('utf-8'));
-    const is = parseMarkdown(after.toString('utf-8'));
+    // Read for this comparison with YAML's core schema: no value is turned into a date, so an impossible date (June
+    // 31, a one-digit month) stays the text written instead of rolling over to a real date. Timestamp fields are then
+    // compared by their moment only when they are real dates (isoMoment), otherwise as written.
+    const was = rawTask(before.toString('utf-8'));
+    const is = rawTask(after.toString('utf-8'));
+    if (!was || !is) return false;
+    // The open request, now addressed, must carry a real moment.
+    const openNow = (Array.isArray(is.data['change_requests']) ? is.data['change_requests'] : [])[rework.open] as Record<string, unknown> | undefined;
+    if (!openNow || !isoMoment(openNow['addressed_at'])) return false;
     if (was.content.trimEnd() !== is.content.trimEnd()) return false;
     const strip = (raw: Record<string, unknown>) => {
       const d: Record<string, unknown> = { ...raw };
