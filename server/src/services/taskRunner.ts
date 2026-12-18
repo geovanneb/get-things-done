@@ -646,7 +646,7 @@ export class TaskRunService {
     // Exactly one new entry, and it is the run's log: anything else added to the folder is not an update's work.
     const added = logs.filter((l) => !was.has(l.name));
     if (!added.length) return incomplete('no_new_log');
-    if (added.length !== 1) return incomplete('logs_changed');
+    if (added.length !== 1) return incomplete('extra_log');
     const end = Date.now() + 5_000;
     const log = added[0]!;
     const at = Date.parse(logDate(log.name) ?? '');
@@ -679,8 +679,17 @@ export class TaskRunService {
     if (was.content.trimEnd() !== is.content.trimEnd()) return false;
     const strip = (raw: Record<string, unknown>) => {
       const d: Record<string, unknown> = { ...raw };
-      for (const k of ['status', 'updated_at', 'change_requests']) delete d[k];
-      if (raw['preferred_agent'] !== undefined && !('preferred_agent' in (was.data as object))) delete d['preferred_agent'];
+      for (const k of ['status', 'updated_at']) delete d[k];
+      // Every change request exactly as it was, every field; only the open one's status and addressed_at may change.
+      d['change_requests'] = (Array.isArray(raw['change_requests']) ? raw['change_requests'] : []).map((r, i) => {
+        if (i !== rework.open || !r || typeof r !== 'object') return r;
+        const { status: _s, addressed_at: _a, ...rest } = r as Record<string, unknown>;
+        void _s; void _a;
+        return rest;
+      });
+      // Naming the agent is allowed when none was named (missing, null or empty), as the task procedure asks.
+      const before = (was.data as Record<string, unknown>)['preferred_agent'];
+      if (before === undefined || before === null || before === '') delete d['preferred_agent'];
       d['deliverables'] = (Array.isArray(raw['deliverables']) ? raw['deliverables'] : []).map((row) => {
         const r = { ...(row as Record<string, unknown>) };
         delete r['status'];
@@ -700,8 +709,13 @@ export class TaskRunService {
     const file = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
     const names = await folderNames(ws, path.join(taskDir, 'deliverables'));
     const logs = await logInventory(ws, path.join(taskDir, 'executions'));
-    if (!task || !file || !names || !logs) return null;
-    return sha256(Buffer.from(JSON.stringify([sha256(task), sha256(file), names, logs])));
+    // The kept copies of the previous version too: a success promises them.
+    const keptDir = path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id);
+    const keptFile = await ownFile(ws, path.join(keptDir, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
+    const keptTask = await ownFile(ws, path.join(keptDir, 'task.md'), REWORK_MAX_BYTES);
+    if (!task || !file || !names || !logs || !keptFile || !keptTask) return null;
+    if (sha256(keptFile) !== rework.output.sha || sha256(keptTask) !== rework.task_sha) return null;
+    return sha256(Buffer.from(JSON.stringify([sha256(task), sha256(file), names, logs, sha256(keptFile), sha256(keptTask)])));
   }
 
   private beat(current: Going): void {
@@ -781,12 +795,13 @@ export class TaskRunService {
     const revision = await taskRevision(current.workspace, current.id);
     // A rework says whether its kept copies are intact however it ended (stopped, failed or done): the page promises
     // the previous version only when they are.
-    const kept = current.snapshot.rework ? await this.keptIntact(current, current.snapshot.rework).catch(() => false) : undefined;
-    // The recorded revision belongs to the bytes that were checked; and a success never stands with its copy lost.
-    if (current.snapshot.rework && result.status === 'succeeded') {
-      if (!kept) result = { status: 'incomplete', reason: 'copy_lost' };
-      else if (await this.reworkSeal(current, current.snapshot.rework) !== current.reworkSeal) result = { status: 'incomplete', reason: 'changed_while_checking' };
+    // The recorded revision belongs to the bytes that were checked (the seal covers the task file and the kept copies).
+    if (current.snapshot.rework && result.status === 'succeeded' && await this.reworkSeal(current, current.snapshot.rework) !== current.reworkSeal) {
+      result = { status: 'incomplete', reason: 'changed_while_checking' };
     }
+    // Read last: whether the kept copies are intact, as recorded; a success never stands with its copy lost.
+    const kept = current.snapshot.rework ? await this.keptIntact(current, current.snapshot.rework).catch(() => false) : undefined;
+    if (current.snapshot.rework && result.status === 'succeeded' && !kept) result = { status: 'incomplete', reason: 'copy_lost' };
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
       refused: denials.length, refused_writes: refusedWrites, turns: typeof outcome.result?.num_turns === 'number' ? outcome.result.num_turns : null,

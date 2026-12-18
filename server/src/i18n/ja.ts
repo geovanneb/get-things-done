@@ -3833,6 +3833,7 @@ export default {
   "taskRun.incomplete.copy_lost": "更新中に、変更前の版のコピーが変更または削除されました。ファイルを手動で確認してください。",
   "taskRun.incomplete.task_edited": "更新でタスクの他の部分（本文や、更新で変えるべきでない項目）も変わりました。続ける前にタスクを確認してください。",
   "taskRun.incomplete.changed_while_checking": "結果を確認している間にファイルが変わったため、確認できません。ファイルとタスクを手で確認してください。",
+  "taskRun.incomplete.extra_log": "更新で実行ログのフォルダにファイルが2つ以上追加されました。バックグラウンドの更新はログを1つだけ書きます。フォルダを確認してください。",
   "taskRun.incomplete.logs_changed": "以前の実行ログが変更または削除されました。",
   "taskRun.incomplete.requests_open": "依頼が未対応のままです。続ける前に作業ログを確認してください。",
   "taskRun.incomplete.requests_changed": "変更依頼が、更新では変えないはずの形で変わっています。続ける前に確認してください。",

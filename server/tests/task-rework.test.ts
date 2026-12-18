@@ -240,16 +240,23 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     assert.equal(run?.status, 'incomplete', label);
     assert.equal(run?.reason, reason, `${label}: ${JSON.stringify(run)}`);
   }
+  // An earlier request's other fields count too.
+  const noted = await runWith(t, (ws) => rework(ws, { requests: [{ ...EARLIER, note: 'rewritten' }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), { change_requests: [{ ...EARLIER, note: 'original' }, OPEN] });
+  assert.equal(noted.run?.status, 'incomplete', 'an earlier request edited');
   // What an update may change: status, updated_at, the open request, and naming its agent when none was named.
-  const { run } = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }));
-  assert.equal(run?.status, 'succeeded', `naming the agent is allowed: ${JSON.stringify(run)}`);
+  for (const before of [undefined, null]) {
+    const { run } = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }), before === null ? { preferred_agent: null } : {});
+    assert.equal(run?.status, 'succeeded', `naming the agent is allowed (was ${before}): ${JSON.stringify(run)}`);
+  }
+  const named = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'another-agent' } }), { preferred_agent: 'executive-report-writer' });
+  assert.equal(named.run?.reason, 'task_edited', 'a named agent may not be changed');
 });
 
 test('a rework needs exactly one new entry in the run logs folder', posix, async (t) => {
   for (const [label, o] of [['two new logs', { secondLog: true }], ['a log and another file', { strayLogFile: true }]] as const) {
     const { run } = await runWith(t, (ws) => rework(ws, o));
     assert.equal(run?.status, 'incomplete', label);
-    assert.equal(run?.reason, 'logs_changed', `${label}: ${JSON.stringify(run)}`);
+    assert.equal(run?.reason, 'extra_log', `${label}: ${JSON.stringify(run)}`);
   }
 });
 
@@ -265,6 +272,23 @@ test('a rework that passed its check is checked again right before it is recorde
     const swapped = await runWith(t, (ws) => rework(ws));
     assert.equal(swapped.run?.status, 'incomplete', `file changed after the check: ${JSON.stringify(swapped.run)}`);
     assert.equal(swapped.run?.reason, 'changed_while_checking');
+    // The kept copy removed only after the last check (around the final seal): never recorded as a success.
+    let calls = 0;
+    TaskRunService.testHooks.afterVerdict = undefined;
+    const proto = TaskRunService.prototype as unknown as { reworkSeal: (...a: unknown[]) => Promise<string | null> };
+    const original = proto.reworkSeal;
+    proto.reworkSeal = async function (this: unknown, ...a: unknown[]) {
+      calls += 1;
+      if (calls === 3) await removeKept(process.env.ESB_WORKSPACE_PATH!);
+      return original.apply(this, a);
+    };
+    try {
+      const late = await runWith(t, (ws) => rework(ws));
+      assert.notEqual(late.run?.status, 'succeeded', `kept copy lost at the last moment: ${JSON.stringify(late.run)}`);
+      assert.equal(late.run?.kept, false, 'and the record says the copy is not intact');
+    } finally {
+      proto.reworkSeal = original;
+    }
   } finally {
     TaskRunService.testHooks.afterVerdict = undefined;
   }

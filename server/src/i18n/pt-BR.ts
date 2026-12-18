@@ -3836,6 +3836,7 @@ export default {
   "taskRun.incomplete.copy_lost": "A cópia da versão anterior foi alterada ou removida durante a atualização. Verifique o arquivo manualmente.",
   "taskRun.incomplete.task_edited": "A atualização também mudou outras partes da tarefa (o texto ou campos que uma atualização não deveria mudar). Confira a tarefa antes de continuar.",
   "taskRun.incomplete.changed_while_checking": "Os arquivos mudaram enquanto o resultado era conferido, então ele não pode ser confirmado. Confira o arquivo e a tarefa manualmente.",
+  "taskRun.incomplete.extra_log": "A atualização adicionou mais de um arquivo à pasta de registros. Uma atualização em segundo plano grava exatamente um registro: confira essa pasta.",
   "taskRun.incomplete.logs_changed": "Um registro de execução anterior foi alterado ou removido.",
   "taskRun.incomplete.requests_open": "O Claude deixou seu pedido em aberto. Veja o registro de trabalho antes de continuar.",
   "taskRun.incomplete.requests_changed": "Os pedidos de mudanças foram alterados de um jeito que uma atualização não deveria alterar. Verifique antes de continuar.",
