@@ -248,6 +248,10 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     const { run } = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }), before === null ? { preferred_agent: null } : {});
     assert.equal(run?.status, 'succeeded', `naming the agent is allowed (was ${before}): ${JSON.stringify(run)}`);
   }
+  const fromEmpty = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }), { preferred_agent: '' });
+  assert.equal(fromEmpty.run?.status, 'succeeded', `naming the agent where it was empty: ${JSON.stringify(fromEmpty.run)}`);
+  const nan = await runWith(t, (ws) => rework(ws, { data: { due_date: Number.NaN } }), { due_date: null });
+  assert.equal(nan.run?.reason, 'task_edited', 'a field changed to a number JSON cannot hold is still a change');
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.

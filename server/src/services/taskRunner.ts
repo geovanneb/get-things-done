@@ -171,6 +171,8 @@ function canonical(value: unknown): string {
   if (value && typeof value === 'object' && !(value instanceof Date)) {
     return `{${Object.keys(value as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(',')}}`;
   }
+  // Numbers JSON cannot hold (NaN, Infinity) keep their own text: never the same as null.
+  if (typeof value === 'number' && !Number.isFinite(value)) return `#${String(value)}`;
   return JSON.stringify(value instanceof Date ? value.toISOString() : value) ?? 'undefined';
 }
 
@@ -703,7 +705,7 @@ export class TaskRunService {
       // Naming the agent is allowed when none was named (missing, null or empty), as the task procedure asks.
       const before = (was.data as Record<string, unknown>)['preferred_agent'];
       const after = raw['preferred_agent'];
-      if ((before === undefined || before === null || before === '') && (after === undefined || after === null || (typeof after === 'string' && AGENT_NAME.test(after)))) {
+      if ((before === undefined || before === null || before === '') && (after === undefined || after === null || after === '' || (typeof after === 'string' && AGENT_NAME.test(after)))) {
         delete d['preferred_agent'];
       }
       d['deliverables'] = (Array.isArray(raw['deliverables']) ? raw['deliverables'] : []).map((row) => {
