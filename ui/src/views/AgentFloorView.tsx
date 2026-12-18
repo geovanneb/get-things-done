@@ -289,9 +289,10 @@ export default function AgentFloorView() {
         </div>
       )}
 
-      {/* Stage + side panel */}
-      <div style={{ display: 'flex', gap: 14, flex: 1, minHeight: 0 }}>
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {/* Stage + side panel. On a narrow page the panel wraps below the stage and the page scrolls; where even the
+          smallest stage (480 px) does not fit, the stage scrolls sideways instead of running under the panel. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, flex: 1, minHeight: 0, overflowY: 'auto' }}>
+        <div style={{ flex: '1 1 480px', minWidth: 0, overflowX: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {loading && !snapshot ? (
             <div
               style={{
