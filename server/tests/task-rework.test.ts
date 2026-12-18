@@ -4,7 +4,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { AgentRunnerService, accountFingerprint, type AgentRunnerAdapter, type RunOutcome } from '../src/services/agentRunner';
-import { TaskRunService } from '../src/services/taskRunner';
+import { TaskRunService, folderNames } from '../src/services/taskRunner';
 import { TaskService } from '../src/services/taskService';
 import { readOwner } from '../src/services/taskOwner';
 import { readTaskRun } from '../src/services/taskRunRecord';
@@ -91,17 +91,19 @@ const idle = () => eventually(() => !AgentRunnerService.busy() && TaskRunService
 const logName = () => `${new Date().toISOString().replace(/:/g, '-').replace(/\.\d{3}Z$/, 'Z')}.md`;
 
 /** Plays an assistant that did the update (each part can be left out or done wrong). */
-async function rework(ws: string, o: { content?: string; address?: boolean; log?: boolean | string; status?: string; requests?: unknown[]; row?: Record<string, unknown>; extra?: boolean; oldLog?: string } = {}): Promise<void> {
+async function rework(ws: string, o: { content?: string; address?: boolean; log?: boolean | string; status?: string; requests?: unknown[]; row?: Record<string, unknown>; extra?: boolean; oldLog?: string; body?: string; data?: Record<string, unknown>; secondLog?: boolean; strayLogFile?: boolean } = {}): Promise<void> {
   const dir = path.join(ws, 'tasks', 'active', ID);
   if (o.content !== undefined) await fsp.writeFile(path.join(ws, FILE), o.content);
   else await fsp.writeFile(path.join(ws, FILE), '# Fictional plan\n\nShort.\n');
   if (o.extra) await fsp.writeFile(path.join(dir, 'deliverables', 'notes.md'), 'extra');
   if (o.oldLog !== undefined) await fsp.writeFile(path.join(dir, 'executions', OLD_LOG), o.oldLog);
   if (o.log !== false) await fsp.writeFile(path.join(dir, 'executions', logName()), typeof o.log === 'string' ? o.log : 'Fictional update log.\n');
+  if (o.secondLog) await fsp.writeFile(path.join(dir, 'executions', logName().replace(/\.md$/, '-second.md')), 'A second fictional log.\n');
+  if (o.strayLogFile) await fsp.writeFile(path.join(dir, 'executions', 'notes.txt'), 'not a log');
   const raw = parseMarkdown(await fsp.readFile(path.join(dir, 'task.md'), 'utf-8'));
   const data = raw.data as Record<string, unknown>;
   const requests = o.requests ?? [EARLIER, o.address === false ? OPEN : { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }];
-  await writeTask(ws, { ...data, status: o.status ?? 'in_review', updated_at: new Date().toISOString(), deliverables: [o.row ?? ROW], change_requests: requests }, raw.content);
+  await writeTask(ws, { ...data, status: o.status ?? 'in_review', updated_at: new Date().toISOString(), deliverables: [o.row ?? ROW], change_requests: requests, ...(o.data ?? {}) }, o.body ?? raw.content);
 }
 
 /** The kept previous version, removed from outside (whatever removes it). */
@@ -224,4 +226,55 @@ test('a rework is incomplete unless the file really changed, the request was add
     assert.equal(run?.status, 'incomplete', label);
     assert.equal(run?.reason, reason, `${label}: ${JSON.stringify(run)}`);
   }
+});
+
+test('a rework is incomplete when it changed anything in the task file beyond what an update may change', posix, async (t) => {
+  const cases: Array<[string, (ws: string) => Promise<void>, string]> = [
+    ['task body rewritten', (ws) => rework(ws, { body: 'A different objective.' }), 'task_edited'],
+    ['title changed', (ws) => rework(ws, { data: { title: 'Another title' } }), 'task_edited'],
+    ['priority changed', (ws) => rework(ws, { data: { priority: 'high' } }), 'task_edited'],
+    ['a field added', (ws) => rework(ws, { data: { due_date: '2026-07-01' } }), 'task_edited'],
+  ];
+  for (const [label, play, reason] of cases) {
+    const { run } = await runWith(t, play);
+    assert.equal(run?.status, 'incomplete', label);
+    assert.equal(run?.reason, reason, `${label}: ${JSON.stringify(run)}`);
+  }
+  // What an update may change: status, updated_at, the open request, and naming its agent when none was named.
+  const { run } = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: 'executive-report-writer' } }));
+  assert.equal(run?.status, 'succeeded', `naming the agent is allowed: ${JSON.stringify(run)}`);
+});
+
+test('a rework needs exactly one new entry in the run logs folder', posix, async (t) => {
+  for (const [label, o] of [['two new logs', { secondLog: true }], ['a log and another file', { strayLogFile: true }]] as const) {
+    const { run } = await runWith(t, (ws) => rework(ws, o));
+    assert.equal(run?.status, 'incomplete', label);
+    assert.equal(run?.reason, 'logs_changed', `${label}: ${JSON.stringify(run)}`);
+  }
+});
+
+test('a rework that passed its check is checked again right before it is recorded as a success', posix, async (t) => {
+  try {
+    TaskRunService.testHooks.afterVerdict = (ws) => removeKept(ws);
+    const lost = await runWith(t, (ws) => rework(ws));
+    assert.equal(lost.run?.status, 'incomplete', `kept copy lost after the check: ${JSON.stringify(lost.run)}`);
+    assert.equal(lost.run?.reason, 'copy_lost');
+    assert.equal(lost.run?.kept, false);
+    // The file replaced by another of the same size after the check: never a success.
+    TaskRunService.testHooks.afterVerdict = (ws) => fsp.writeFile(path.join(ws, FILE), '# Fictional plan\n\nShoRt.\n');
+    const swapped = await runWith(t, (ws) => rework(ws));
+    assert.equal(swapped.run?.status, 'incomplete', `file changed after the check: ${JSON.stringify(swapped.run)}`);
+    assert.equal(swapped.run?.reason, 'changed_while_checking');
+  } finally {
+    TaskRunService.testHooks.afterVerdict = undefined;
+  }
+});
+
+test('a folder reads as empty only when it alone is missing under a folder that is there', posix, async (t) => {
+  const ws = await workspace(t);
+  const dir = path.join(ws, 'tasks', 'active', ID);
+  assert.deepEqual(await folderNames(ws, path.join(dir, 'nothing-here')), [], 'missing leaf under a real folder: empty');
+  assert.equal(await folderNames(ws, path.join(dir, 'gone', 'executions')), null, 'missing parent: unknown, not empty');
+  await fsp.writeFile(path.join(dir, 'plain'), 'x');
+  assert.equal(await folderNames(ws, path.join(dir, 'plain', 'executions')), null, 'parent is a file: unknown');
 });

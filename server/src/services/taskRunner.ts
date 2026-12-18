@@ -82,6 +82,9 @@ interface Going {
   workspace: string;
   id: string;
   run: TaskRun;
+  /** A rework that passed its check: a digest of what was checked (task file, the file, both folders), compared again
+   *  right before success is recorded. */
+  reworkSeal?: string | null;
   ownerId: string;
   snapshot: Snapshot;
   handle: RunHandle | null;
@@ -134,16 +137,33 @@ async function ownFile(ws: string, full: string, max: number): Promise<Buffer | 
   }
 }
 
-/** The names in one of the task's folders: [] when it is not there, null when it cannot be read or is a link. */
-async function folderNames(ws: string, dir: string): Promise<string[] | null> {
+/**
+ * The names in one of the task's folders. [] only when that folder alone is missing and its parent is a real folder
+ * (checked without following links); null when it cannot be read, is a link or a file, or a folder above it is gone.
+ */
+export async function folderNames(ws: string, dir: string): Promise<string[] | null> {
   try {
     const full = await workspaceEntry(ws, dir);
     const st = await fsp.lstat(full);
     if (!st.isDirectory()) return null;
     return (await fsp.readdir(full)).sort();
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+    const parent = await workspaceEntry(ws, path.dirname(dir)).catch(() => null);
+    const pst = parent ? await fsp.lstat(parent).catch(() => null) : null;
+    if (!pst || !pst.isDirectory()) return null;
+    // The leaf itself must still be missing (not a folder a moment later): checked once more without following links.
+    return await fsp.lstat(path.resolve(dir)).then(() => null, (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? [] : null));
   }
+}
+
+/** JSON with object keys in a fixed order, for comparing parsed task data. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return `{${Object.keys(value as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value instanceof Date ? value.toISOString() : value) ?? 'undefined';
 }
 
 /** A change request as frozen for comparison; null when the entry is not a well-formed request. */
@@ -245,6 +265,9 @@ function deliverableOf(step: RunStep, taskId: string, ids: string[]): string | u
 }
 
 export class TaskRunService {
+  /** Tests only: called between the check of a finished run and the check again before it is recorded. */
+  static testHooks: { afterVerdict?: (workspace: string) => Promise<void> } = {};
+
   constructor(private readonly adapter: AgentRunnerAdapter = new ClaudeCodeAdapter()) {}
 
   /** For tests: whether a task run holds the slot here. */
@@ -620,16 +643,16 @@ export class TaskRunService {
     if (!logs) return incomplete('logs_changed');
     const was = new Map(rework.logs.map((l) => [l.name, l.sha]));
     for (const [n, sha] of was) if (logs.find((l) => l.name === n)?.sha !== sha) return incomplete('logs_changed');
+    // Exactly one new entry, and it is the run's log: anything else added to the folder is not an update's work.
+    const added = logs.filter((l) => !was.has(l.name));
+    if (!added.length) return incomplete('no_new_log');
+    if (added.length !== 1) return incomplete('logs_changed');
     const end = Date.now() + 5_000;
-    const fresh = logs.filter((l) => !was.has(l.name)).filter((l) => {
-      const at = Date.parse(logDate(l.name) ?? '');
-      return l.name.endsWith('.md') && !l.name.startsWith('.') && at >= since && at <= end;
-    });
-    if (!fresh.length) return incomplete('no_new_log');
-    for (const l of fresh) {
-      const text = await ownFile(ws, path.join(taskDir, 'executions', l.name), LOG_MAX_BYTES);
-      if (!text || !text.toString('utf-8').trim()) return incomplete('no_new_log');
-    }
+    const log = added[0]!;
+    const at = Date.parse(logDate(log.name) ?? '');
+    if (!log.name.endsWith('.md') || log.name.startsWith('.') || !(at >= since && at <= end)) return incomplete('no_new_log');
+    const text = await ownFile(ws, path.join(taskDir, 'executions', log.name), LOG_MAX_BYTES);
+    if (!text || !text.toString('utf-8').trim()) return incomplete('no_new_log');
     const check = await checkTaskOutputs(current.id);
     if (check.findings.length) {
       return incomplete('output_check', check.findings.slice(0, 20).map((f) => {
@@ -637,7 +660,48 @@ export class TaskRunService {
         return typeof fd === 'string' && DELIVERABLE_ID.test(fd) ? { code: f.code, deliverable: fd } : { code: f.code };
       }));
     }
+    // Nothing else in the task file changed: its text and every field are as kept before the run, apart from what an
+    // update may change (status, updated_at, the open request, the row's status, and naming its agent if none was).
+    if (!(await this.taskFileOnlyUpdated(current, rework))) return incomplete('task_edited');
+    current.reworkSeal = await this.reworkSeal(current, rework);
     return { status: 'succeeded' };
+  }
+
+  /** The task file now, compared with the copy kept before the run: only the fields an update may change differ. */
+  private async taskFileOnlyUpdated(current: Going, rework: ReworkSnapshot): Promise<boolean> {
+    const { parseMarkdown } = await import('../utils/markdown');
+    const kept = path.join(current.workspace, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id, 'task.md');
+    const before = await ownFile(current.workspace, kept, REWORK_MAX_BYTES);
+    const after = await ownFile(current.workspace, path.join(current.workspace, 'tasks', 'active', current.id, 'task.md'), REWORK_MAX_BYTES);
+    if (!before || !after || sha256(before) !== rework.task_sha) return false;
+    const was = parseMarkdown(before.toString('utf-8'));
+    const is = parseMarkdown(after.toString('utf-8'));
+    if (was.content.trimEnd() !== is.content.trimEnd()) return false;
+    const strip = (raw: Record<string, unknown>) => {
+      const d: Record<string, unknown> = { ...raw };
+      for (const k of ['status', 'updated_at', 'change_requests']) delete d[k];
+      if (raw['preferred_agent'] !== undefined && !('preferred_agent' in (was.data as object))) delete d['preferred_agent'];
+      d['deliverables'] = (Array.isArray(raw['deliverables']) ? raw['deliverables'] : []).map((row) => {
+        const r = { ...(row as Record<string, unknown>) };
+        delete r['status'];
+        return r;
+      });
+      return d;
+    };
+    const wasData = strip(was.data as Record<string, unknown>);
+    return canonical(wasData) === canonical(strip(is.data as Record<string, unknown>));
+  }
+
+  /** A digest of everything a rework's success rests on, read again from disk. */
+  private async reworkSeal(current: Going, rework: ReworkSnapshot): Promise<string | null> {
+    const ws = current.workspace;
+    const taskDir = path.join(ws, 'tasks', 'active', current.id);
+    const task = await ownFile(ws, path.join(taskDir, 'task.md'), REWORK_MAX_BYTES);
+    const file = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
+    const names = await folderNames(ws, path.join(taskDir, 'deliverables'));
+    const logs = await logInventory(ws, path.join(taskDir, 'executions'));
+    if (!task || !file || !names || !logs) return null;
+    return sha256(Buffer.from(JSON.stringify([sha256(task), sha256(file), names, logs])));
   }
 
   private beat(current: Going): void {
@@ -701,13 +765,28 @@ export class TaskRunService {
       cleanupConfirmed = !(current.handle?.alive?.() ?? false);
       if (!cleanupConfirmed && current.stopRequested === 'shutdown') break;
     }
-    const result = await this.verdict(current, { ...outcome, stopped }).catch((): Pick<TaskRun, 'status' | 'reason' | 'findings'> => ({ status: 'incomplete', reason: 'verify_failed' }));
+    let result = await this.verdict(current, { ...outcome, stopped }).catch((): Pick<TaskRun, 'status' | 'reason' | 'findings'> => ({ status: 'incomplete', reason: 'verify_failed' }));
+    if (TaskRunService.testHooks.afterVerdict) await TaskRunService.testHooks.afterVerdict(current.workspace).catch(() => {});
+    // A rework's success is checked again right before it is recorded: everything read once more, and what it rests
+    // on must be exactly what the first check saw.
+    if (current.snapshot.kind === 'rework' && current.snapshot.rework && result.status === 'succeeded') {
+      const sealed = current.reworkSeal ?? null;
+      const again = await withWorkspacePath(current.workspace, () => this.verify(current, { ...outcome, stopped }))
+        .catch((): Pick<TaskRun, 'status' | 'reason' | 'findings'> => ({ status: 'incomplete', reason: 'verify_failed' }));
+      if (again.status !== 'succeeded') result = again;
+      else if (!sealed || current.reworkSeal !== sealed) result = { status: 'incomplete', reason: 'changed_while_checking' };
+    }
     const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
     const refusedWrites = denials.filter((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name']))).length;
     const revision = await taskRevision(current.workspace, current.id);
     // A rework says whether its kept copies are intact however it ended (stopped, failed or done): the page promises
     // the previous version only when they are.
     const kept = current.snapshot.rework ? await this.keptIntact(current, current.snapshot.rework).catch(() => false) : undefined;
+    // The recorded revision belongs to the bytes that were checked; and a success never stands with its copy lost.
+    if (current.snapshot.rework && result.status === 'succeeded') {
+      if (!kept) result = { status: 'incomplete', reason: 'copy_lost' };
+      else if (await this.reworkSeal(current, current.snapshot.rework) !== current.reworkSeal) result = { status: 'incomplete', reason: 'changed_while_checking' };
+    }
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
       refused: denials.length, refused_writes: refusedWrites, turns: typeof outcome.result?.num_turns === 'number' ? outcome.result.num_turns : null,

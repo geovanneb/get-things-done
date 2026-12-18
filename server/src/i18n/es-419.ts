@@ -3834,6 +3834,8 @@ export default {
   "taskRun.start": "Iniciar en segundo plano",
   "taskRun.incomplete.task_changed": "El archivo de la tarea ahora nombra otra tarea. Revísalo antes de seguir.",
   "taskRun.incomplete.copy_lost": "La copia de la versión anterior se cambió o se eliminó durante la actualización. Revisa el archivo a mano.",
+  "taskRun.incomplete.task_edited": "La actualización también cambió otras partes de la tarea (su texto o campos que una actualización no debería cambiar). Revisa la tarea antes de continuar.",
+  "taskRun.incomplete.changed_while_checking": "Los archivos cambiaron mientras se comprobaba el resultado, así que no se puede confirmar. Revisa el archivo y la tarea a mano.",
   "taskRun.incomplete.logs_changed": "Se cambió o se eliminó un registro de ejecución anterior.",
   "taskRun.incomplete.requests_open": "Claude dejó tu pedido abierto. Revisa el registro de trabajo antes de seguir.",
   "taskRun.incomplete.requests_changed": "Los pedidos de cambios cambiaron de una forma en que una actualización no debería cambiarlos. Revísalos antes de seguir.",

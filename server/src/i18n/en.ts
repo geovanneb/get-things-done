@@ -3833,6 +3833,8 @@ export const en = {
   "taskRun.start": "Start in the background",
   "taskRun.incomplete.task_changed": "The task file now names another task. Check it before continuing.",
   "taskRun.incomplete.copy_lost": "The copy of the previous version was changed or removed during the update. Check the file by hand.",
+  "taskRun.incomplete.task_edited": "The update also changed other parts of the task (its text or fields an update should not change). Check the task before continuing.",
+  "taskRun.incomplete.changed_while_checking": "The files changed while the result was being checked, so it can't be confirmed. Check the file and the task by hand.",
   "taskRun.incomplete.logs_changed": "An earlier run log was changed or removed.",
   "taskRun.incomplete.requests_open": "Claude left your request open. Check the work log before continuing.",
   "taskRun.incomplete.requests_changed": "The change requests were changed in ways an update should not change them. Check them before continuing.",
