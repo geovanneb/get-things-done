@@ -18,7 +18,7 @@ const idle = { run: null, eligible: { ok: true } };
 const emptyLine = { where: 'none', generation: 0, paused: false, paused_reason: null, items: [] };
 const runner = { id: 'claude-code', label: 'Claude Code', installed: true, logged_in: true, trusted: true, problems: [], account: { email: 'someone@example.com', organization: null, plan: null }, account_fingerprint: 'acct' };
 
-type Held = { path: string; method: string; resolve: (r: Response) => void };
+type Held = { path: string; method: string; resolve: (r?: Response) => void };
 /** A server whose answers wait until the test lets them go (`hold`), or answer at once. */
 function server() {
   const held: Held[] = [];
@@ -41,7 +41,7 @@ function server() {
     if (state.hold && method === 'GET' && path.startsWith(`/api/tasks/${TASK}/run`)) {
       // Answered later with what the server says at the time of the request.
       const snapshot = answer(path, method);
-      return new Promise<Response>((resolve) => held.push({ path, method, resolve: () => resolve(snapshot) }));
+      return new Promise<Response>((resolve) => held.push({ path, method, resolve: (r) => resolve(r ?? snapshot) }));
     }
     return answer(path, method);
   };
@@ -50,8 +50,9 @@ function server() {
   return { held, calls, state, posts: () => calls.filter((c) => c.method === 'POST' && c.path === `/api/tasks/${TASK}/run`).length };
 }
 
-let ctx: TaskRunContextValue | null = null;
-function Probe() { ctx = useTaskRun(); return null; }
+const probe: { ctx: TaskRunContextValue | null } = { ctx: null };
+function Probe() { probe.ctx = useTaskRun(); return null; }
+const ctx = (): TaskRunContextValue => probe.ctx ?? fail('no run state');
 function InWorkspace({ children }: { children: React.ReactNode }) {
   const dispatch = useAppDispatch();
   const { workspace } = useAppState();
@@ -70,8 +71,8 @@ const confirmButton = () => [...document.querySelectorAll('[role="alertdialog"] 
   const s = server();
   const view = await render(page(true));
   await settle(); await settle();
-  if (!ctx?.canStart) fail('ready to start');
-  void ctx!.startTask();
+  if (!ctx()?.canStart) fail('ready to start');
+  void ctx().startTask();
   await settle();
   if (!confirmButton()) fail('the confirmation is open');
   await view.rerender(page(false));
@@ -89,11 +90,11 @@ const confirmButton = () => [...document.querySelectorAll('[role="alertdialog"] 
   const s = server();
   await render(page(true));
   await settle(); await settle();
-  if (!ctx?.canStart) fail('ready to start');
+  if (!ctx()?.canStart) fail('ready to start');
   s.state.hold = true;
-  ctx!.refresh();
+  ctx().refresh();
   await settle();
-  void ctx!.startTask();
+  void ctx().startTask();
   await settle();
   await click(confirmButton());
   await settle();
@@ -101,8 +102,8 @@ const confirmButton = () => [...document.querySelectorAll('[role="alertdialog"] 
   // The read begun before the start answers now, with the old idle state.
   s.held.shift()?.resolve(new Response());
   await settle();
-  if (ctx!.canStart) fail('an answer from before the start re-enabled Start');
-  void ctx!.startTask();
+  if (ctx().canStart) fail('an answer from before the start re-enabled Start');
+  void ctx().startTask();
   await settle();
   if (confirmButton()) await click(confirmButton());
   await settle();
@@ -114,14 +115,39 @@ const confirmButton = () => [...document.querySelectorAll('[role="alertdialog"] 
   console.log('PASS  an answer from before a start never allows a second one');
 }
 
+// 2b. A read begun before the start that fails afterwards does not release the start either.
+{
+  const s = server();
+  await render(page(true));
+  await settle(); await settle();
+  s.state.hold = true;
+  ctx().refresh();
+  await settle();
+  void ctx().startTask();
+  await settle();
+  await click(confirmButton());
+  await settle();
+  s.held.shift()?.resolve(new Response('down', { status: 500 }));
+  await settle();
+  if (!ctx().launching) fail('a failure from before the start released it');
+  if (ctx().failed) fail('a failure from before the start was shown');
+  s.state.hold = false;
+  while (s.held.length) s.held.shift()!.resolve();
+  await settle(); await settle();
+  if (ctx().launching) fail('the read after the start releases it');
+  if (s.posts() !== 1) fail('one start sent');
+  await cleanup();
+  console.log('PASS  a failed answer from before a start keeps it held until a fresh read');
+}
+
 // 3. A line that could not be read is a failed check: Start is not offered.
 {
   const s = server();
   s.state.queueFails = true;
   await render(page(true));
   await settle(); await settle();
-  if (!ctx?.failed) fail('a failed line read is reported');
-  if (ctx.canStart) fail('Start is offered while the line is unknown');
+  if (!ctx()?.failed) fail('a failed line read is reported');
+  if (ctx().canStart) fail('Start is offered while the line is unknown');
   await cleanup();
   console.log('PASS  an unreadable line blocks Start instead of looking empty');
 }

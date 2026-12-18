@@ -13,7 +13,7 @@ export interface RunPollerOptions<T> {
   read: () => Promise<T>;
   onValue: (value: T) => void;
   /** Called after each failed read with the count in a row; `gaveUp` when the loop stopped because of them. */
-  onFail: (count: number, gaveUp: boolean) => void;
+  onFail: (count: number, gaveUp: boolean, error: unknown) => void;
   /** Milliseconds to the next read after this value, or null for none. */
   delay: (value: T) => number | null;
   fastMs?: number;
@@ -68,11 +68,13 @@ export class RunPoller<T> {
     this.inFlight = true;
     let ok: boolean;
     let value: T | undefined;
+    let error: unknown;
     try {
       value = await this.o.read();
       ok = true;
-    } catch {
+    } catch (err) {
       ok = false;
+      error = err;
     }
     if (generation !== this.generation) return;
     this.inFlight = false;
@@ -83,7 +85,7 @@ export class RunPoller<T> {
     } else {
       this.failures++;
       const gaveUp = this.failures >= this.o.maxFailures;
-      this.o.onFail(this.failures, gaveUp);
+      this.o.onFail(this.failures, gaveUp, error);
       if (gaveUp && !this.again) return;
     }
     if (this.again) { this.again = false; void this.run(); return; }

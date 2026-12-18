@@ -93,11 +93,16 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
       // Both or nothing: a line that could not be read is not shown as empty (that would hide a waiting task).
       read: async () => {
         const started = epoch.current;
-        const [run, line] = await Promise.all([
-          apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace),
-          apiGet<TaskQueueView>('/api/task-queue', workspace),
-        ]);
-        return { run, line, epoch: started };
+        try {
+          const [run, line] = await Promise.all([
+            apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace),
+            apiGet<TaskQueueView>('/api/task-queue', workspace),
+          ]);
+          return { run, line, epoch: started };
+        } catch (err) {
+          // Which change it was read before: a failure from before the last change says nothing about now.
+          throw Object.assign(new Error('read failed'), { cause: err, epoch: started });
+        }
       },
       onValue: (next) => {
         // Begun before the last change settled: not shown, and a fresh read follows (asked for by that change).
@@ -110,7 +115,9 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
         setFailed(false); setGaveUp(false);
         if (releaseAfterRead.current) release();
       },
-      onFail: (_count, stopped) => {
+      onFail: (_count, stopped, error) => {
+        // Begun before the last change settled: neither shown nor allowed to release a start (a fresh read follows).
+        if ((error as { epoch?: number } | null)?.epoch !== epoch.current) return;
         setFailed(true);
         // Gave up: what was shown may no longer be true, so it is no longer shown (and nothing can be started).
         if (stopped) { setGaveUp(true); setSnap(null); }
