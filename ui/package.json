@@ -72,7 +72,8 @@
     "test:voice-settings": "tsx src/components/settings/VoiceSettings.test.tsx",
     "test:meeting-upgrade": "tsx src/utils/meetingUpgrade.test.ts",
     "test:deliverable-progress": "tsx src/utils/deliverableProgress.test.ts",
-    "test:task-run": "tsx src/utils/taskRun.test.ts"
+    "test:task-run": "tsx src/utils/taskRun.test.ts",
+    "test:task-start": "tsx src/utils/taskStart.test.ts && tsx src/utils/runPoller.test.ts"
   },
   "dependencies": {
     "date-fns": "^4.4.0",
