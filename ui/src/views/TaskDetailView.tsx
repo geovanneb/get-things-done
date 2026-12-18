@@ -217,7 +217,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             noFilesHint={t('taskDetail.addTheFileOnTheFilesTab')}
             renderActions={archived ? undefined : (item) => <>
               {/* Start the whole task from the row (#585 part 6); after Request changes, how to update it instead. */}
-              <DeliverableStart status={item.status} reworkAsked={reworkAsked} />
+              <DeliverableStart id={item.id} status={item.status} reworkAsked={reworkAsked} />
               {!readOnly && <TeamReview taskId={task.id} item={item} dirty={dirty} />}
             </>}
             progress={archived ? undefined : progress}

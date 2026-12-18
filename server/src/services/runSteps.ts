@@ -110,3 +110,81 @@ export function stepsFromMessage(message: Record<string, unknown>, roots: string
   }
   return steps;
 }
+
+/** Tools that write a file, and the input that names it. */
+const WRITE_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
+
+/** Calls and results are paired within one parent (a sub-agent's calls have their own ids). */
+function scope(message: Record<string, unknown>): string {
+  const parent = message['parent_tool_use_id'];
+  return typeof parent === 'string' && parent.length <= 200 ? parent : '';
+}
+
+/**
+ * The file writes asked for in one assistant message: their call id (with its scope) and the target as the agent named
+ * it. Kept on the server only, to check after a confirmed result (#585 part 6b); never shown.
+ */
+export function writeCallsFromMessage(message: Record<string, unknown>): { key: string; target: string }[] {
+  if (message['type'] !== 'assistant') return [];
+  const inner = message['message'];
+  const content = typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>)['content'] : undefined;
+  if (!Array.isArray(content)) return [];
+  const out: { key: string; target: string }[] = [];
+  for (const block of content as unknown[]) {
+    if (typeof block !== 'object' || block === null) continue;
+    const b = block as Record<string, unknown>;
+    if (b['type'] !== 'tool_use' || typeof b['id'] !== 'string' || b['id'].length > 200 || typeof b['name'] !== 'string') continue;
+    const field = WRITE_TOOLS[b['name']];
+    if (!field) continue;
+    const input = typeof b['input'] === 'object' && b['input'] !== null ? b['input'] as Record<string, unknown> : {};
+    const target = input[field];
+    if (typeof target !== 'string' || !target.trim() || target.length > 4096 || UNSAFE.test(target)) continue;
+    out.push({ key: `${scope(message)}\n${b['id']}`, target });
+  }
+  return out;
+}
+
+/**
+ * The tool results in one user message: their call id (with its scope) and whether the tool reported success. `is_error`
+ * left out means success (the protocol's default); any value other than `false` or absent counts as not a success.
+ */
+export function toolResultsFromMessage(message: Record<string, unknown>): { key: string; ok: boolean }[] {
+  if (message['type'] !== 'user') return [];
+  const inner = message['message'];
+  const content = typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>)['content'] : undefined;
+  if (!Array.isArray(content)) return [];
+  const out: { key: string; ok: boolean }[] = [];
+  for (const block of content as unknown[]) {
+    if (typeof block !== 'object' || block === null) continue;
+    const b = block as Record<string, unknown>;
+    if (b['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string' || b['tool_use_id'].length > 200) continue;
+    const flag = b['is_error'];
+    out.push({ key: `${scope(message)}\n${b['tool_use_id']}`, ok: flag === undefined || flag === false });
+  }
+  return out;
+}
+
+/**
+ * Pairs file-write calls with their results within one run (#585 part 6b). `feed` takes each stream-json message and
+ * returns the targets of writes whose result just said success. A call id seen twice is never trusted; a result with no
+ * call, an error result or one with a malformed flag confirms nothing; nothing is inferred from silence.
+ */
+export class WritePairing {
+  private readonly pending = new Map<string, string | null>();
+  constructor(private readonly max = 200) {}
+
+  feed(message: Record<string, unknown>): string[] {
+    for (const { key, target } of writeCallsFromMessage(message)) {
+      this.pending.set(key, this.pending.has(key) ? null : target);
+      if (this.pending.size > this.max) this.pending.delete(this.pending.keys().next().value!);
+    }
+    const confirmed: string[] = [];
+    for (const { key, ok } of toolResultsFromMessage(message)) {
+      if (!this.pending.has(key)) continue;
+      const target = this.pending.get(key);
+      this.pending.delete(key);
+      if (ok && target) confirmed.push(target);
+    }
+    return confirmed;
+  }
+}

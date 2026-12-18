@@ -3870,6 +3870,7 @@ export default {
   "taskStart.changedWhileAsking": "A tarefa, suas edições ou a conta mudaram enquanto você decidia. Nada foi iniciado: confira a tarefa e inicie de novo.",
   "taskStart.rowStart": "Iniciar tarefa",
   "taskStart.rowHint": "Executa a tarefa inteira em segundo plano.",
+  "taskStart.fileSeen": "Durante esta execução, um arquivo deste entregável foi salvo (visto {time}).",
   "taskStart.reworkManual": "Foram pedidas mudanças. Esta atualização não pode ser feita em segundo plano: “Assistente” diz por quê. Lá, use “Ou execute você mesmo em uma janela” ({label}).",
   "taskStart.confirmUpdateTitle": "Atualizar “{title}” em segundo plano?",
   "taskStart.updateWhat": "Isto atualiza o arquivo com o seu pedido de mudanças:",
