@@ -49,6 +49,8 @@ export interface TaskRun {
   task_revision?: string;
   /** A rework (update after Request changes); absent for a first run (records from before it have none). */
   kind?: 'rework';
+  /** A rework that ended: whether its kept copies of the previous version were found intact at the end. */
+  kept?: boolean;
 }
 
 /** While a run is going it is refreshed this often; older than FRESH_MS, it is no longer evidence of a live run. */
@@ -111,6 +113,10 @@ export function cleanTaskRun(value: unknown, id: string): TaskRun | null {
   }
   if (r['turns'] === null) run.turns = null;
   else if (count(r['turns']) !== undefined) run.turns = count(r['turns']);
+  if (r['kept'] !== undefined) {
+    if (typeof r['kept'] !== 'boolean') return null;
+    run.kept = r['kept'];
+  }
   if (r['kind'] !== undefined) {
     if (r['kind'] !== 'rework') return null;
     run.kind = 'rework';

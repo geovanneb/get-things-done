@@ -3845,6 +3845,7 @@ export default {
   "taskRun.err.backup_failed": "今の版のコピーを残せなかったため、更新は開始されませんでした。",
   "taskRun.err.kind_changed": "タスクが変わりました。もう一度確認してから開始してください。",
   "taskRun.keptCopy": "変更前の版はワークスペースの .situation-board/task-runs/previous フォルダに残っています。",
+  "taskRun.keptLost": "変更前の版のコピーが元のままの状態で見つからないため、そこから戻すことはできません。",
   "taskRun.reworkSucceeded": "ファイルが変更され（{date}）、依頼は対応済みになりました。依頼内容と照らして確認してください。",
   "taskRun.updateHint": "{label}が保存済みの変更依頼をもとに、ファイルの新しい版を保存します。先に今の版のコピーを残します。停止しても、すでに加えた変更は元に戻りません。",
   "taskRun.update": "バックグラウンドでファイルを更新",

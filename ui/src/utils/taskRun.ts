@@ -25,6 +25,8 @@ export interface TaskRunView {
   earlier?: boolean;
   /** An update after Request changes; absent for a first run. */
   kind?: 'rework';
+  /** A rework that ended: whether its kept copy of the previous version was found intact. */
+  kept?: boolean;
 }
 
 export interface TaskRunState {
@@ -81,6 +83,6 @@ export function refusalKey(code: unknown): PlainMessageKey | null {
 
 /** Every catalog key this file can return, for the catalog check. */
 export const TASK_RUN_KEYS: readonly string[] = [
-  ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.reworkSucceeded', 'taskRun.update', 'taskRun.updateHint', 'taskRun.keptCopy', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
+  ...Object.values(STEP), 'taskRun.succeeded', 'taskRun.reworkSucceeded', 'taskRun.update', 'taskRun.updateHint', 'taskRun.keptCopy', 'taskRun.keptLost', 'taskRun.end.stopped', 'taskRun.incomplete.other', 'taskRun.no.other',
   ...[...START_ERRORS].map((c) => `taskRun.err.${c}`), ...[...NOT_ELIGIBLE].map((c) => `taskRun.no.${c}`), ...[...FAILED].map((c) => `taskRun.end.${c}`), ...[...INCOMPLETE].map((c) => `taskRun.incomplete.${c}`),
 ];

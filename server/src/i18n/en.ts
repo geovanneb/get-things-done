@@ -3847,6 +3847,7 @@ export const en = {
   "taskRun.err.backup_failed": "A copy of the current version could not be kept, so the update did not start.",
   "taskRun.err.kind_changed": "The task changed. Review it again before starting.",
   "taskRun.keptCopy": "The version from before is kept in the workspace’s .situation-board/task-runs/previous folder.",
+  "taskRun.keptLost": "The copy of the version from before could not be found intact, so it can’t be restored from there.",
   "taskRun.reworkSucceeded": "The file changed ({date}) and the request is marked addressed. Review it against your request.",
   "taskRun.updateHint": "{label} uses your saved change request and saves a new version of the file. A copy of the current version is kept first. Stopping won’t undo edits already made.",
   "taskRun.update": "Update file in the background",

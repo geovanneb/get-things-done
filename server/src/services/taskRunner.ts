@@ -564,6 +564,14 @@ export class TaskRunService {
     }
   }
 
+  /** Whether a rework's kept copies (previous file and task file) are still exactly what was kept before launch. */
+  private async keptIntact(current: Going, rework: ReworkSnapshot): Promise<boolean> {
+    const kept = path.join(current.workspace, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id);
+    const file = await ownFile(current.workspace, path.join(kept, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
+    const task = await ownFile(current.workspace, path.join(kept, 'task.md'), REWORK_MAX_BYTES);
+    return !!file && sha256(file) === rework.output.sha && !!task && sha256(task) === rework.task_sha;
+  }
+
   /** A rework after a clean end: the one file changed, the open request addressed, nothing else touched. */
   private async verifyRework(current: Going, rework: ReworkSnapshot, data: Record<string, unknown>): Promise<Pick<TaskRun, 'status' | 'reason' | 'findings'>> {
     const incomplete = (reason: TaskRunReason, findings: TaskRunFinding[] = []) => ({ status: 'incomplete' as const, reason, findings });
@@ -582,10 +590,7 @@ export class TaskRunService {
     const now = await ownFile(ws, path.join(ws, ...rework.output.path.split('/')), REWORK_MAX_BYTES);
     if (!now) return incomplete('file_missing', [{ code: 'file_missing', deliverable: expected.id }]);
     // The kept copies of the previous version must still be exactly what was kept: a success promises them.
-    const kept = path.join(ws, '.situation-board', 'task-runs', 'previous', current.id, current.run.run_id);
-    const keptFile = await ownFile(ws, path.join(kept, path.posix.basename(rework.output.path)), REWORK_MAX_BYTES);
-    const keptTask = await ownFile(ws, path.join(kept, 'task.md'), REWORK_MAX_BYTES);
-    if (!keptFile || sha256(keptFile) !== rework.output.sha || !keptTask || sha256(keptTask) !== rework.task_sha) return incomplete('copy_lost');
+    if (!(await this.keptIntact(current, rework))) return incomplete('copy_lost');
     // Changed in its content, not only in spacing (compared with the digest taken before the run).
     if (sha256(now) === rework.output.sha || squeezed(now) === rework.squeezed) return incomplete('nothing_changed', [{ code: 'nothing_changed', deliverable: expected.id }]);
     // The task file was saved by the update: its `updated_at` moved on.
@@ -700,10 +705,14 @@ export class TaskRunService {
     const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
     const refusedWrites = denials.filter((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name']))).length;
     const revision = await taskRevision(current.workspace, current.id);
+    // A rework says whether its kept copies are intact however it ended (stopped, failed or done): the page promises
+    // the previous version only when they are.
+    const kept = current.snapshot.rework ? await this.keptIntact(current, current.snapshot.rework).catch(() => false) : undefined;
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
       refused: denials.length, refused_writes: refusedWrites, turns: typeof outcome.result?.num_turns === 'number' ? outcome.result.num_turns : null,
       ...(revision ? { task_revision: revision } : {}),
+      ...(kept !== undefined ? { kept } : {}),
       // Not confirmed gone (the dashboard is stopping): recorded as still ending, so the task stays claimed and a
       // restart finds it (its process group is probed) instead of a finished run.
       ...(cleanupConfirmed ? {} : { status: 'ending' as const, reason: 'cleanup_uncertain' as const, ended_at: null }),

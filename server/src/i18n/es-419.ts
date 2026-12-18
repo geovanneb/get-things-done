@@ -3848,6 +3848,7 @@ export default {
   "taskRun.err.backup_failed": "No se pudo guardar una copia de la versión actual, así que la actualización no empezó.",
   "taskRun.err.kind_changed": "La tarea cambió. Revísala de nuevo antes de empezar.",
   "taskRun.keptCopy": "La versión anterior queda guardada en la carpeta .situation-board/task-runs/previous del espacio de trabajo.",
+  "taskRun.keptLost": "La copia de la versión anterior no se encontró intacta, así que no se puede restaurar desde ahí.",
   "taskRun.reworkSucceeded": "El archivo cambió ({date}) y el pedido quedó marcado como atendido. Revísalo comparándolo con tu pedido.",
   "taskRun.updateHint": "{label} usa tu pedido de cambios guardado y guarda una versión nueva del archivo. Antes se guarda una copia de la versión actual. Detenerlo no deshace los cambios ya hechos.",
   "taskRun.update": "Actualizar el archivo en segundo plano",

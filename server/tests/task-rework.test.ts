@@ -143,6 +143,21 @@ test('a rework run keeps the previous version first, and succeeds when the file 
   assert.equal(JSON.stringify(run).includes('Make the plan shorter'), false, 'no feedback text in the record');
 });
 
+test('a stopped rework says whether its kept copy is intact', posix, async (t) => {
+  for (const lose of [false, true]) {
+    const ws = await workspace(t);
+    const fake = fakeAdapter();
+    const service = new TaskRunService(fake.adapter);
+    const started = await service.start(ID, await seen(fake));
+    if (lose) await removeKept(ws);
+    await service.cancel(ID, started.run_id);
+    assert.ok(await idle());
+    const run = await readTaskRun(ws, ID);
+    assert.equal(run?.status, 'cancelled');
+    assert.equal(run?.kept, !lose, `copy ${lose ? 'removed' : 'kept'}`);
+  }
+});
+
 test('the run page offers a rework only as one, and a start for another kind is refused before anything is claimed', posix, async (t) => {
   const ws = await workspace(t);
   const fake = fakeAdapter();
