@@ -277,6 +277,14 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
   const before = { ...EARLIER, addressed_at: '2026-07-01T12:00:00Z' };
   const badRequest = await runWith(t, (ws) => rework(ws, { requests: [{ ...before, addressed_at: '2026-06-31T12:00:00Z' }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), { change_requests: [before, OPEN] });
   assert.equal(badRequest.run?.status, 'incomplete', `earlier request given an impossible date: ${JSON.stringify(badRequest.run)}`);
+  // The same, unquoted: the YAML parser would roll it over to July 1 before any parsed check.
+  const unquotedBad = await runWith(t, async (ws) => {
+    await rework(ws, { requests: [{ ...before, addressed_at: '2026-06-31T12:00:00Z' }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] });
+    const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+    await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/(['"])2026-06-31T12:00:00Z\1/, '2026-06-31T12:00:00Z'));
+    assert.match(await fsp.readFile(file, 'utf-8'), /addressed_at: 2026-06-31T12:00:00Z$/m, 'the test writes it unquoted');
+  }, { change_requests: [before, OPEN] });
+  assert.equal(unquotedBad.run?.status, 'incomplete', `unquoted impossible date: ${JSON.stringify(unquotedBad.run)}`);
   const odd = await runWith(t, (ws) => rework(ws, { data: { preferred_agent: { bad: true } } }));
   assert.equal(odd.run?.reason, 'task_edited', 'only a plain agent name may be added');
   // An unquoted timestamp (read back as a date) is a valid save.

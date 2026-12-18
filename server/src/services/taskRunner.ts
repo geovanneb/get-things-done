@@ -180,6 +180,19 @@ function isoMoment(v: unknown): string {
   return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
 }
 
+/**
+ * Date-like values written in a task file's frontmatter that are not real calendar dates (June 31, hour 25), read from
+ * the raw text: the YAML parser rolls them over to a real date (June 31 → July 1) before any parsed check sees them.
+ */
+function impossibleDates(text: string): Set<string> {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+  const out = new Set<string>();
+  for (const m of front.matchAll(/(?:^|[\s:[,-])['"]?(\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?)?)['"]?(?=\s*(?:$|[,\]#]))/gm)) {
+    if (!isoMoment(m[1]!)) out.add(m[1]!);
+  }
+  return out;
+}
+
 /** Fields that hold a timestamp: written quoted or unquoted, a text and a date with the same moment are the same. */
 const TIMESTAMP_KEYS = new Set(['created_at', 'updated_at', 'start_date', 'due_date', 'done_date', 'requested_at', 'addressed_at', 'since', 'follow_up', 'set_at']);
 
@@ -719,6 +732,9 @@ export class TaskRunService {
     const before = await ownFile(current.workspace, kept, REWORK_MAX_BYTES);
     const after = await ownFile(current.workspace, path.join(current.workspace, 'tasks', 'active', current.id, 'task.md'), REWORK_MAX_BYTES);
     if (!before || !after || sha256(before) !== rework.task_sha) return false;
+    // An impossible date written into the file (in any field, quoted or not) that the kept copy did not have.
+    const hadBefore = impossibleDates(before.toString('utf-8'));
+    for (const bad of impossibleDates(after.toString('utf-8'))) if (!hadBefore.has(bad)) return false;
     const was = parseMarkdown(before.toString('utf-8'));
     const is = parseMarkdown(after.toString('utf-8'));
     if (was.content.trimEnd() !== is.content.trimEnd()) return false;
