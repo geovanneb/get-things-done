@@ -378,6 +378,8 @@ try {
     JSON.stringify(editedRow ?? null));
 
   const task = tasks.find((t) => t.status === 'ready');
+  const runView = await (await fetch(`${base}/api/tasks/${task.id}/run`)).json();
+  check('the standalone server does not advertise desktop PDF drafts', runView.draftOnly === false);
   const draftUrl = `${base}/api/tasks/${task.id}/draft`;
   const draftPreview = await fetch(draftUrl);
   const unsolicited = await fetch(draftUrl, {

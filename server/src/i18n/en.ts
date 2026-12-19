@@ -3860,6 +3860,8 @@ export const en = {
   "taskDraft.keep": "Keep current files",
   "taskDraft.discardConfirm": "Discard this draft? The task and its files will stay as they are.",
   "taskDraft.gone": "The draft is no longer available. Prepare a new draft to continue.",
+  "taskDraft.report": "The desktop app will prepare a plain PDF report for review. You choose when to save it.",
+  "taskDraft.download": "Download draft PDF",
   "taskRun.incomplete.extra_log": "The update added more than one file to the run logs folder. A background update writes exactly one log: check that folder.",
   "taskRun.incomplete.logs_changed": "An earlier run log was changed or removed.",
   "taskRun.incomplete.requests_open": "Claude left your request open. Check the work log before continuing.",

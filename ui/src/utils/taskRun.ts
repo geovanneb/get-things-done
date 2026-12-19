@@ -33,6 +33,7 @@ export interface TaskRunView {
 
 export interface TaskRunState {
   draft?: boolean;
+  draftOnly?: boolean;
   recovery?: 'unknown' | { state: 'partial' | 'damaged' | 'saved' | 'unchanged'; attempt: string; inventory: string };
   run: TaskRunView | null;
   eligible: { ok: boolean; code?: string; format?: string; kind?: 'first' | 'rework' };

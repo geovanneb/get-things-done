@@ -11,10 +11,22 @@ import { useTaskRun } from './TaskRunContext';
 
 interface Preview {
   run: string; token: string; candidateSha256: string; expires: number;
-  files: Array<{ id: string; path: string; text: string }>;
+  files: Array<{ pdf?: string; id: string; path: string; text: string }>;
   log: { path: string; text: string };
   archive?: { source: string; destination: string };
   edits: { request?: { id: string } };
+}
+
+function DraftPdf({ encoded }: { encoded: string }) {
+  const { t } = useLanguage();
+  const [url, setUrl] = React.useState('');
+  React.useEffect(() => {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const local = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    setUrl(local);
+    return () => URL.revokeObjectURL(local);
+  }, [encoded]);
+  return url ? <a download="draft.pdf" href={url}>{t('taskDraft.download')}</a> : null;
 }
 
 export default function DraftReview({ taskId, workspace, dirty, recovery }: {
@@ -98,6 +110,7 @@ export default function DraftReview({ taskId, workspace, dirty, recovery }: {
           {preview.edits.request && <p>{t('taskDraft.address')} {preview.edits.request.id}</p>}
           {[...preview.files, preview.log].map(file => <section key={file.path}>
             <h3>{file.path}</h3>
+            {'pdf' in file && typeof file.pdf === 'string' && <DraftPdf encoded={file.pdf} />}
             <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-relaxed)' }}>{file.text}</div>
           </section>)}
         </div>}

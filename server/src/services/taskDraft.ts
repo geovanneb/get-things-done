@@ -58,7 +58,13 @@ export async function previewDraft(ws: string, id: string) {
   const text = (source: string) => Buffer.from(input.staged.find(e => e.path === source)!.bytes!).toString('utf8');
   return {
     token, run, expires, candidateSha256,
-    files: plan.outputs.map(o => ({ id: o.id, path: o.destination, text: text(o.source) })),
+    files: plan.outputs.map(o => {
+      const report = input.reports?.find(r => r.id === o.id);
+      if (!report) return { id: o.id, path: o.destination, text: text(o.source) };
+      const bytes = input.staged.find(e => e.path === o.source)!.bytes!;
+      return { id: o.id, path: o.destination, pdf: Buffer.from(bytes).toString('base64'),
+        text: JSON.parse(report.source).map((b: { text: string }) => b.text).join('\n\n') };
+    }),
     archive: plan.archive, log: { path: plan.log.destination, text: text(plan.log.destination) },
     edits: plan.edits,
   };
