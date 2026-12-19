@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseMarkdown, parseMarkdownAsText, stringifyFrontmatter } from '../utils/markdown';
-import { hasTextInSample } from '../utils/textOutput';
-import { checkOutputView, logDate } from './outputCheck';
+import { checkOutputView, logDate, textFindings } from './outputCheck';
 import { planTaskPublication, type PublishInput } from './taskPublishPlan';
 
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -69,12 +68,20 @@ export async function checkProposedTask(input: PublishInput) {
     const data: Fields = { ...parsed.data, deliverables, status: plan.edits.status, updated_at: plan.edits.updated_at };
     if (parsed.data.change_requests !== undefined) data.change_requests = history;
     if (task.status !== 'in_progress' && data.start_date === undefined) data.start_date = new Date(input.started).toISOString();
+    // As with a dashboard save, frontmatter is serialized again (comments and
+    // quoting can change). The task body must survive byte for byte.
     const candidate = stringifyFrontmatter(data) + parsed.content;
     const bytes = Buffer.from(candidate);
     if (bytes.length > 5 * 1024 * 1024) return invalid;
     const roundTrip = parseMarkdown(candidate);
     if (!isDeepStrictEqual(roundTrip.data, data) || roundTrip.content !== parsed.content) return invalid;
 
+    if (plan.archive) {
+      const { source, destination, sha256, retireOriginal } = plan.archive;
+      const old = input.baseline.entries.find(e => e.path === source);
+      if (!old?.bytes || sha(old.bytes) !== sha256 || input.baseline.entries.some(e => e.path === destination)
+        || retireOriginal !== (plan.outputs[0].destination !== source)) return invalid;
+    }
     const files = new Map(staged.map(e => [e.path, e.bytes!]));
     const log = files.get(plan.log.destination);
     const at = logDate(plan.log.destination.slice('executions/'.length));
@@ -84,9 +91,9 @@ export async function checkProposedTask(input: PublishInput) {
       const file = output && files.get(output.source);
       if (!output || !file || path !== 'tasks/active/' + task.id + '/' + output.destination
         || sha(file) !== output.sha256 || (format !== 'md' && format !== 'html')
-        || !path.toLowerCase().endsWith('.' + format) || !hasTextInSample(file))
+        || !path.toLowerCase().endsWith('.' + format))
         return [{ code: 'link_unverified', deliverable: id }];
-      return [];
+      return textFindings(file, id, format);
     }, async () => ({ at }));
     if (view.status !== 'in_review' || view.findings.length) return invalid;
     return { ...plan, outputCheck: 'passed' as const, candidate, candidateSha256: sha(bytes) };

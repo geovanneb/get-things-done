@@ -158,6 +158,10 @@ export async function checkOutputView(
 }
 
 /** The checks for one complete deliverable's file. */
+export function textFindings(sample: Uint8Array, deliverable: string, format: KnownFormat): OutputFinding[] {
+  return hasTextInSample(sample) ? [] : [{ code: 'file_empty', deliverable, format }];
+}
+
 async function checkFile(ws: string, deliverablesDir: string, filePath: string, deliverable: string, format: KnownFormat | null): Promise<OutputFinding[]> {
   // Workspace-relative, with no absolute part and no parent step, and below this task's deliverables/ folder as
   // written; anything else is not verified (it may be fine, but this check does not follow it).
@@ -198,7 +202,7 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     }
     if (TEXT_FORMATS.has(format)) {
       const sample = await read(handle, 0, Math.min(stat.size, TEXT_SAMPLE_BYTES));
-      return hasTextInSample(sample) ? [] : [{ code: 'file_empty', deliverable, format }];
+      return textFindings(sample, deliverable, format);
     }
     const folder = OFFICE_FOLDER[format];
     if (folder) {
