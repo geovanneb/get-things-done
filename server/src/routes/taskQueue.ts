@@ -23,10 +23,10 @@ router.get('/', async (_req: Request, res: Response) => {
   res.json(await queue.get());
 });
 
-// POST /api/task-queue  { task_id, seen, seen_revision, account }  adds a task to the line
+// POST /api/task-queue  { task_id, seen, seen_revision, account, kind? }  adds a task to the line
 router.post('/', async (req: Request, res: Response) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
-  res.status(201).json(await queue.add({ task_id: b['task_id'], seen: b['seen'], seen_revision: b['seen_revision'], account: b['account'] }).catch(refusal));
+  res.status(201).json(await queue.add({ task_id: b['task_id'], seen: b['seen'], seen_revision: b['seen_revision'], account: b['account'], kind: b['kind'] }).catch(refusal));
 });
 
 // POST /api/task-queue/resume  { generation }  start the line again (only the line state the page showed)

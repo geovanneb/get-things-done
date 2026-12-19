@@ -15,6 +15,8 @@ export interface StartFrom {
   revision: string;
   /** The runner account the page showed (its fingerprint). */
   account: string;
+  /** The kind of run the page offered: a first run, or an update after Request changes. Started as that or not at all. */
+  kind: 'first' | 'rework';
 }
 
 export type StartOutcome =
@@ -27,7 +29,7 @@ type Post = <T>(path: string, body: Record<string, unknown>) => Promise<T>;
 const code = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
 export async function startOrQueue(post: Post, from: StartFrom): Promise<StartOutcome> {
-  const body = { seen: from.seen, seen_revision: from.revision, account: from.account };
+  const body = { seen: from.seen, seen_revision: from.revision, account: from.account, kind: from.kind };
   try {
     await post(`/api/tasks/${encodeURIComponent(from.taskId)}/run`, body);
     return { kind: 'started' };

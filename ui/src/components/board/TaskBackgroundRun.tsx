@@ -92,6 +92,7 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
   }
 
   const eligible = state.eligible.ok && !runnerProblem;
+  const rework = state.eligible.kind === 'rework';
   const reason = !state.eligible.ok
     ? (state.eligible.code === 'format' ? t('taskRun.no.format', { format: state.eligible.format ?? '' }) : t(notEligibleKey(state.eligible.code)))
     : runnerProblem;
@@ -110,10 +111,10 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 'var(--space-1)' }}>
             <Button size="sm" variant="primary" loading={!!ctx?.launching} disabled={!ctx?.canStart}
               title={dirty ? t('taskOwner.saveFirst') : undefined} onClick={() => void ctx?.startTask()}>
-              {t('taskRun.start')}
+              {rework ? t('taskRun.update') : t('taskRun.start')}
             </Button>
             <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}>
-              {dirty ? t('taskOwner.saveFirst') : t('taskRun.startHint', { label })}
+              {dirty ? t('taskOwner.saveFirst') : rework ? t('taskRun.updateHint', { label }) : t('taskRun.startHint', { label })}
               {!dirty && runner?.account?.email && <> {t('taskRun.account', { account: runner.account.email })}</>}
             </p>
           </div>
@@ -208,12 +209,17 @@ function Ended({ run }: { run: TaskRunView }) {
     return <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>{t(run.status === 'succeeded' ? 'taskRun.earlierSucceeded' : 'taskRun.earlierOther', { date })}</p>;
   }
   // Said as what happened then (with its date): the output check below says what is there now.
-  if (run.status === 'succeeded') return <Notice tone="success">{t('taskRun.succeeded', { date: run.ended_at ? formatDate(run.ended_at) : '' })}</Notice>;
+  if (run.status === 'succeeded') {
+    const date = run.ended_at ? formatDate(run.ended_at) : '';
+    return <Notice tone="success">{run.kind === 'rework' ? <>{t('taskRun.reworkSucceeded', { date })}{run.kept === true && <> {t('taskRun.keptCopy')}</>}</> : t('taskRun.succeeded', { date })}</Notice>;
+  }
   const findings = (run.findings ?? []).filter((f) => f.deliverable).slice(0, 3);
   return (
     <Notice tone={run.status === 'cancelled' ? 'info' : 'warning'}>
       {t(reasonKey(run.status, run.reason))}
       {findings.length > 0 && <> {t('taskRun.seeDeliverables', { list: findings.map((f) => f.deliverable).join(', ') })}</>}
+      {run.kind === 'rework' && run.kept === true && <> {t('taskRun.keptCopy')}</>}
+      {run.kind === 'rework' && run.kept === false && <> {t('taskRun.keptLost')}</>}
     </Notice>
   );
 }

@@ -75,7 +75,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   // Bumped each time a change settles (a start, a queue change, Stop): a read begun before it may be stale.
   const epoch = React.useRef(0);
   const mountedRef = React.useRef(true);
-  const open = React.useRef<{ frozen: { workspace?: string; seen?: string; revision?: string; account?: string; dirty: boolean; canStart: boolean }; abort: AbortController } | null>(null);
+  const open = React.useRef<{ frozen: { workspace?: string; seen?: string; revision?: string; account?: string; kind?: 'first' | 'rework'; dirty: boolean; canStart: boolean }; abort: AbortController } | null>(null);
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const taskId = task.id;
 
@@ -151,14 +151,15 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     && !!task.updated_at && !!task.file_revision;
 
   // The values a confirmation was asked for: if any changes while it is open, it closes as cancelled.
-  const current = { workspace, seen: task.updated_at, revision: task.file_revision, account: runner?.account_fingerprint, dirty, canStart };
+  const kind = state?.eligible.kind ?? 'first';
+  const current = { workspace, seen: task.updated_at, revision: task.file_revision, account: runner?.account_fingerprint, kind, dirty, canStart };
   const latest = React.useRef(current);
   latest.current = current;
   React.useEffect(() => {
     const o = open.current;
     if (!o) return;
     const f = o.frozen;
-    if (f.workspace !== workspace || f.seen !== task.updated_at || f.revision !== task.file_revision || f.account !== runner?.account_fingerprint || dirty || !canStart) {
+    if (f.workspace !== workspace || f.seen !== task.updated_at || f.revision !== task.file_revision || f.account !== runner?.account_fingerprint || f.kind !== kind || dirty || !canStart) {
       o.abort.abort();
     }
   });
@@ -173,23 +174,25 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     open.current = { frozen, abort };
     const names = new Map((templates ?? []).map((tp) => [tp.id, tp.name]));
     const rows = task.deliverables.filter((d) => d.status !== 'cancelled');
+    const rework = frozen.kind === 'rework';
     let ok: boolean;
     try {
       ok = await confirm({
-        title: t('taskStart.confirmTitle', { title: task.title }),
+        title: rework ? t('taskStart.confirmUpdateTitle', { title: task.title }) : t('taskStart.confirmTitle', { title: task.title }),
         message: (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            <p style={{ margin: 0 }}>{t('taskStart.whole')}</p>
+            <p style={{ margin: 0 }}>{rework ? t('taskStart.updateWhat') : t('taskStart.whole')}</p>
             <ul style={{ margin: 0, paddingLeft: 18 }}>
               {rows.map((d, i) => (
                 <li key={d.id ?? i}>{d.id ?? '—'}{d.template_ref ? ` · ${names.get(d.template_ref) ?? d.template_ref}` : ''}{d.format ? ` (${d.format.toUpperCase()})` : ''}</li>
               ))}
             </ul>
+            {rework && <p style={{ margin: 0 }}>{t('taskStart.updateKept')}</p>}
             {runner?.account?.email && <p style={{ margin: 0 }}>{t('taskStart.account', { label: runner.label, account: runner.account.email })}</p>}
             <p style={{ margin: 0 }}>{t('taskStart.waits')}</p>
           </div>
         ),
-        confirmLabel: t('taskStart.start'),
+        confirmLabel: rework ? t('taskRun.update') : t('taskStart.start'),
         signal: abort.signal,
       });
     } finally {
@@ -203,13 +206,13 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     }
     // Nothing changed between the click and the confirmation: started with exactly what was shown.
     if (!mountedRef.current || abort.signal.aborted) { release(); return; }
-    if (now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.dirty || !now.canStart) {
+    if (now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.kind !== frozen.kind || now.dirty || !now.canStart) {
       notify.info(t('taskStart.changedWhileAsking'));
       release();
       return;
     }
     poller.current?.fast(true);
-    const from: StartFrom = { taskId, seen: frozen.seen!, revision: frozen.revision!, account: frozen.account! };
+    const from: StartFrom = { taskId, seen: frozen.seen!, revision: frozen.revision!, account: frozen.account!, kind: frozen.kind };
     const outcome = await startOrQueue(<T,>(p: string, body: Record<string, unknown>) => apiPost<T>(p, body, frozen.workspace), from);
     if (outcome.kind === 'started') {
       changed.current();
