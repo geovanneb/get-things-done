@@ -16,7 +16,9 @@ export interface TaskRunView {
   ended_at: string | null;
   reason?: string;
   findings?: Array<{ code: string; deliverable?: string }>;
-  steps?: Array<{ kind: StepKind; deliverable?: string }>;
+  steps?: Array<{ kind: StepKind }>;
+  /** Confirmed saves of a deliverable's file seen during this run (local runs only): its id and when, nothing else. */
+  saved?: Array<{ deliverable_id: string; observed_at: string }>;
   step_count?: number;
   last_step_at?: string | null;
   /** True while this dashboard runs it (Stop is offered); false for a run recorded by another dashboard. */

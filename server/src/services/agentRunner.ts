@@ -12,7 +12,7 @@ import { categoryIds } from './contextCategories';
 import { GATE_TOOL, readGateLog, removeApprovalGate, writeApprovalGate, type ApprovalGate } from './approvalGate';
 import { processAlive, setAnalysisRunning } from './runState';
 import { refuseWhileUpdating } from './appActivity';
-import { stepsFromMessage, type RunStep } from './runSteps';
+import { stepsFromMessage, WritePairing, type RunStep } from './runSteps';
 import { acquireLease, launchUnderLease, releaseLease } from './runSlotLease';
 import { parseMarkdown } from '../utils/markdown';
 import { part, said, type SaidPart } from '../i18n/said';
@@ -216,9 +216,10 @@ export interface AgentRunnerAdapter {
   /**
    * With `gate`, every permission prompt goes to the approval gate instead of being refused. `onStep` hears each tool
    * call as the run makes it (#246), as a step with no contents. `launchKey` is the `launch_key` of the check that
-   * approved this run: the start is refused when the account changed since.
+   * approved this run: the start is refused when the account changed since. `onWrite` hears a file write only once the
+   * tool reported it done (#585 part 6b): the target as the agent named it, for the server to check; never shown.
    */
-  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits): RunHandle;
+  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits, onWrite?: (target: string) => void): RunHandle;
 }
 
 const MAX_TURNS = 80;
@@ -229,6 +230,8 @@ const KILL_GRACE_MS = 3_000;
 const STDERR_KEEP = 4096;
 const MAX_LINE = 1024 * 1024;
 const MAX_HEARD = 500;
+/** Tool call ids remembered per run for pairing writes with results; past this, no more saves are confirmed. */
+const MAX_CALL_IDS = 2000;
 
 /** Variables that would make Claude Code use an API account or another provider instead of the user's plan. */
 export const BILLING_OVERRIDES = [
@@ -543,7 +546,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     return { ...base, installed: true, logged_in: loggedIn, trusted, problems, account, config_folder: folder, account_fingerprint: accountFingerprint({ account, config_folder: folder }), launch_key: launchKey };
   }
 
-  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits): RunHandle {
+  start(workspace: string, prompt: string, done: (outcome: RunOutcome) => void, gate?: ApprovalGate, onStep?: (step: RunStep) => void, launchKey?: string, limits?: RunLimits, onWrite?: (target: string) => void): RunHandle {
     const bin = this.binary();
     if (!bin) throw httpError(409, 'Claude Code is not installed on this computer.');
     // Without a gate every prompt is refused (dontAsk). With one, prompts go to it: the only MCP server loaded.
@@ -571,6 +574,8 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     try { roots.push(fs.realpathSync(workspace)); } catch { /* the workspace path alone */ }
     // Tool calls already heard, by id: the last MAX_HEARD only, so a long run stays small.
     const heard = new Set<string>();
+    // File writes waiting for their result (#585 part 6b).
+    const writes = new WritePairing(MAX_CALL_IDS);
 
     const stop = (reason: StopReason): Promise<void> => {
       stopped ??= reason;
@@ -593,6 +598,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
           onStep(step);
         }
       }
+      if (onWrite && !finished) for (const target of writes.feed(m)) onWrite(target);
     };
     child.stdout?.setEncoding('utf-8');
     child.stdout?.on('data', (chunk: string) => {

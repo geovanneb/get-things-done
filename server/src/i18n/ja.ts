@@ -3867,6 +3867,7 @@ export default {
   "taskStart.changedWhileAsking": "確認している間に、タスク、編集内容、またはアカウントが変わりました。何も開始していません。タスクを確認して、もう一度開始してください。",
   "taskStart.rowStart": "タスクを開始",
   "taskStart.rowHint": "タスク全体をバックグラウンドで実行します。",
+  "taskStart.fileSeen": "この実行中に、この成果物のファイルが保存されました（{time}に確認）。",
   "taskStart.reworkManual": "変更が依頼されています。この更新はバックグラウンドでは実行できません。理由は「アシスタント」に表示されます。そこで「または自分でウィンドウを開いて実行」を使ってください（{label}）。",
   "taskStart.confirmUpdateTitle": "「{title}」をバックグラウンドで更新しますか？",
   "taskStart.updateWhat": "変更依頼に沿ってファイルを更新します：",

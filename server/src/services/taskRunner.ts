@@ -69,11 +69,18 @@ interface ReworkSnapshot {
 interface Snapshot { kind: RunKind; rows: Array<{ id: string; format: string; template_ref: string }>; started_at: string; rework?: ReworkSnapshot }
 
 /** A live step, as the page may see it: what kind of call, and the deliverable it wrote, when that is certain. */
-export interface TaskRunStep { kind: RunStep['kind']; deliverable?: string }
+export interface TaskRunStep { kind: RunStep['kind'] }
+
+/** A confirmed save of a deliverable's file, seen during this run: its id and when it was seen. Nothing else. */
+export interface TaskRunSaved { deliverable_id: string; observed_at: string }
+
+function savedList(observed: Record<string, string>): TaskRunSaved[] {
+  return Object.keys(observed).sort().map((id) => ({ deliverable_id: id, observed_at: observed[id]! }));
+}
 
 /** The run as the page sees it: the record plus, while it goes in this dashboard, its last steps. */
 export type TaskRunView = TaskRun & {
-  steps?: TaskRunStep[]; step_count?: number; last_step_at?: string | null; local?: boolean;
+  steps?: TaskRunStep[]; saved?: TaskRunSaved[]; step_count?: number; last_step_at?: string | null; local?: boolean;
   /** Ended, and the task changed since its result was decided: an earlier run, not the task's state now. */
   earlier?: boolean;
 };
@@ -90,6 +97,10 @@ interface Going {
   handle: RunHandle | null;
   stopRequested: StopReason | null;
   steps: TaskRunStep[];
+  /** Per deliverable: when a confirmed save of its file was last seen during this run (#585 part 6b). */
+  observed: Record<string, string>;
+  /** File checks going for confirmed writes: at most MAX_INSPECTIONS; more are dropped, never queued. */
+  inspecting: number;
   stepCount: number;
   lastStepAt: string | null;
   heartbeat: NodeJS.Timeout | null;
@@ -309,15 +320,46 @@ async function taskRunElsewhere(ws: string): Promise<string | null> {
   return null;
 }
 
-/** A deliverable's id, when a written path is certainly one of its files (`DEL-01_…`, `-`, `.`) in this task. */
-function deliverableOf(step: RunStep, taskId: string, ids: string[]): string | undefined {
-  const p = step.path;
-  if (!p) return undefined;
-  const prefix = `tasks/active/${taskId}/deliverables/`;
-  if (!p.startsWith(prefix)) return undefined;
-  const name = p.slice(prefix.length).toLowerCase();
-  if (name.includes('/')) return undefined;
-  return ids.find((id) => ['_', '-', '.'].some((sep) => name.startsWith(`${id.toLowerCase()}${sep}`)));
+/** At most this many file checks for confirmed writes at once per run; more are dropped (never queued). */
+export const MAX_INSPECTIONS = 8;
+
+/**
+ * The one deliverable a file name belongs to: its name starts with exactly one of the task's deliverable ids followed by
+ * `_`, `-` or `.` (any case). Two matches (DEL-01 and DEL-01-A for `DEL-01-A.md`) or none: no deliverable.
+ */
+export function deliverableForName(name: string, ids: string[]): string | null {
+  const n = name.toLowerCase();
+  const hits = ids.filter((id) => ['_', '-', '.'].some((sep) => n.startsWith(`${id.toLowerCase()}${sep}`)));
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/**
+ * After a write the tool reported done: the deliverable whose file it was, when the target is a regular file directly in
+ * this active task's `deliverables/` folder, reached with no link anywhere in its path, named after exactly one
+ * deliverable. Null for anything else, including a check that fails. Never returns or keeps the path.
+ */
+export async function confirmedDeliverable(ws: string, taskId: string, target: string, ids: string[]): Promise<string | null> {
+  try {
+    // A parent step anywhere ("a/b/../x") could pass through a linked folder before it is folded away: refused as named.
+    if (target.split(/[\\/]/).some((part) => part === '..' || part === '.')) return null;
+    const roots = [ws];
+    try { roots.push(await fsp.realpath(ws)); } catch { /* the workspace path alone */ }
+    let candidate: string | null = null;
+    for (const root of roots) {
+      const rel = path.relative(root, path.resolve(root, target));
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) { candidate = path.join(ws, rel); break; }
+    }
+    if (!candidate) return null;
+    const folder = path.join(ws, 'tasks', 'active', topLevelName(taskId), 'deliverables');
+    if (path.dirname(candidate) !== folder) return null;
+    const full = await workspaceEntry(ws, candidate);
+    const stat = await fsp.lstat(full);
+    // A hard link is another name for some other file: not this deliverable's own file.
+    if (!stat.isFile() || stat.nlink !== 1) return null;
+    return deliverableForName(path.basename(candidate), ids);
+  } catch {
+    return null;
+  }
 }
 
 export class TaskRunService {
@@ -489,7 +531,7 @@ export class TaskRunService {
     const ws = workspaceService.getWorkspacePath();
     const name = topLevelName(id);
     if (going && going.workspace === ws && going.id === name) {
-      return { ...going.run, steps: [...going.steps], step_count: going.stepCount, last_step_at: going.lastStepAt, local: true };
+      return { ...going.run, steps: [...going.steps], saved: savedList(going.observed), step_count: going.stepCount, last_step_at: going.lastStepAt, local: true };
     }
     const run = await readTaskRun(ws, name);
     if (!run) return null;
@@ -534,7 +576,7 @@ export class TaskRunService {
     const current: Going = {
       workspace: ws, id: name, ownerId: '', snapshot: { kind: 'first', rows: [], started_at: now },
       run: { task_id: name, run_id: runId, status: 'starting', started_at: now, ended_at: null, heartbeat_at: now, pid: null },
-      handle: null, stopRequested: null, steps: [], stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
+      handle: null, stopRequested: null, steps: [], observed: {}, inspecting: 0, stepCount: 0, lastStepAt: null, heartbeat: null, ending: false, writes: Promise.resolve(), done, resolveDone,
     };
     going = current;
     localTaskRuns.set(localKey(ws, name), runId);
@@ -594,7 +636,7 @@ export class TaskRunService {
           // Started from the waiting line: the line must still want it, decided here with nothing awaited before launch.
           if (input.mayLaunch && !input.mayLaunch()) throw httpError(409, 'The waiting line was paused.', 'line_paused');
           current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
-            undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
+            undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS, (target) => this.onWrite(current, target));
           return current.handle;
         }, (h) => h.pid ?? null);
         if (!current.handle) throw httpError(500, 'The run did not start.');
@@ -849,11 +891,21 @@ export class TaskRunService {
 
   private onStep(current: Going, step: RunStep): void {
     if (going !== current || current.run.status !== 'running') return;
-    const deliverable = deliverableOf(step, current.id, current.snapshot.rows.map((r) => r.id));
-    const shown: TaskRunStep = deliverable && (step.kind === 'write' || step.kind === 'edit') ? { kind: step.kind, deliverable } : { kind: step.kind };
+    // A call says nothing about whether it worked: no deliverable is tied to it (see onWrite).
+    const shown: TaskRunStep = { kind: step.kind };
     current.stepCount += 1;
     current.lastStepAt = new Date().toISOString();
     current.steps = [...current.steps.slice(1 - KEEP_STEPS), shown];
+  }
+
+  /** A write the tool reported done: tie it to a deliverable only once its file checks out (confirmedDeliverable). */
+  private onWrite(current: Going, target: string): void {
+    if (going !== current || current.run.status !== 'running' || current.inspecting >= MAX_INSPECTIONS) return;
+    current.inspecting += 1;
+    void confirmedDeliverable(current.workspace, current.id, target, current.snapshot.rows.map((r) => r.id)).then((id) => {
+      if (!id || going !== current || current.run.status !== 'running') return;
+      current.observed = { ...current.observed, [id]: new Date().toISOString() };
+    }).finally(() => { current.inspecting -= 1; });
   }
 
   /** Stop: only the run the page saw (`runId`). Before launch it never launches; after, its whole tree is ended. */

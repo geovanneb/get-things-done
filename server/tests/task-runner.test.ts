@@ -51,14 +51,14 @@ async function seen(fake: ReturnType<typeof fakeAdapter>) {
 
 /** An adapter that runs nothing: the test plays the assistant and decides when and how the run ends. */
 function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: boolean; onStart?: () => void } = {}) {
-  const runs: { prompt: string; limits?: RunLimits; done: (o: RunOutcome) => void; alive: boolean; step?: (s: import('../src/services/runSteps').RunStep) => void }[] = [];
+  const runs: { prompt: string; limits?: RunLimits; done: (o: RunOutcome) => void; alive: boolean; step?: (s: import('../src/services/runSteps').RunStep) => void; write?: (target: string) => void }[] = [];
   const stops: StopReason[] = [];
   const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
   const adapter: AgentRunnerAdapter = {
     id: 'fake', label: 'Fake tool',
     status: async () => { await options.beforeStatus?.(); return { ...status }; },
-    start: (_ws, prompt, done, _gate, onStep, _key, limits) => {
-      const run = { prompt, limits, done, alive: true, step: onStep };
+    start: (_ws, prompt, done, _gate, onStep, _key, limits, onWrite) => {
+      const run = { prompt, limits, done, alive: true, step: onStep, write: onWrite };
       runs.push(run);
       options.onStart?.();
       return {
@@ -306,7 +306,8 @@ test('the run record and the live view carry only ids, states, times, counts and
   fake.runs[0]!.step?.({ kind: 'write', path: `tasks/active/${ID}/deliverables/DEL-01_secret-plan.md` });
   fake.runs[0]!.step?.({ kind: 'read', path: 'context/company/private-note/note.md' });
   const live = await service.get(ID);
-  assert.deepEqual(live?.steps, [{ kind: 'write', deliverable: 'DEL-01' }, { kind: 'read' }]);
+  // A call proves no save: no deliverable is tied to it (only a confirmed write is, as `saved`).
+  assert.deepEqual(live?.steps, [{ kind: 'write' }, { kind: 'read' }]);
   fake.runs[0]!.done({ exit_code: 1, result: { subtype: 'error', is_error: true, result: 'Fictional secret reply text' }, stderr: 'secret stderr', cleanup: 'verified' });
   assert.ok(await idle());
   const saved = await fsp.readFile(path.join(ws, '.situation-board', 'task-runs', `${ID}.json`), 'utf-8');
@@ -532,4 +533,37 @@ test('a failure right after launch (the lease cannot be written) stops the run b
     assert.ok(await idle(), `${kind}: released once gone`);
     if (kind === 'task') assert.deepEqual(await readOwner(ws, ID), { state: 'free' });
   }
+});
+
+test('a deliverable row shows only a confirmed save of its own file: its id and when, never a path or a name', posix, async (t) => {
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, await seen(fake));
+  const run = fake.runs[0]!;
+  const dir = path.join(ws, 'tasks', 'active', ID, 'deliverables');
+  await fsp.mkdir(dir, { recursive: true });
+  // A call alone (not confirmed): a step with no deliverable.
+  run.step?.({ kind: 'write', path: `tasks/active/${ID}/deliverables/DEL-01_secret-name.md` });
+  let view = await service.get(ID);
+  assert.deepEqual(view?.steps?.at(-1), { kind: 'write' }, 'no deliverable on an unconfirmed call');
+  assert.deepEqual(view?.saved ?? [], []);
+  // A confirmed write of a file that is not there yet: nothing.
+  run.write?.(path.join(dir, 'DEL-01_secret-name.md'));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await service.get(ID))?.saved ?? [], []);
+  // The file is there and the write was confirmed: the row's id and a time.
+  await fsp.writeFile(path.join(dir, 'DEL-01_secret-name.md'), 'secret content');
+  run.write?.(path.join(dir, 'DEL-01_secret-name.md'));
+  assert.ok(await eventually(async () => ((await service.get(ID))?.saved ?? []).length === 1));
+  view = await service.get(ID);
+  assert.equal(view?.saved?.[0]?.deliverable_id, 'DEL-01');
+  assert.ok(!Number.isNaN(Date.parse(view?.saved?.[0]?.observed_at ?? '')));
+  const text = JSON.stringify(view);
+  for (const leak of ['secret-name', 'secret content', 'deliverables/', ws]) assert.ok(!text.includes(leak), `the view never carries ${leak}`);
+  const record = await fsp.readFile(path.join(ws, '.situation-board', 'task-runs', `${ID}.json`), 'utf-8');
+  assert.ok(!record.includes('secret-name') && !record.includes('DEL-01_'), 'the saved record carries no file name');
+  run.alive = false;
+  run.done({ exit_code: 1, result: null, stderr: '', cleanup: 'verified' });
+  assert.ok(await idle());
 });
