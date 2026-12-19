@@ -20,9 +20,11 @@ export interface TaskOwner {
   task_id: string;
   /** Random; a release names it, so a release meant for an earlier start never removes a newer one. */
   owner_id: string;
-  kind: 'terminal' | 'editor';
+  /** `background`: a run the dashboard itself started without a window (#585 part 5); `run_id` names it. */
+  kind: 'terminal' | 'editor' | 'background';
   tool: OwnerTool;
   started_at: string;
+  run_id?: string;
 }
 
 /** What the record says: no record, a readable one, or one that cannot be read (treated as owned, never as free). */
@@ -48,10 +50,14 @@ function parse(text: string, id: string): TaskOwner | null {
   const r = v as Record<string, unknown>;
   if (r['task_id'] !== id) return null;
   if (typeof r['owner_id'] !== 'string' || !OWNER_ID.test(r['owner_id'])) return null;
-  if (r['kind'] !== 'terminal' && r['kind'] !== 'editor') return null;
+  if (r['kind'] !== 'terminal' && r['kind'] !== 'editor' && r['kind'] !== 'background') return null;
   if (typeof r['tool'] !== 'string' || !TOOLS.includes(r['tool'] as OwnerTool)) return null;
   if (typeof r['started_at'] !== 'string' || !ISO.test(r['started_at'])) return null;
-  return { task_id: id, owner_id: r['owner_id'], kind: r['kind'], tool: r['tool'] as OwnerTool, started_at: r['started_at'] };
+  // A background run names its run; nothing else may carry one.
+  if (r['kind'] === 'background' ? typeof r['run_id'] !== 'string' || !OWNER_ID.test(r['run_id']) : r['run_id'] !== undefined) return null;
+  const owner: TaskOwner = { task_id: id, owner_id: r['owner_id'], kind: r['kind'], tool: r['tool'] as OwnerTool, started_at: r['started_at'] };
+  if (r['kind'] === 'background') owner.run_id = r['run_id'] as string;
+  return owner;
 }
 
 /** The task's record. Only a confirmed absence is free: a linked, unreadable or malformed record is not. */
@@ -76,8 +82,12 @@ export async function readOwner(ws: string, id: string): Promise<OwnerState> {
 }
 
 /** A new record for the task (the caller holds the task's lock and has seen it free). */
-export async function writeOwner(ws: string, id: string, tool: OwnerTool, kind: TaskOwner['kind'], now = new Date()): Promise<TaskOwner> {
+export async function writeOwner(ws: string, id: string, tool: OwnerTool, kind: TaskOwner['kind'], now = new Date(), runId?: string): Promise<TaskOwner> {
   const owner: TaskOwner = { task_id: id, owner_id: randomBytes(16).toString('hex'), kind, tool, started_at: now.toISOString() };
+  if (kind === 'background') {
+    if (!runId || !OWNER_ID.test(runId)) throw new Error('A background run needs its run id.');
+    owner.run_id = runId;
+  }
   await writeWorkspaceFile(ws, path.join(ws, ...ownerRecordPath(id).split('/')), `${JSON.stringify(owner, null, 2)}\n`);
   return owner;
 }
