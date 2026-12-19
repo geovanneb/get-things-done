@@ -49,12 +49,13 @@ for (const rename of [false, true]) {
     const plan = planTaskPublication(input);
     assert.ok(plan.ok);
     assert.equal(plan.archive?.source, old);
-    assert.equal(plan.archive?.destination, 'backups/report.md');
+    const expected = rename ? 'backups/report.md' : 'backups/2026-12-19T10-00-01-000Z-report.md';
+    assert.equal(plan.archive?.destination, expected);
     assert.equal(plan.archive?.retireOriginal, rename);
     assert.equal(plan.outputs[0].mode, rename ? 'create' : 'replace');
     assert.notEqual(plan.archive?.sha256, plan.outputs[0].sha256);
     assert.deepEqual(plan.edits.request, { id: 'C2', status: 'addressed', addressed_at: '2026-12-19T10:00:02.000Z' });
-    const collision = fixture(true, [file('backups/REPORT.md', 'old text')]);
+    const collision = fixture(true, [file(expected.replace('report.md', 'REPORT.md'), 'old text')]);
     assert.deepEqual(planTaskPublication({ ...collision, staged: input.staged }), { ok: false, reason: 'name_taken' });
   });
 }
