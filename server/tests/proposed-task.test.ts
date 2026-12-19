@@ -69,7 +69,14 @@ for (const rework of [false, true]) {
     await writeFile(join(root, result.outputs[0].destination), input.staged[0].bytes!);
     await writeFile(join(root, result.log.destination), input.staged[1].bytes!);
     if (result.archive) await writeFile(join(root, result.archive.destination), 'old');
+    if (rework) await writeFile(join(root, 'executions/2027-01-01T00-00-00-000Z.md'), 'future');
     assert.deepEqual((await checkTaskOutputs(id)).findings, []);
+    for (const content of [' '.repeat(4096) + 'x', '\uFEFF' + ' '.repeat(4093) + 'x']) {
+      input.staged = [file('DEL-01/new.md', content), input.staged[1]];
+      assert.deepEqual(await checkProposedTask(input), { ok: false, reason: 'invalid_output' });
+      await writeFile(join(root, result.outputs[0].destination), content);
+      assert.deepEqual((await checkTaskOutputs(id)).findings.map(f => f.code), ['file_empty']);
+    }
   });
 }
 
@@ -105,4 +112,27 @@ test('rechecking after a same-size substitution invalidates the old binding', as
   input.current.entries = input.current.entries.map(e => e.path === 'task.md'
     ? file(e.path, Buffer.from(e.bytes!).toString().replace('Note', 'Edit')) : e);
   assert.deepEqual(await checkProposedTask(input), { ok: false, reason: 'changed_meanwhile' });
+});
+
+test('a rolled-over date cannot match an otherwise consistent projection', async () => {
+  const input = fixture(false, { updated_at: '2026-02-30T01:00:00Z' });
+  input.task.updated_at = '2026-03-02T01:00:00.000Z';
+  assert.deepEqual(await checkProposedTask(input), { ok: false, reason: 'invalid_task' });
+});
+
+test('protects the original and the entire feedback history', async () => {
+  for (const [path, body, reason] of [
+    ['DEL-01/OLD.md', 'new', 'name_taken'], ['DEL-01/new.md', ' old ', 'unchanged'],
+    ['DEL-01/../new.md', 'new', 'invalid_stage'], ['wrong/new.md', 'new', 'invalid_output'],
+  ]) {
+    const input = fixture(true);
+    input.staged = [file(path, body), input.staged[1]];
+    assert.deepEqual(await checkProposedTask(input), { ok: false, reason });
+  }
+  for (const text of ['More detail', 'once']) {
+    const input = fixture(true);
+    input.afterRun.entries = input.afterRun.entries.map(e => e.path === 'task.md'
+      ? file(e.path, Buffer.from(e.bytes!).toString().replace(text, 'x'.repeat(text.length))) : e);
+    assert.deepEqual(await checkProposedTask(input), { ok: false, reason: 'inputs_changed' });
+  }
 });
