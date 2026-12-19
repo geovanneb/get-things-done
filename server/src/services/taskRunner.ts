@@ -79,6 +79,12 @@ const KEEP_STEPS = 50;
 const DELIVERABLE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const BACKGROUND_FORMATS = new Set(['md', 'html']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+/** A refusal of a file-writing tool, read only from a plain-text tool name; any other shape is not a write (never converted). */
+const isRefusedWrite = (d: unknown): boolean => {
+  if (!d || typeof d !== 'object') return false;
+  const name = (d as Record<string, unknown>)['tool_name'];
+  return typeof name === 'string' && WRITE_TOOLS.has(name);
+};
 
 let going: Going | null = null;
 const workspaceService = new WorkspaceService();
@@ -435,7 +441,7 @@ export class TaskRunService {
     }
     const result = await this.verdict(current, { ...outcome, stopped }).catch((): Pick<TaskRun, 'status' | 'reason' | 'findings'> => ({ status: 'incomplete', reason: 'verify_failed' }));
     const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
-    const refusedWrites = denials.filter((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name']))).length;
+    const refusedWrites = denials.filter(isRefusedWrite).length;
     const revision = await taskRevision(current.workspace, current.id);
     current.run = {
       ...current.run, ...result, ended_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(),
@@ -481,9 +487,14 @@ export class TaskRunService {
   private async verify(current: Going, outcome: RunOutcome): Promise<Pick<TaskRun, 'status' | 'reason' | 'findings'>> {
     const incomplete = (reason: TaskRunReason, findings: TaskRunFinding[] = []) => ({ status: 'incomplete' as const, reason, findings });
     const ws = current.workspace;
-    const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
-    if (denials.some((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name'])))) {
-      return incomplete('writes_refused');
+    const reported = outcome.result?.permission_denials;
+    const denials: unknown[] = Array.isArray(reported) ? reported : [];
+    if (denials.some(isRefusedWrite)) return incomplete('writes_refused');
+    // Any other refused step (a command such as a converter or a script, another tool, a refusal in a shape it does not
+    // know) also keeps the run from success: the files may look done without the step the work needed. Conservative on
+    // purpose; the refused step itself is never kept or shown.
+    if (denials.length > 0 || (reported !== undefined && !Array.isArray(reported))) {
+      return incomplete('command_refused');
     }
     const taskDir = path.join(ws, 'tasks', 'active', current.id);
     const file = await workspaceEntry(ws, path.join(taskDir, 'task.md'));
