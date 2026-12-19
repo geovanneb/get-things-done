@@ -742,7 +742,9 @@ export class TaskRunService {
     const openNow = (Array.isArray(is.data['change_requests']) ? is.data['change_requests'] : [])[rework.open] as Record<string, unknown> | undefined;
     if (!openNow || !isoMoment(openNow['addressed_at'])) return false;
     if (was.content.trimEnd() !== is.content.trimEnd()) return false;
-    const strip = (raw: Record<string, unknown>) => {
+    // The update must have been saved with a real moment (an impossible date would roll over to a later one).
+    if (!isoMoment(is.data['updated_at'])) return false;
+    const strip = (raw: Record<string, unknown>, base: Record<string, unknown>) => {
       const d: Record<string, unknown> = { ...raw };
       for (const k of ['status', 'updated_at']) delete d[k];
       // Every change request exactly as it was, every field; only the open one's status and addressed_at may change.
@@ -753,7 +755,7 @@ export class TaskRunService {
         return rest;
       });
       // Naming the agent is allowed when none was named (missing, null or empty), as the task procedure asks.
-      const before = (was.data as Record<string, unknown>)['preferred_agent'];
+      const before = base['preferred_agent'];
       const after = raw['preferred_agent'];
       if ((before === undefined || before === null || before === '') && (after === undefined || after === null || after === '' || (typeof after === 'string' && AGENT_NAME.test(after)))) {
         delete d['preferred_agent'];
@@ -765,8 +767,14 @@ export class TaskRunService {
       });
       return d;
     };
-    const wasData = strip(was.data as Record<string, unknown>);
-    return canonical(wasData) === canonical(strip(is.data as Record<string, unknown>));
+    const same = (w: Record<string, unknown>, i: Record<string, unknown>) => canonical(strip(w, w)) === canonical(strip(i, w));
+    if (!same(was.data, is.data)) return false;
+    // And as the app reads it (where an unquoted timestamp becomes a date): a text turned into a date, or the other
+    // way round, outside a timestamp field is a change (a title that becomes a date is shown as untitled).
+    const { parseMarkdown } = await import('../utils/markdown');
+    const wasApp = parseMarkdown(before.toString('utf-8')).data as Record<string, unknown>;
+    const isApp = parseMarkdown(after.toString('utf-8')).data as Record<string, unknown>;
+    return same(wasApp, isApp);
   }
 
   /**

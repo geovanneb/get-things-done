@@ -259,6 +259,20 @@ test('a rework is incomplete when it changed anything in the task file beyond wh
     await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^title: .*$/m, 'title: 2026-05-31T20:00:00-04:00'));
   }, { title: '2026-06-01T00:00:00.000Z' });
   assert.equal(dated.run?.reason, 'task_edited', `title turned into a date: ${JSON.stringify(dated.run)}`);
+  // Only the quotes removed (same text): the app now reads a date, so the title is lost: a change.
+  const unquotedTitle = await runWith(t, async (ws) => {
+    await rework(ws);
+    const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+    await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^title: .*$/m, 'title: 2026-06-01T00:00:00.000Z'));
+  }, { title: '2026-06-01T00:00:00.000Z' });
+  assert.equal(unquotedTitle.run?.reason, 'task_edited', `title unquoted: ${JSON.stringify(unquotedTitle.run)}`);
+  // updated_at saved as an impossible date (it would roll over past the start): not a valid save.
+  const badSave = await runWith(t, async (ws) => {
+    await rework(ws);
+    const file = path.join(ws, 'tasks', 'active', ID, 'task.md');
+    await fsp.writeFile(file, (await fsp.readFile(file, 'utf-8')).replace(/^updated_at: .*$/m, 'updated_at: 2026-06-31T12:00:00Z'));
+  });
+  assert.equal(badSave.run?.status, 'incomplete', `impossible updated_at: ${JSON.stringify(badSave.run)}`);
   // Request timestamps saved again in another spelling of the same moment (unquoted, with milliseconds): no change.
   const earlier = { ...EARLIER, requested_at: '2026-06-01T11:00:00Z', addressed_at: '2026-06-01T12:00:00Z' };
   const respelled = await runWith(t, (ws) => rework(ws, { requests: [{ ...earlier, requested_at: new Date(earlier.requested_at), addressed_at: new Date(earlier.addressed_at) }, { ...OPEN, status: 'addressed', addressed_at: new Date().toISOString() }] }), { change_requests: [earlier, OPEN] });
