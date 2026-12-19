@@ -185,3 +185,18 @@ test('accepts the last available history slots, size limits and both log time bo
   const full = fixture(false, Array.from({ length: 1993 }, (_, i) => file('notes/' + i)));
   assert.deepEqual(planTaskPublication(full), { ok: false, reason: 'over_budget' });
 });
+
+test('staged text must pass the same first 4096 bytes check as the task page', () => {
+  for (const format of ['md', 'html']) {
+    const input = fixture();
+    input.task.rows = [{ ...input.task.rows[0], format }];
+    const plan = (content: string) => planTaskPublication({
+      ...input, staged: [file('DEL-01/report.' + format, content), file(log.path, ' '.repeat(4096) + 'log')],
+    });
+    assert.ok(plan(' '.repeat(4095) + 'x').ok);
+    assert.ok(plan(' '.repeat(4095) + '例').ok);
+    for (const blank of [' '.repeat(4096), '\uFEFF' + ' '.repeat(4093)]) {
+      assert.deepEqual(plan(blank + 'x'), { ok: false, reason: 'invalid_output' });
+    }
+  }
+});
