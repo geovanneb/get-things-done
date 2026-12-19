@@ -9,7 +9,7 @@ import type { Translate } from '../../../server/src/i18n/messages';
 
 export type OutputFinding =
   | { code: 'no_rows' | 'no_run_log' | 'log_before_feedback' }
-  | { code: 'not_complete' | 'no_file_path' | 'link_unverified' | 'office_encrypted' | 'unreadable'; deliverable: string }
+  | { code: 'not_complete' | 'no_file_path' | 'link_unverified' | 'office_encrypted' | 'pdf_damaged' | 'unreadable'; deliverable: string }
   | { code: 'file_missing' | 'file_empty' | 'wrong_format' | 'format_unverified'; deliverable: string; format: string | null }
   | { code: 'open_change_requests' | 'unknown_change_requests'; count: number };
 
@@ -94,6 +94,7 @@ export function findingMessage(f: OutputFinding, latestLog: OutputCheckResult['l
     case 'no_file_path': return t('outputCheck.noFilePath', { id: f.deliverable });
     case 'link_unverified': return t('outputCheck.linkUnverified', { id: f.deliverable });
     case 'office_encrypted': return t('outputCheck.officeEncrypted', { id: f.deliverable });
+    case 'pdf_damaged': return t('outputCheck.pdfDamaged', { id: f.deliverable });
     case 'unreadable': return t('outputCheck.unreadable', { id: f.deliverable });
     case 'format_unverified': return t('outputCheck.formatUnverified', { id: f.deliverable });
     default: {

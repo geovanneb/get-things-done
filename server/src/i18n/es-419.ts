@@ -349,6 +349,7 @@ export default {
   "outputCheck.wrongFormatNoFormat": "{id}: el archivo no parece del tipo correcto.",
   "outputCheck.formatUnverified": "{id}: no se pudo verificar el tipo de este archivo.",
   "outputCheck.officeEncrypted": "{id}: el archivo está protegido (por ejemplo, con una etiqueta de confidencialidad), así que no se pudo revisar su tipo.",
+  "outputCheck.pdfDamaged": "{id}: el archivo PDF parece dañado o incompleto (no termina como un PDF terminado).",
   "outputCheck.unreadable": "{id}: no se pudo leer el archivo.",
   "outputCheck.openChangeRequests": {"one": "{count} solicitud de cambio sigue abierta.", "other": "{count} solicitudes de cambio siguen abiertas."},
   "outputCheck.unknownChangeRequests": {"one": "{count} solicitud de cambio tiene un estado que la app no conoce.", "other": "{count} solicitudes de cambio tienen un estado que la app no conoce."},

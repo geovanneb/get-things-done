@@ -348,6 +348,7 @@ export const en = {
   "outputCheck.wrongFormatNoFormat": "{id}: the file does not look like the right type.",
   "outputCheck.formatUnverified": "{id}: could not verify this file's type.",
   "outputCheck.officeEncrypted": "{id}: the file is protected (for example by a sensitivity label), so its type could not be checked.",
+  "outputCheck.pdfDamaged": "{id}: the PDF file looks damaged or incomplete (it does not end the way a finished PDF does).",
   "outputCheck.unreadable": "{id}: the file could not be read.",
   "outputCheck.openChangeRequests": {"one": "{count} change request is still open.", "other": "{count} change requests are still open."},
   "outputCheck.unknownChangeRequests": {"one": "{count} change request has a state the app does not know.", "other": "{count} change requests have a state the app does not know."},
