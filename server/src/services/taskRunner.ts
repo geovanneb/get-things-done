@@ -1,5 +1,3 @@
-import matter from 'gray-matter';
-import yaml from 'js-yaml';
 import * as fsp from 'fs/promises';
 import { constants as fsConstants } from 'fs';
 import * as path from 'path';
@@ -180,18 +178,6 @@ function isoMoment(v: unknown): string {
   if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > days || Number(h) > 23 || Number(mi) > 59 || Number(se) > 59) return '';
   const ms = Date.parse(text);
   return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
-}
-
-/** A task file's frontmatter read with YAML's core schema (no dates: timestamps stay their text) and its body. */
-function rawTask(text: string): { data: Record<string, unknown>; content: string } | null {
-  try {
-    const parsed = matter(text, { engines: { yaml: (str: string) => yaml.safeLoad(str, { schema: yaml.CORE_SCHEMA }) as object } });
-    const data = parsed.data;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    return { data: data as Record<string, unknown>, content: parsed.content };
-  } catch {
-    return null;
-  }
 }
 
 /** Fields that hold a timestamp: written quoted or unquoted, a text and a date with the same moment are the same. */
@@ -735,8 +721,9 @@ export class TaskRunService {
     // Read for this comparison with YAML's core schema: no value is turned into a date, so an impossible date (June
     // 31, a one-digit month) stays the text written instead of rolling over to a real date. Timestamp fields are then
     // compared by their moment only when they are real dates (isoMoment), otherwise as written.
-    const was = rawTask(before.toString('utf-8'));
-    const is = rawTask(after.toString('utf-8'));
+    const { parseMarkdownAsText } = await import('../utils/markdown');
+    const was = parseMarkdownAsText(before.toString('utf-8'));
+    const is = parseMarkdownAsText(after.toString('utf-8'));
     if (!was || !is) return false;
     // The open request, now addressed, must carry a real moment.
     const openNow = (Array.isArray(is.data['change_requests']) ? is.data['change_requests'] : [])[rework.open] as Record<string, unknown> | undefined;
