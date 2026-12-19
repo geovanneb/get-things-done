@@ -37,6 +37,10 @@ export async function stageTaskDraft(ws: string, run: string, source: PublishInp
   pending.set(k, { token, run, expires: Date.now() + TTL, candidateSha256: plan.candidateSha256, input, timer });
 }
 
+export function draftSpaceAvailable() {
+  return pending.size < maxDrafts;
+}
+
 export function hasDraft(ws: string, id: string) {
   const k = key(ws, id);
   const draft = pending.get(k);

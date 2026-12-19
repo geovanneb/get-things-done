@@ -1,6 +1,7 @@
 import React from 'react';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import Button from '@/components/common/Button';
+import { useConfirm } from '@/components/common/ConfirmDialog';
 import Modal from '@/components/common/Modal';
 import Notice from '@/components/common/Notice';
 import { useNotify } from '@/hooks/useNotify';
@@ -21,6 +22,7 @@ export default function DraftReview({ taskId, workspace, dirty, recovery }: {
 }) {
   const { t } = useLanguage();
   const notify = useNotify();
+  const confirm = useConfirm();
   const ctx = useTaskRun();
   const [preview, setPreview] = React.useState<Preview | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -38,6 +40,9 @@ export default function DraftReview({ taskId, workspace, dirty, recovery }: {
 
   async function act(action: 'review' | 'publish' | 'discard' | 'acknowledge') {
     if (busy || !workspace) return;
+    if (action === 'discard' && !(await confirm({ title: t('taskDraft.discard'), message: t('taskDraft.discardConfirm'),
+      confirmLabel: t('taskDraft.discard') }))) return;
+    if (!active.current) return;
     setBusy(true);
     try {
       if (action === 'review') {

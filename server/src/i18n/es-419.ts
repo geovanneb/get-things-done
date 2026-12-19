@@ -3859,6 +3859,8 @@ export default {
   "taskDraft.recovery": "Se interrumpió el guardado. Revisa los archivos y las copias de recuperación. Conservar los archivos cierra el aviso y guarda las copias en el historial.",
   "taskDraft.details": "Carpetas de recuperación antes y después de confirmar",
   "taskDraft.keep": "Conservar archivos actuales",
+  "taskDraft.discardConfirm": "¿Descartar este borrador? La tarea y los archivos no cambiarán.",
+  "taskDraft.gone": "El borrador ya no está disponible. Prepara uno nuevo para continuar.",
   "taskRun.incomplete.extra_log": "La actualización agregó más de un archivo a la carpeta de registros. Una actualización en segundo plano escribe exactamente un registro: revisa esa carpeta.",
   "taskRun.incomplete.logs_changed": "Se cambió o se eliminó un registro de ejecución anterior.",
   "taskRun.incomplete.requests_open": "Claude dejó tu pedido abierto. Revisa el registro de trabajo antes de seguir.",
