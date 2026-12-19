@@ -414,7 +414,7 @@ test('the workspace\'s run lease: another dashboard\'s live lease refuses a star
   assert.equal(await fsp.readFile(file, 'utf-8').catch(() => null), null, 'given back once it ended');
   // A lease that cannot be read blocks (never read as free).
   await fsp.writeFile(file, '{not json');
-  await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'running_elsewhere');
+  await assert.rejects(service.start(ID, await seen(fake)), (err: Error & { details?: { code?: string } }) => err.details?.code === 'lease_unreadable');
 });
 
 test('an analysis whose clean-up is not confirmed keeps the workspace lease on disk until it is gone', posix, async (t) => {
