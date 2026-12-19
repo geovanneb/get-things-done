@@ -11,6 +11,7 @@ import { reasonKey, refusalKey, stepKey, unfinished, notEligibleKey, QUIET_MS } 
 import { formatDate } from '@/utils/format';
 import type { QueueEntry, TaskQueueView } from '@/utils/taskQueue';
 import { notStartedKey, pausedKey, queueRefusalKey } from '@/utils/taskQueue';
+import DraftReview from './DraftReview';
 import { useTaskRun } from './TaskRunContext';
 
 /**
@@ -87,11 +88,14 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
 
   if (going && run) return <Going run={run} label={label} now={now} stopping={busy === 'stop'} onStop={() => void stop()} />;
 
+  if (state.draft || state.recovery) return <DraftReview key={JSON.stringify([workspace, taskId, run?.run_id])}
+    taskId={taskId} workspace={workspace} dirty={dirty} recovery={state.recovery} />;
+
   if (inLine && mine && line) {
     return <InLine entry={mine} line={line} busy={busy === 'line'} onChange={(p, b) => void changeLine(p, b)} />;
   }
 
-  const eligible = state.eligible.ok && !runnerProblem;
+  const eligible = (state.eligible.ok || state.draftOnly) && !runnerProblem;
   const rework = state.eligible.kind === 'rework';
   const reason = !state.eligible.ok
     ? (state.eligible.code === 'format' ? t('taskRun.no.format', { format: state.eligible.format ?? '' }) : t(notEligibleKey(state.eligible.code)))
@@ -105,10 +109,11 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
           {t('taskQueue.notStartedTitle')} {t(notStartedKey(mine.reason))}
         </Notice>
       )}
-      {run && <Ended run={run} />}
+      {run?.reason === 'draft_ready' && !run.earlier && <Notice tone="info">{t('taskDraft.gone')}</Notice>}
+      {run && run.reason !== 'draft_ready' && <Ended run={run} />}
       {eligible ? (
         <>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 'var(--space-1)' }}>
+          {!state.draftOnly && <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 'var(--space-1)' }}>
             <Button size="sm" variant="primary" loading={!!ctx?.launching} disabled={!ctx?.canStart}
               title={dirty ? t('taskOwner.saveFirst') : undefined} onClick={() => void ctx?.startTask()}>
               {rework ? t('taskRun.update') : t('taskRun.start')}
@@ -117,6 +122,10 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
               {dirty ? t('taskOwner.saveFirst') : rework ? t('taskRun.updateHint', { label }) : t('taskRun.startHint', { label })}
               {!dirty && runner?.account?.email && <> {t('taskRun.account', { account: runner.account.email })}</>}
             </p>
+          </div>}
+          <div style={{ display: 'grid', gap: 'var(--space-1)', justifyItems: 'start' }}>
+            <Button size="sm" disabled={!ctx?.canDraft} onClick={() => void ctx?.startTask(true)}>{t('taskDraft.prepare')}</Button>
+            <p style={{ margin: 0, color: 'var(--color-text-muted)', fontSize: 'var(--text-xs)' }}>{state.draftOnly ? t('taskDraft.report') : t('taskDraft.hint')}</p>
           </div>
           <details>
             <summary style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>{t('taskRun.orYourself')}</summary>

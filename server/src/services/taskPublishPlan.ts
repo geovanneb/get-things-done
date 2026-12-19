@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { validReport, type ReportReceipt } from './draftReport';
+import { hasTextInSample } from '../utils/textOutput';
 
 // Pure model only. A trusted collector would have to provide complete inventories,
 // reject linked ancestors and decode the frozen task with the workspace parser.
@@ -11,6 +13,7 @@ type Row = {
   file_path?: string; fill_file?: string;
 };
 export interface PublishInput {
+  reports?: readonly ReportReceipt[];
   outcome: { clean: boolean; denials: number };
   task: {
     id: string; status: string; updated_at: string; rows: readonly Row[];
@@ -91,6 +94,9 @@ export function planTaskPublication(input: PublishInput) {
   if (!matches(afterRun)) return refuse('inputs_changed');
   if (!matches(current)) return refuse('changed_meanwhile');
 
+  const pdfRows = task.rows.filter(r => r.format === 'pdf');
+  if (pdfRows.length !== (input.reports?.length ?? 0) || pdfRows.length > 3
+    || (pdfRows.length && task.status === 'in_progress')) return refuse('unsupported_task');
   const open = task.requests.filter(r => r.status === 'open');
   const rework = task.status === 'in_progress';
   const eligible = rework
@@ -137,13 +143,18 @@ export function planTaskPublication(input: PublishInput) {
   let archive: { source: string; destination: string; sha256: string; retireOriginal: boolean } | undefined;
   for (const row of task.rows) {
     if (!/^[A-Za-z0-9_-]{1,40}$/.test(row.id) || ids.has(alias(row.id)) || !row.template_ref.trim()
-      || !['md', 'html'].includes(row.format) || row.fill_file !== undefined
+      || !['md', 'html', 'pdf'].includes(row.format) || row.fill_file !== undefined
       || (rework ? row.status !== 'complete' : row.status !== 'pending' || row.file_path !== undefined))
       return refuse('unsupported_task');
     ids.add(alias(row.id));
     const file = byId.get(row.id);
-    const content = file && text(file, 5 * MiB);
-    if (!file?.bytes || !content || !file.path.toLowerCase().endsWith('.' + row.format)) return refuse('invalid_output');
+    if (!file?.bytes || file.kind !== 'file' || !file.path.toLowerCase().endsWith('.' + row.format))
+      return refuse('invalid_output');
+    const content = row.format === 'pdf' ? '' : text(file, 5 * MiB);
+    if (row.format === 'pdf') {
+      const receipt = input.reports?.find(r => r.id === row.id);
+      if (!validReport(receipt, row.id, row.template_ref, file.bytes)) return refuse('invalid_output');
+    } else if (!content || !hasTextInSample(file.bytes)) return refuse('invalid_output');
     const destination = 'deliverables/' + file.path.split('/')[1];
     if (rework) {
       const source = previous[0];
@@ -152,7 +163,13 @@ export function planTaskPublication(input: PublishInput) {
       if (!original || row.file_path !== prefix + source || !source.toLowerCase().endsWith('.' + row.format))
         return refuse('invalid_snapshot');
       if (original === content) return refuse('unchanged');
-      const backup = 'backups/' + source.split('/')[1];
+      const originalName = source.split('/')[1];
+      // Same-name updates can recur. Reserve a distinct, reviewable name for
+      // each version. Renames still archive the original under its own name.
+      const backupName = source === destination
+        ? log.path.split('/')[1].slice(0, -3) + '-' + originalName : originalName;
+      if (!safe(backupName)) return refuse('name_taken');
+      const backup = 'backups/' + backupName;
       if (occupied.has(alias(backup))) return refuse('name_taken');
       archive = { source, destination: backup, sha256: frozen.get(source)!, retireOriginal: source !== destination };
     }

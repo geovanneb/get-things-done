@@ -53,7 +53,7 @@ async function seen(fake: ReturnType<typeof fakeAdapter>) {
 function fakeAdapter(options: { beforeStatus?: () => Promise<void>; stuck?: boolean; onStart?: () => void } = {}) {
   const runs: { prompt: string; limits?: RunLimits; done: (o: RunOutcome) => void; alive: boolean; step?: (s: import('../src/services/runSteps').RunStep) => void; write?: (target: string) => void }[] = [];
   const stops: StopReason[] = [];
-  const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
+  const status = { id: 'fake', label: 'Fake tool', installed: true, logged_in: true, trusted: true, problems: [] as { code: 'not_logged_in'; message: string }[], account: { email: 'someone@example.com', organization: null, plan: 'pro' }, config_folder: null };
   const adapter: AgentRunnerAdapter = {
     id: 'fake', label: 'Fake tool',
     status: async () => { await options.beforeStatus?.(); return { ...status }; },
@@ -566,4 +566,115 @@ test('a deliverable row shows only a confirmed save of its own file: its id and 
   run.alive = false;
   run.done({ exit_code: 1, result: null, stderr: '', cleanup: 'verified' });
   assert.ok(await idle());
+});
+
+test('a review-first run stages text for a separate decision, never edits task files itself', posix, async t => {
+  const { previewDraft, decideDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  const start = await seen(fake);
+  await service.start(ID, { ...start, draft: true });
+  const job = fake.runs[0]!;
+  assert.equal(job.limits?.draft, true);
+  assert.match(job.prompt, /draft procedure v2/);
+  job.done({ ...success, result: { ...success.result!, is_error: false,
+    result: JSON.stringify({ files: [{ id: 'DEL-01', name: 'plan.md', text: '# Draft' }], log: 'Prepared' }) } });
+  assert.ok(await idle());
+  const draft = await previewDraft(ws, ID);
+  assert.ok(draft);
+  assert.equal((await service.get(ID))?.reason, 'draft_ready');
+  assert.equal((await seen(fake)).seenRevision, start.seenRevision);
+  await assert.rejects(service.start(ID, start));
+  await decideDraft(ws, ID, draft.run, draft.token, draft.candidateSha256, 'publish');
+  assert.equal((await new TaskService().getTask(ID)).status, 'in_review');
+});
+
+test('a refused step, missing telemetry or a malformed result never opens a preview', posix, async t => {
+  const { previewDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  for (const denials of [undefined, [{}], []]) {
+    await service.start(ID, { ...await seen(fake), draft: true });
+    fake.runs.at(-1)!.done({ ...success, result: { ...success.result!, is_error: false, permission_denials: denials, result: '{}' } });
+    assert.ok(await idle());
+    assert.equal(await previewDraft(ws, ID), null);
+  }
+});
+
+test('draft rework and discard leave the task and the original version untouched', posix, async t => {
+  const { previewDraft, decideDraft } = await import('../src/services/taskDraft');
+  const { inventoryDigest, taskInventory } = await import('../src/services/taskInventory');
+  const ws = await workspace(t, {
+    status: 'in_progress', deliverables: [{ id: 'DEL-01', template_ref: 'brief', format: 'md', status: 'complete',
+      file_path: 'tasks/active/' + ID + '/deliverables/old.md' }],
+    change_requests: [{ id: 'CR-1', request_id: 'once', requested_at: '2026-06-01T00:00:00.000Z', feedback: 'Longer', status: 'open' }],
+  });
+  const folder = path.join(ws, 'tasks', 'active', ID, 'deliverables');
+  await fsp.mkdir(folder);
+  await fsp.writeFile(path.join(folder, 'old.md'), 'Old');
+  const before = inventoryDigest((await taskInventory(ws, ID)).entries);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  await service.start(ID, { ...await seen(fake), kind: 'rework', draft: true });
+  fake.runs[0]!.done({ ...success, result: { ...success.result!, is_error: false,
+    result: JSON.stringify({ files: [{ id: 'DEL-01', name: 'new.md', text: 'New' }], log: 'Draft only' }) } });
+  assert.ok(await idle());
+  const draft = await previewDraft(ws, ID);
+  assert.ok(draft);
+  await decideDraft(ws, ID, draft.run, draft.token, draft.candidateSha256, 'discard');
+  assert.equal(inventoryDigest((await taskInventory(ws, ID)).entries), before);
+  await assert.rejects(fsp.access(path.join(ws, '.situation-board/task-runs/previous')));
+});
+
+test('unsupported draft formats refuse before starting a session', posix, async t => {
+  await workspace(t, { deliverables: [{ id: 'DEL-01', template_ref: 'deck', format: 'pptx', status: 'pending' }] });
+  const fake = fakeAdapter();
+  await assert.rejects(new TaskRunService(fake.adapter).start(ID, { ...await seen(fake), draft: true }));
+  assert.equal(fake.runs.length, 0);
+});
+
+test('only an explicit desktop draft renders a PDF and publishes the exact reviewed bytes', posix, async t => {
+  const { setReportRenderer } = await import('../src/services/draftReport');
+  const { previewDraft, decideDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t, { deliverables: [{ id: 'DEL-01', template_ref: 'OUT-executive-document', format: 'pdf', status: 'pending' }] });
+  const rel = 'outputs/templates/executive-document/output.md';
+  await fsp.mkdir(path.dirname(path.join(ws, rel)));
+  const template = await fsp.readFile(path.resolve(__dirname, '../../templates/workspace', rel));
+  await fsp.writeFile(path.join(ws, rel), template);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  const input = await seen(fake);
+  await assert.rejects(service.start(ID, { ...input, draft: true }));
+  let calls = 0;
+  const bytes = Buffer.from('%PDF-1.7\nfictional fixture\nstartxref\n1\n%%EOF\n');
+  setReportRenderer(async () => { calls++; return bytes; });
+  t.after(() => setReportRenderer(undefined));
+  await assert.rejects(service.start(ID, input));
+  await assert.rejects(service.eligibility(ws, ID, {
+    id: ID, status: 'backlog', deliverables: [{ id: 'DEL-01', template_ref: 'OUT-executive-document',
+      format: 'pdf', status: 'pending', file_path: 'previous.pdf' }],
+  }, true), { details: { code: 'format', format: 'PDF' } });
+  await fsp.appendFile(path.join(ws, rel), 'custom');
+  await assert.rejects(service.start(ID, { ...input, draft: true }));
+  await fsp.writeFile(path.join(ws, rel), template);
+  assert.equal(calls, 0);
+  await service.start(ID, { ...input, draft: true });
+  const job = fake.runs[0]!;
+  assert.match(job.prompt, /procedure v3/);
+  job.done({ ...success, result: { ...success.result!, is_error: false,
+    result: JSON.stringify({ files: [{ id: 'DEL-01', name: 'brief.pdf', blocks: [
+      { kind: 'title', text: 'Report' }, { kind: 'paragraph', text: 'Progress' },
+    ] }], log: 'Prepared' }) } });
+  assert.ok(await idle());
+  const draft = await previewDraft(ws, ID);
+  assert.ok(draft);
+  assert.equal(calls, 1);
+  const item = draft.files[0];
+  assert.ok('pdf' in item);
+  assert.deepEqual(Buffer.from(item.pdf, 'base64'), bytes);
+  await decideDraft(ws, ID, draft.run, draft.token, draft.candidateSha256, 'publish');
+  assert.deepEqual(await fsp.readFile(path.join(ws, 'tasks/active', ID, item.path)), bytes);
+  assert.equal(calls, 1);
 });

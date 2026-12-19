@@ -9,6 +9,8 @@ import { checkTaskMeetings, refreshTaskMeetings } from '../services/meetingSourc
 import { pinTaskMeetings } from '../services/taskMeetingPins';
 import { checkTaskOutputs } from '../services/outputCheck';
 import { TaskRunService } from '../services/taskRunner';
+import { hasDraft, previewDraft, decideDraft } from '../services/taskDraft';
+import { publicationState, acknowledgePublication } from '../services/draftPublication';
 import { TaskQueueService } from '../services/taskQueue';
 import { WorkspaceService } from '../services/workspace';
 import { actionNotice } from '../services/meetingActionNotice';
@@ -157,7 +159,11 @@ router.get('/:id/run', async (req: Request, res: Response) => {
     const format = typeof d?.format === 'string' && /^[A-Z0-9]{1,10}$/.test(d.format) ? d.format : undefined;
     eligible = { ok: false, code, ...(format ? { format } : {}) };
   }
-  res.json({ run, eligible });
+  const ws = workspaces.getWorkspacePath();
+  const recovery = await publicationState(ws, id);
+  const draftOnly = eligible.code === 'format' && await taskRuns.eligibility(ws, id, undefined, true)
+    .then(snapshot => snapshot.kind === 'first' && snapshot.rows.some(r => r.format === 'pdf')).catch(() => false);
+  res.json({ run, eligible, draftOnly, draft: hasDraft(ws, id), recovery: recovery === 'none' ? undefined : recovery });
 });
 
 /**
@@ -179,8 +185,33 @@ router.post('/:id/run', async (req: Request, res: Response) => {
   if (await TaskQueueService.queued(workspaces.getWorkspacePath(), param(req, 'id'))) {
     throw Object.assign(new Error('This task is waiting in line. Remove it from the line to start it now.'), { statusCode: 409, details: { code: 'already_queued' } });
   }
-  const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'], kind: body['kind'] }).catch(runRefusal);
+  if (body.draft !== undefined && typeof body.draft !== 'boolean') {
+    res.status(400).json({ error: 'Invalid draft option.' });
+    return;
+  }
+  const run = await taskRuns.start(param(req, 'id'), { draft: body.draft === true, seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'], kind: body['kind'] }).catch(runRefusal);
   res.status(201).json(run);
+});
+
+// Draft contents are returned only on explicit review, never on polling.
+router.get('/:id/draft', async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await previewDraft(workspaces.getWorkspacePath(), param(req, 'id')).catch(runRefusal));
+});
+
+router.post('/:id/draft', async (req: Request, res: Response) => {
+  const ws = workspaces.getWorkspacePath();
+  const id = param(req, 'id');
+  const { action, run, token, candidateSha256, attempt, inventory } = req.body ?? {};
+  if (action === 'acknowledge') {
+    await acknowledgePublication(ws, id, attempt, inventory).catch(runRefusal);
+  } else if (action === 'publish' || action === 'discard') {
+    await decideDraft(ws, id, run, token, candidateSha256, action).catch(runRefusal);
+  } else {
+    res.status(400).json({ error: 'Unknown draft action.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 // POST /api/tasks/:id/run/cancel  { run_id }  stops that run (only the one named)

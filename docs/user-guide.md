@@ -268,6 +268,25 @@ abbreviations that are neither in the glossary nor defined in the text, with the
 snippet. **Dismiss** a finding that is fine and it stays dismissed for that deliverable. The check
 is advisory: it changes nothing, blocks nothing, and runs locally with no AI.
 
+**PDF drafts on desktop.** For a first run with the original Executive document template, choose **Prepare draft**.
+The app creates a plain report from headings, paragraphs and bullets, without opening links or running a converter
+from the workspace. Review the text or download a copy of the PDF before publishing. The download is separate
+from the task and remains on your computer if you discard the draft. Custom PDF templates and PDF revisions
+still use the interactive workflow.
+
+**Prepare draft.** For a Markdown or HTML task that can run in the background, choose **Prepare draft**
+to read the result before saving. Claude Code uses read and search tools only. The dashboard keeps the draft
+in memory for one hour, until you discard it or until the server stops. Drafts start immediately when the
+runner is free and do not join the queue. Use **Review draft** to inspect the text, file names and log.
+**Publish** saves the files and log, keeps a previous version in the task's backups folder when updating,
+addresses the open request and moves the task to review. **Discard draft** removes the unsaved result.
+Close external editors before publishing. A concurrent editor can still change a file during a save.
+
+If saving is interrupted, check the task folder and the recovery folder shown in the notice. The original
+task file and any previous deliverable are kept there. **Keep current files** acknowledges the state you
+reviewed and keeps the recovery folder in history. It does not finish a partial save or undo changes.
+Recovery copies remain in the workspace under `.situation-board/publications/` until removed manually.
+
 **Request changes.** On a task in review, **Request changes** (Work tab) records what should
 change, with the date, in the task's `change_requests` and moves it back to `in_progress` in one
 step. It starts no agent and keeps the body and start date. The next agent run on the task reads
