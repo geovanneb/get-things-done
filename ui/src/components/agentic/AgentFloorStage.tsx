@@ -10,7 +10,7 @@ import React, {
 } from 'react';
 import { STAGE_H, STAGE_W } from './engine/scene';
 import { render, RenderOptions } from './engine/renderer';
-import { applyLiveEvent, createWorld, syncSnapshot, tick } from './engine/simulation';
+import { applyLiveEvent, createWorld, lastActiveAt, recentlyActive, syncSnapshot, tick, type FileEventType } from './engine/simulation';
 import { WorldState } from './engine/types';
 import { ActivityTask, AgentActivitySnapshot } from './engine/activityTypes';
 
@@ -27,6 +27,12 @@ export interface HudSnapshot {
     stage: string;
     blocked: boolean;
     live: boolean;
+    /** Nothing shows work on the task: the agent waits instead of working. */
+    waiting: boolean;
+    /** When anything real last showed work on the task (ms); null when nothing is known. */
+    lastActiveAt: number | null;
+    /** The last real file change attributed to this agent, as the watcher saw it, and when; null when none. */
+    lastChange: { label: string; at: number } | null;
   }>;
   ticker: Array<{ id: string; text: string; at: number; live: boolean }>;
   piles: { backlog: number; active: number; review: number; done: number };
@@ -34,8 +40,8 @@ export interface HudSnapshot {
 }
 
 export interface StageHandle {
-  /** Feed a real file-change path into the simulation. */
-  applyEvent: (path: string) => void;
+  /** Feed a real file change (its path and what the watcher saw) into the simulation. */
+  applyEvent: (path: string, type?: FileEventType) => void;
 }
 
 interface Props {
@@ -50,7 +56,7 @@ interface Props {
   footer?: React.ReactNode;
 }
 
-function toHud(world: WorldState): HudSnapshot {
+function toHud(world: WorldState, tasks: Map<string, ActivityTask>): HudSnapshot {
   const nowMs = Date.now();
   return {
     agents: world.agents.map((a) => {
@@ -64,6 +70,9 @@ function toHud(world: WorldState): HudSnapshot {
         stage: a.stage,
         blocked: a.blocked,
         live: Boolean(a.signal?.live && nowMs - a.signal.at < 15000),
+        waiting: a.stage === 'working' && !a.blocked && (a.waiting || !recentlyActive(a, tasks.get(a.taskId), nowMs)),
+        lastActiveAt: lastActiveAt(a, tasks.get(a.taskId)),
+        lastChange: a.signal?.live ? { label: a.signal.label, at: a.signal.at } : null,
       };
       if (a.outputFormat) entry.outputFormat = a.outputFormat;
       return entry;
@@ -119,7 +128,7 @@ const AgentFloorStage = forwardRef<StageHandle, Props>(function AgentFloorStage(
   useImperativeHandle(
     ref,
     () => ({
-      applyEvent: (path: string) => applyLiveEvent(worldRef.current, path),
+      applyEvent: (path: string, type?: FileEventType) => applyLiveEvent(worldRef.current, path, type),
     }),
     [],
   );
@@ -174,7 +183,7 @@ const AgentFloorStage = forwardRef<StageHandle, Props>(function AgentFloorStage(
 
       if (t - lastHud > 250) {
         lastHud = t;
-        onHudRef.current(toHud(worldRef.current));
+        onHudRef.current(toHud(worldRef.current, tasksRef.current));
       }
     };
 

@@ -245,16 +245,20 @@ export interface RenderOptions {
   showBubbles: boolean;
 }
 
-/** Short caption shown in an agent's bubble. */
+/**
+ * Short caption shown in an agent's bubble. The work poses are only an illustration of real file changes, so the
+ * bubble never names a guessed step (reading, researching…): it says working or waiting.
+ */
 function bubbleText(agent: FloorAgent): string {
   if (agent.blocked) return tr('renderer.blocked');
+  if (agent.waiting) return tr('renderer.waiting');
   switch (agent.activity) {
     case 'pickup': return tr('renderer.takingATask');
-    case 'reading': return tr('renderer.readingBrief');
-    case 'browsing': return tr('renderer.loadingContext');
-    case 'searching': return tr('renderer.researching');
-    case 'thinking': return tr('renderer.planning');
-    case 'writing': return tr('renderer.writing', { toUpperCase: (agent.outputFormat ?? 'output').toUpperCase() });
+    case 'reading':
+    case 'browsing':
+    case 'searching':
+    case 'thinking':
+    case 'writing': return tr('renderer.working');
     case 'delivering': return agent.destination === 'done' ? tr('renderer.filingToDone') : tr('renderer.sendingToReview');
     case 'celebrating': return tr('renderer.handedIn');
     case 'walk': return agent.taskId;
