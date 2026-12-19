@@ -17,7 +17,7 @@ interface Preview {
   edits: { request?: { id: string } };
 }
 
-function DraftPdf({ encoded }: { encoded: string }) {
+function DraftPdf({ encoded, path }: { encoded: string; path: string }) {
   const { t } = useLanguage();
   const [url, setUrl] = React.useState('');
   React.useEffect(() => {
@@ -26,7 +26,8 @@ function DraftPdf({ encoded }: { encoded: string }) {
     setUrl(local);
     return () => URL.revokeObjectURL(local);
   }, [encoded]);
-  return url ? <a download="draft.pdf" href={url}>{t('taskDraft.download')}</a> : null;
+  // Native download links let the desktop save dialog use the proposed filename.
+  return url ? <a download={path.split('/').pop()} href={url}>{t('taskDraft.download')}</a> : null;
 }
 
 export default function DraftReview({ taskId, workspace, dirty, recovery }: {
@@ -110,7 +111,7 @@ export default function DraftReview({ taskId, workspace, dirty, recovery }: {
           {preview.edits.request && <p>{t('taskDraft.address')} {preview.edits.request.id}</p>}
           {[...preview.files, preview.log].map(file => <section key={file.path}>
             <h3>{file.path}</h3>
-            {'pdf' in file && typeof file.pdf === 'string' && <DraftPdf encoded={file.pdf} />}
+            {'pdf' in file && typeof file.pdf === 'string' && <DraftPdf encoded={file.pdf} path={file.path} />}
             <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-relaxed)' }}>{file.text}</div>
           </section>)}
         </div>}
