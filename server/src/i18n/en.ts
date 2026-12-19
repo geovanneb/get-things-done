@@ -3869,6 +3869,7 @@ export const en = {
   "taskStart.changedWhileAsking": "The task, your edits or the account changed while you were deciding. Nothing was started: check the task and start it again.",
   "taskStart.rowStart": "Start task",
   "taskStart.rowHint": "Runs the whole task in the background.",
+  "taskStart.fileSeen": "A file for this deliverable was saved during this run (seen {time}).",
   "taskStart.reworkManual": "Changes were requested. This update can't run in the background: “Assistant” says why. There, use “Or run it yourself in a window” ({label}).",
   "taskStart.confirmUpdateTitle": "Update “{title}” in the background?",
   "taskStart.updateWhat": "This updates the file with your change request:",

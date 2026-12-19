@@ -185,7 +185,7 @@ function Going({ run, label, now, stopping, onStop }: { run: TaskRunView; label:
           {!ending && run.local !== false && (
             <span role="status" aria-live="polite" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere' }}>
               {last
-                ? <>{t('runProgress.step')} {run.step_count ?? run.steps?.length ?? 0} · {t(stepKey(last.kind))}{last.deliverable ? ` ${last.deliverable}` : ''}</>
+                ? <>{t('runProgress.step')} {run.step_count ?? run.steps?.length ?? 0} · {t(stepKey(last.kind))}</>
                 : t('starting')}
             </span>
           )}
