@@ -13,10 +13,11 @@ function fixture(rework = false, extra: PublishInput['baseline']['entries'] = []
     dir('deliverables'), dir('executions'), dir('backups'), ...extra,
     ...(rework ? [file(old, 'old text'), file('executions/previous.md')] : [])] };
   return {
+    outcome: { clean: true, denials: 0 },
     baseline, current: structuredClone(baseline), afterRun: structuredClone(baseline),
     task: {
-      id: 'TASK-2026-0001', status: rework ? 'in_progress' : 'ready', updated_at: '2026-12-18T10:00:00Z',
-      requests: rework ? [{ id: 'C1', status: 'addressed' }, { id: 'C2', status: 'open' }] : [],
+      id: 'TASK-2026-0001', status: rework ? 'in_progress' : 'ready', updated_at: '2026-12-18T10:00:00.000Z',
+      requests: rework ? [{ id: 'C1', requested_at: '2026-12-18T09:00:00.000Z', status: 'addressed' }, { id: 'C2', requested_at: '2026-12-18T09:00:00.000Z', status: 'open' }] : [],
       rows: [{ id: 'DEL-01', format: 'md', template_ref: 'report',
         status: rework ? 'complete' : 'pending', file_path: rework ? prefix + old : undefined }],
     },
@@ -36,6 +37,7 @@ test('maps files by frozen row ID in task order and leaves inputs untouched', ()
   assert.equal(plan.edits.request, undefined);
   assert.equal(plan.archive, undefined);
   assert.equal(plan.log.destination, log.path);
+  assert.equal(plan.outputCheck, 'required');
   assert.equal(plan.revision, 'v1');
   assert.deepEqual(structuredClone(input), before);
 });
@@ -76,15 +78,19 @@ test('rejects same-size edits, changed revision, missing paths, links and extra 
 test('rejects stale results, invalid names, unsafe files, bad logs and extra staging entries', () => {
   const input = fixture(true);
   const [output] = input.staged;
-  for (const staged of [
-    [], [output], [output, log, file('other')], [output, output], [output, file(log.path, ' ')],
-    [output, file('executions/2026-12-19T09-59-59-000Z.md')], [output, file('executions/2026-12-19T10-00-03-000Z.md')],
-    [file(output.path, ' old\ntext '), log], [file(output.path, ' '), log],
-    [{ ...output, kind: 'unsafe' as const }, log], [{ ...output, bytes: Buffer.from([255]) }, log],
-    [{ ...output, bytes: Buffer.alloc(5 * 1024 * 1024 + 1, 65) }, log],
-    ...['REPORT.md', '../escape.md', 'a\\b.md', '.hidden.md', 'note.html', 'x.md:stream.md'].map(n => [file('DEL-01/' + n), log]),
-    [file('DEL-02/report.md'), log],
-  ]) assert.equal(planTaskPublication({ ...input, staged }).ok, false);
+  const check = (reason: string, staged: PublishInput['staged']) =>
+    assert.deepEqual(planTaskPublication({ ...input, staged }), { ok: false, reason });
+  for (const entries of [[], [output], [output, log, file('other')], [output, output]])
+    check('invalid_stage', entries);
+  for (const bad of [file(log.path, ' '), file('executions/2026-12-19T09-59-59-000Z.md'),
+    file('executions/2026-12-19T10-00-03-000Z.md')]) check('invalid_log', [output, bad]);
+  check('unchanged', [file(output.path, ' old\ntext '), log]);
+  check('name_taken', [file('DEL-01/REPORT.md'), log]);
+  for (const name of ['../escape.md', 'a\\b.md', '.hidden.md', 'x.md:stream.md', 'x\u202E.md'])
+    check('invalid_stage', [file('DEL-01/' + name), log]);
+  for (const bad of [file(output.path, ' '), { ...output, kind: 'unsafe' as const },
+    { ...output, bytes: Buffer.from([255]) }, { ...output, bytes: Buffer.alloc(5 * 1024 * 1024 + 1, 65) },
+    file('DEL-01/note.html'), file('DEL-02/report.md')]) check('invalid_output', [bad, log]);
 });
 
 test('refuses equivalent names, duplicate IDs and unsupported row or request shapes', () => {
@@ -100,10 +106,10 @@ test('refuses equivalent names, duplicate IDs and unsupported row or request sha
   }
   input.task.rows = [row, { ...row, id: 'del-01' }];
   input.staged = [file('DEL-01/a.md'), file('del-01/b.md'), log];
-  assert.equal(planTaskPublication(input).ok, false);
+  assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'unsupported_task' });
   const update = fixture(true);
-  update.task.requests = [...update.task.requests, { id: 'C3', status: 'open' }];
-  assert.equal(planTaskPublication(update).ok, false);
+  update.task.requests = [...update.task.requests, { id: 'C3', requested_at: '2026-12-18T09:00:00.000Z', status: 'open' }];
+  assert.deepEqual(planTaskPublication(update), { ok: false, reason: 'unsupported_task' });
 });
 
 test('reserves room for the log and archive and refuses incomplete histories', () => {
@@ -111,5 +117,71 @@ test('reserves room for the log and archive and refuses incomplete histories', (
     Array.from({ length: 200 }, (_, i) => file('backups/' + i)),
     Array.from({ length: 199 }, (_, i) => file('executions/' + i)),
     [file('executions/empty.md', '')], [dir('backups/other')], [file('Backups/report.md')],
-  ]) assert.equal(planTaskPublication(fixture(true, entries)).ok, false);
+  ]) assert.deepEqual(planTaskPublication(fixture(true, entries)), { ok: false, reason: 'invalid_snapshot' });
+});
+
+test('run failure or denial takes precedence even with a bad snapshot', () => {
+  for (const outcome of [{ clean: false, denials: 0 }, { clean: true, denials: 1 }]) {
+    const input = fixture();
+    input.outcome = outcome;
+    assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'run_not_clean' });
+    input.current.revision = 'changed';
+    assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'run_not_clean' });
+  }
+});
+
+test('only valid requests already made when the run began can be addressed', () => {
+  const input = fixture(true);
+  const [prior, open] = input.task.requests;
+  for (const patch of [{ id: '' }, { id: prior.id }, { status: 'other' }, { requested_at: 'invalid' },
+    { requested_at: '2026-12-19T10:00:03.000Z' }, { requested_at: '2026-02-30T10:00:00.000Z' }]) {
+    input.task.requests = [prior, { ...open, ...patch }];
+    assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'unsupported_task' });
+  }
+  input.task.requests = [prior, { ...open, requested_at: new Date(input.started).toISOString() }];
+  assert.ok(planTaskPublication(input).ok);
+});
+
+test('checks task timing, reserved IDs and frozen row state', () => {
+  const input = fixture();
+  for (const patch of [{ finished: input.started - 1 }, { started: 0 }, { finished: Number.MAX_SAFE_INTEGER + 1 }])
+    assert.deepEqual(planTaskPublication({ ...input, ...patch }), { ok: false, reason: 'unsupported_task' });
+  const first = input.task.rows[0];
+  for (const patch of [{ id: 'Executions' }, { file_path: prefix + old }]) {
+    input.task.rows = [{ ...first, ...patch }];
+    assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'unsupported_task' });
+  }
+  const update = fixture(true);
+  const row = update.task.rows[0];
+  update.task.rows = [{ ...row, status: 'pending' }];
+  assert.deepEqual(planTaskPublication(update), { ok: false, reason: 'unsupported_task' });
+  update.task.rows = [{ ...row, file_path: prefix + 'deliverables/other.md' }];
+  assert.deepEqual(planTaskPublication(update), { ok: false, reason: 'invalid_snapshot' });
+});
+
+test('first runs require empty folders and exact directory spelling', () => {
+  for (const entry of [file(old), log]) {
+    assert.deepEqual(planTaskPublication(fixture(false, [entry])), { ok: false, reason: 'invalid_snapshot' });
+  }
+  const input = fixture();
+  for (const snapshot of [input.baseline, input.current, input.afterRun])
+    snapshot.entries = snapshot.entries.map(e => e.path === 'deliverables' ? dir('Deliverables') : e);
+  assert.deepEqual(planTaskPublication(input), { ok: false, reason: 'invalid_snapshot' });
+});
+
+test('accepts the last available history slots, size limits and both log time boundaries', () => {
+  const input = fixture(true, [
+    ...Array.from({ length: 199 }, (_, i) => file('backups/' + i)),
+    ...Array.from({ length: 198 }, (_, i) => file('executions/' + i)),
+  ]);
+  for (const at of [input.started, input.finished]) {
+    const stamp = new Date(at).toISOString().replace(/[:.]/g, '-');
+    input.staged = [
+      file('DEL-01/report.md', 'a'.repeat(5 * 1024 * 1024)),
+      file('executions/' + stamp + '.md', 'b'.repeat(1024 * 1024)),
+    ];
+    assert.ok(planTaskPublication(input).ok);
+  }
+  const full = fixture(false, Array.from({ length: 1993 }, (_, i) => file('notes/' + i)));
+  assert.deepEqual(planTaskPublication(full), { ok: false, reason: 'over_budget' });
 });

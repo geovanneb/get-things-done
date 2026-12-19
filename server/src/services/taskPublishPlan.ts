@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 // Pure model only. A trusted collector would have to provide complete inventories,
 // reject linked ancestors and decode the frozen task with the workspace parser.
+// The caller must also compare all copied inputs outside the task.
 // Paths are task-relative. The staging area starts empty, separate from all inputs.
 type Entry = { path: string; kind: 'file' | 'directory' | 'unsafe'; bytes?: Uint8Array };
 type Snapshot = { revision: string; entries: readonly Entry[] };
@@ -10,9 +11,10 @@ type Row = {
   file_path?: string; fill_file?: string;
 };
 export interface PublishInput {
+  outcome: { clean: boolean; denials: number };
   task: {
     id: string; status: string; updated_at: string; rows: readonly Row[];
-    requests: readonly { id: string; status: string }[];
+    requests: readonly { id: string; status: string; requested_at: string }[];
   };
   baseline: Snapshot;
   afterRun: Snapshot;
@@ -26,7 +28,7 @@ const MiB = 1024 * 1024;
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const alias = (path: string) => path.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
 const safe = (name: string) => !!name && !name.startsWith('.') && !/[. ]$/.test(name)
-  && !/[\\/:"<>|?*\p{Cc}]/u.test(name) && Buffer.byteLength(name) <= 255
+  && !/[\\/:"<>|?*\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}]/u.test(name) && Buffer.byteLength(name) <= 255
   && Buffer.from(name).toString() === name;
 
 function inventory(entries: readonly Entry[]) {
@@ -63,13 +65,20 @@ function logTime(name: string) {
   return iso !== name && Number.isFinite(time) && new Date(time).toISOString() === iso ? time : NaN;
 }
 
-type Refusal = 'invalid_snapshot' | 'inputs_changed' | 'changed_meanwhile' | 'unsupported_task'
+// The normalized projection uses canonical UTC timestamps with milliseconds.
+function moment(value: string) {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+}
+
+type Refusal = 'run_not_clean' | 'over_budget' | 'invalid_snapshot' | 'inputs_changed' | 'changed_meanwhile' | 'unsupported_task'
   | 'invalid_stage' | 'invalid_log' | 'invalid_output' | 'unchanged' | 'name_taken';
 const refuse = (reason: Refusal) => ({ ok: false as const, reason });
 
 // A proposal is neither authorization to write nor proof of successful publication.
 // No task text comes from staging. Apply only the listed edits to the frozen revision.
 export function planTaskPublication(input: PublishInput) {
+  if (input.outcome?.clean !== true || input.outcome.denials !== 0) return refuse('run_not_clean');
   const { task, baseline, afterRun, current, staged, started, finished } = input;
   const frozen = inventory(baseline.entries);
   if (!baseline.revision || !frozen || !frozen.has('task.md') || frozen.get('task.md') === 'directory'
@@ -89,10 +98,11 @@ export function planTaskPublication(input: PublishInput) {
     : ['ready', 'backlog'].includes(task.status) && task.requests.length === 0;
   if (!eligible || !/^TASK-\d{4}-\d{4}$/.test(task.id) || !task.rows.length || task.rows.length > 50
     || new Set(task.requests.map(r => r.id)).size !== task.requests.length
-    || task.requests.some(r => !r.id.trim() || !['open', 'addressed'].includes(r.status))
+    || task.requests.some(r => !r.id.trim() || !(moment(r.requested_at) <= started)
+      || !['open', 'addressed'].includes(r.status))
     || !Number.isFinite(new Date(finished).getTime()) || !Number.isSafeInteger(finished)
-    || !Number.isSafeInteger(started) || !(Date.parse(task.updated_at) <= started && started <= finished
-      && Date.parse(task.updated_at) < finished)) return refuse('unsupported_task');
+    || !Number.isSafeInteger(started) || !(moment(task.updated_at) <= started && started <= finished
+      && moment(task.updated_at) < finished)) return refuse('unsupported_task');
 
   const occupied = new Set([...frozen.keys()].map(alias));
   for (const dir of ['deliverables', 'backups', 'executions']) {
@@ -156,9 +166,12 @@ export function planTaskPublication(input: PublishInput) {
   const existingBytes = baseline.entries.reduce((sum, e) => sum + (e.bytes?.length ?? 0), 0);
   const missingDirs = ['executions', 'deliverables', ...(rework ? ['backups'] : [])].filter(d => !frozen.has(d));
   if (existingBytes + total > 64 * MiB || frozen.size + staged.length + missingDirs.length > 2000)
-    return refuse('invalid_stage');
+    return refuse('over_budget');
   const updated_at = new Date(finished).toISOString();
   return {
+    // Check the proposed final view first. Archive before replacement or
+    // retirement, verify outputs and log, then commit task metadata last.
+    outputCheck: 'required' as const,
     ok: true as const, revision: baseline.revision, taskSha256: frozen.get('task.md')!,
     directories: missingDirs, archive, outputs, log: { destination: log.path, sha256: digest(log.bytes!) },
     edits: {
