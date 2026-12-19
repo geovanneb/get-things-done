@@ -567,3 +567,38 @@ test('a deliverable row shows only a confirmed save of its own file: its id and 
   run.done({ exit_code: 1, result: null, stderr: '', cleanup: 'verified' });
   assert.ok(await idle());
 });
+
+test('a review-first run stages text for a separate decision, never edits task files itself', posix, async t => {
+  const { previewDraft, decideDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  const start = await seen(fake);
+  await service.start(ID, { ...start, draft: true });
+  const job = fake.runs[0]!;
+  assert.equal(job.limits?.draft, true);
+  assert.match(job.prompt, /draft procedure v2/);
+  job.done({ ...success, result: { ...success.result!, is_error: false,
+    result: JSON.stringify({ files: [{ id: 'DEL-01', name: 'plan.md', text: '# Draft' }], log: 'Prepared' }) } });
+  assert.ok(await idle());
+  const draft = await previewDraft(ws, ID);
+  assert.ok(draft);
+  assert.equal((await service.get(ID))?.reason, 'draft_ready');
+  assert.equal((await seen(fake)).seenRevision, start.seenRevision);
+  await assert.rejects(service.start(ID, start));
+  await decideDraft(ws, ID, draft.run, draft.token, draft.candidateSha256, 'publish');
+  assert.equal((await new TaskService().getTask(ID)).status, 'in_review');
+});
+
+test('a refused step, missing telemetry or a malformed result never opens a preview', posix, async t => {
+  const { previewDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  for (const denials of [undefined, [{}], []]) {
+    await service.start(ID, { ...await seen(fake), draft: true });
+    fake.runs.at(-1)!.done({ ...success, result: { ...success.result!, is_error: false, permission_denials: denials, result: '{}' } });
+    assert.ok(await idle());
+    assert.equal(await previewDraft(ws, ID), null);
+  }
+});

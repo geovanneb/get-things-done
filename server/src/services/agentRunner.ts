@@ -206,7 +206,7 @@ export interface RunHandle {
 }
 
 /** Limits for one run; update runs use the defaults (MAX_TURNS, TIMEOUT_MS). */
-export interface RunLimits { maxTurns: number; timeoutMs: number }
+export interface RunLimits { draft?: boolean; maxTurns: number; timeoutMs: number }
 
 /** One AI tool that can run a workspace command unattended. */
 export interface AgentRunnerAdapter {
@@ -373,6 +373,14 @@ export async function workspaceBillingOverrides(workspace: string): Promise<stri
 }
 
 /** Settings the runner adds on top of the workspace's for unattended runs: no hooks. A file, so no JSON goes through a shell. */
+const draftPolicy = JSON.stringify({
+  disableAllHooks: true,
+  permissions: {
+    blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true,
+    deny: ['Edit', 'Write', 'Bash', 'Read(/.situation-board/**)', 'Read(/context-updates/**)', 'Read(/meetings/**)'],
+  },
+});
+
 export const RUNNER_SETTINGS = JSON.stringify({ disableAllHooks: true }, null, 2) + '\n';
 
 export function runnerSettingsFile(workspace: string): string {
@@ -554,7 +562,8 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       ? ['--permission-mode', 'default', '--mcp-config', gate.mcpConfig, '--permission-prompt-tool', GATE_TOOL]
       : ['--permission-mode', 'dontAsk'];
     const args = ['-p', prompt, '--setting-sources', 'project', ...permissions,
-      '--strict-mcp-config', '--settings', runnerSettingsFile(workspace),
+      '--strict-mcp-config', '--settings', limits?.draft ? draftPolicy : runnerSettingsFile(workspace),
+      ...(limits?.draft ? ['--disable-slash-commands', '--tools', 'Read,Glob,Grep'] : []),
       '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--max-turns', String(limits?.maxTurns ?? MAX_TURNS)];
     const env = this.env();
     // The account changed (another one chosen, or a sign-in or sign-out) since the check that approved this run.
@@ -567,6 +576,8 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
     let result: RunOutcome['result'] = null;
     let stderr = '';
     let pending = '';
+    let draftToolsChecked = false;
+    let invalidDraft = false;
     let stopped: StopReason | undefined;
     let finished = false;
     // Tool paths may come as the workspace path or its real path (a symlinked folder, /var on macOS).
@@ -587,7 +598,15 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       // Anything that is not a message object (null, a number, a list) is ignored, never read as one.
       if (!isObject(parsed)) return;
       const m = parsed;
-      if (m['type'] === 'result') result = m as RunOutcome['result'];
+      if (limits?.draft && m['type'] === 'system' && m['subtype'] === 'init') {
+        draftToolsChecked = Array.isArray(m.tools) && m.tools.includes('Read')
+          && m.tools.every(name => ['Read', 'Glob', 'Grep'].includes(name));
+        if (!draftToolsChecked) { invalidDraft = true; void stop('cancelled'); }
+      }
+      if (m['type'] === 'result') {
+        if (limits?.draft && (!draftToolsChecked || result)) invalidDraft = true;
+        result = m as RunOutcome['result'];
+      }
       // Started with an API key after all (from somewhere the runner cannot see): stop before any work is billed.
       if (m['type'] === 'system' && m['subtype'] === 'init' && m['apiKeySource'] && m['apiKeySource'] !== 'none') void stop('api_key');
       if (onStep && !finished) {
@@ -605,7 +624,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       pending += chunk;
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
-      if (pending.length > MAX_LINE) pending = '';
+      if (pending.length > MAX_LINE) { pending = ''; if (limits?.draft) invalidDraft = true; }
       lines.forEach(onLine);
     });
     child.stderr?.setEncoding('utf-8');
@@ -626,7 +645,7 @@ export class ClaudeCodeAdapter implements AgentRunnerAdapter {
       killTree(child, true);
       void treeGone(child, KILL_GRACE_MS).then((gone) => {
         release();
-        done({ exit_code: exit, result, stderr, stopped, cleanup: gone ? 'verified' : 'uncertain' });
+        done({ exit_code: exit, result: invalidDraft ? null : result, stderr, stopped, cleanup: gone ? 'verified' : 'uncertain' });
       });
     };
     child.on('error', () => finish(null));

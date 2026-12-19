@@ -1,3 +1,6 @@
+import { draftPrompt, finishDraft, freezeDraft } from './prepareDraft';
+import { hasDraft } from './taskDraft';
+import { publicationState } from './draftPublication';
 import * as fsp from 'fs/promises';
 import { constants as fsConstants } from 'fs';
 import * as path from 'path';
@@ -86,6 +89,7 @@ export type TaskRunView = TaskRun & {
 };
 
 interface Going {
+  draft?: Awaited<ReturnType<typeof freezeDraft>>;
   workspace: string;
   id: string;
   run: TaskRun;
@@ -471,6 +475,8 @@ export class TaskRunService {
     }
     // The file in the task's folder must be that task (a copied folder could name another).
     if (task['id'] !== name) throw notEligible('not_found', 'This task is not in the active list.');
+    if (hasDraft(ws, name) || await publicationState(ws, name) !== 'none')
+      throw notEligible('owned', 'Review the pending draft or previous save first.');
     const status = typeof task['status'] === 'string' ? task['status'] : '';
     const requests = task['change_requests'];
     // After Request changes: an update of the task's one file (a rework run), checked on its own.
@@ -551,6 +557,7 @@ export class TaskRunService {
     seen: unknown; seenRevision: unknown; account: unknown;
     /** The kind of run the page offered: a first run unless it says otherwise (older pages say nothing). */
     kind?: unknown;
+    draft?: boolean;
     /** Started from the waiting line: checked right before the spawn (the line still wants it). */
     mayLaunch?: () => boolean;
     /** Started from the waiting line: run under the workspace lease, before the claim; a code refuses the start. */
@@ -617,6 +624,7 @@ export class TaskRunService {
         // checked against the snapshot. Without it the run does not start.
         if (current.snapshot.rework) await this.keepPrevious(ws, name, runId, current.snapshot.rework);
         if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+        if (input.draft) current.draft = await freezeDraft(ws, name, file.revision, Date.parse(current.run.started_at));
         const owner = await writeOwner(ws, name, 'claude-code', 'background', new Date(), runId);
         current.ownerId = owner.owner_id;
         claimed = true;
@@ -635,8 +643,8 @@ export class TaskRunService {
           if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
           // Started from the waiting line: the line must still want it, decided here with nothing awaited before launch.
           if (input.mayLaunch && !input.mayLaunch()) throw httpError(409, 'The waiting line was paused.', 'line_paused');
-          current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
-            undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS, (target) => this.onWrite(current, target));
+          current.handle = this.adapter.start(ws, current.draft ? draftPrompt(name) : `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
+            undefined, (step) => this.onStep(current, step), check.launch_key, current.draft ? { ...TASK_LIMITS, draft: true } : TASK_LIMITS, (target) => this.onWrite(current, target));
           return current.handle;
         }, (h) => h.pid ?? null);
         if (!current.handle) throw httpError(500, 'The run did not start.');
@@ -1016,6 +1024,12 @@ export class TaskRunService {
     if (r?.is_error === true && typeof r.result === 'string' && isPlanLimit(r.result)) return failed('plan_limit');
     const clean = outcome.exit_code === 0 && r?.subtype === 'success' && r.is_error !== true;
     if (!clean) return failed('did_not_finish');
+    if (current.draft) {
+      if (r?.permission_denials?.length) return { status: 'incomplete', reason: 'command_refused' };
+      const staged = await finishDraft(current.workspace, current.run.run_id, current.draft, outcome,
+        () => !!current.stopRequested || selectedWorkspacePath() !== current.workspace);
+      return { status: 'incomplete', reason: staged ? 'draft_ready' : 'verify_failed' };
+    }
     return withWorkspacePath(current.workspace, () => this.verify(current, outcome));
   }
 
