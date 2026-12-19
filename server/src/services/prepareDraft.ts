@@ -41,7 +41,7 @@ export async function freezeDraft(ws: string, id: string, revision: string, star
     })),
   };
   for (const row of task.rows) {
-    if (row.format === 'pdf' && (task.requests.length || row.file_path || !await supportsReport(ws, row.template_ref)))
+    if (row.format === 'pdf' && (task.requests.length || row.file_path !== undefined || !await supportsReport(ws, row.template_ref)))
       throw new Error('Unsupported report.');
   }
   return { baseline, started, task };
@@ -58,7 +58,8 @@ async function resultFiles(value: string, task: PublishInput['task'], finished: 
   for (const row of task.rows) {
     const item = result.files.find((f: { id?: string }) => f?.id === row.id);
     if (signal.aborted || !item || Object.keys(item).length !== 3 || typeof item.name !== 'string'
-      || !/^[^.\/\\][^\/\\]*$/.test(item.name) || !item.name.toLowerCase().endsWith('.' + row.format)) return refuse();
+      || /\p{Cc}/u.test(item.name) || item.name.trim() !== item.name
+      || !/^[^./\\][^/\\]*$/.test(item.name) || !item.name.toLowerCase().endsWith('.' + row.format)) return refuse();
     let bytes: Uint8Array;
     if (row.format === 'pdf') {
       const rendered = await renderDraftReport(row.id, row.template_ref, item.blocks, signal);

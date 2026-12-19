@@ -514,7 +514,7 @@ export class TaskRunService {
       } catch {
         throw notEligible('no_template', 'A deliverable\'s output template could not be found. Choose one under Deliverables first.');
       }
-      if (!BACKGROUND_FORMATS.has(format) && !(draft && format === 'pdf'
+      if (!BACKGROUND_FORMATS.has(format) && !(draft && format === 'pdf' && d['file_path'] === undefined
         && out.filter(r => r.format === 'pdf').length < 3 && await supportsReport(ws, ref))) {
         throw notEligible('format', 'This task makes a file type that background runs can\'t make yet (they make Markdown and HTML): use Run in Claude Code.', { format: format.toUpperCase().slice(0, 10) });
       }
