@@ -6,7 +6,7 @@ import { desktopBridge, microphoneAccess, reportLanguageMenu, reportRecording, r
 import { useDataVersion } from '@/store';
 import { mixSources } from '@/utils/recordingMix';
 import { QuietTracker, quietMinutes, quietNoticeTag, type QuietPrompt } from '@/utils/quietReminder';
-import { BYTES_PER_SECOND, lostAudio, mayDiscard, RecordingUploader, withDeadline, type FinishResult, type SendResult } from '@/utils/recordingUpload';
+import { BYTES_PER_SECOND, keepSaved, lostAudio, MAX_BACKLOG, mayDiscard, mayRetry, RecordingUploader, withDeadline, type FinishResult, type SendResult } from '@/utils/recordingUpload';
 import type { MeetingParticipant, QueuedMeeting, SpokenLanguage, Transcription } from '@/types';
 
 /**
@@ -55,6 +55,8 @@ export interface RecorderState {
   languageError: string | null;
   /** A spoken language that sounds more likely than the one set, from the live transcript; null when there is none. */
   suggestion: SuggestedLanguage | null;
+  /** While saving: the server answers, but its disk is nearly full (so it is not a connection problem). */
+  diskFull: boolean;
   /** Nobody has spoken for a while: has the meeting ended? Null when there is nothing to ask. */
   quiet: QuietPrompt | null;
   error: string | null;
@@ -85,7 +87,7 @@ interface RecorderContextValue extends RecorderState {
   answerQuiet: (answer: 'stop' | 'keep' | 'focus', id: string) => void;
 }
 
-const idle: RecorderState = { status: 'idle', meetingId: null, title: '', elapsed: 0, captured: 0, saved: 0, unsent: 0, offline: false, gaveUp: false, gap: 0, level: 0, systemLevel: null, warning: null, lost: [], language: 'auto', languages: [], languageError: null, suggestion: null, quiet: null, error: null, notice: null, lastMeetingId: null };
+const idle: RecorderState = { status: 'idle', meetingId: null, title: '', elapsed: 0, captured: 0, saved: 0, unsent: 0, offline: false, gaveUp: false, diskFull: false, gap: 0, level: 0, systemLevel: null, warning: null, lost: [], language: 'auto', languages: [], languageError: null, suggestion: null, quiet: null, error: null, notice: null, lastMeetingId: null };
 const RecorderContext = createContext<RecorderContextValue | null>(null);
 
 /** The banner's Stop and save: a click on the quiet question's notification, and Keep recording, bring the focus to it. */
@@ -124,22 +126,37 @@ interface Session {
   languageChange: Promise<void>;
   /** How long nobody has spoken, to ask whether the meeting has ended. */
   quiet: QuietTracker;
+  /** The server's disk was nearly full at the last block sent: said in the banner until a block is stored again. */
+  diskFull: boolean;
+  /** The capture ended by itself because the page could hold no more audio: the saved notice says so. */
+  autoStopped?: boolean;
 }
+
+/**
+ * Audio waiting in the page this long ends the capture and goes on as Stop and save: the page holds at most
+ * MAX_BACKLOG, and what it holds is kept, sent once the server can store it again, instead of being lost past it.
+ */
+const STOP_AT_BACKLOG = MAX_BACKLOG - 2 * 60 * BYTES_PER_SECOND;
 
 /** How long deleting a discarded recording may take before the page says it could not. */
 const DELETE_DEADLINE_MS = 15_000;
 
-async function sendBlock(meetingId: string, token: string, offset: number, block: Uint8Array, signal: AbortSignal): Promise<SendResult> {
+/**
+ * `diskFull`: told whether the server's disk is nearly full. A recording of an hour is about 115 MB, and the free space
+ * of a full disk moves by gigabytes (the system's swap and snapshots share it): the audio waits here meanwhile and is
+ * saved once there is room again, instead of the recording ending at the first refusal.
+ */
+async function sendBlock(meetingId: string, token: string, offset: number, block: Uint8Array, signal: AbortSignal, diskFull: (full: boolean) => void = () => undefined): Promise<SendResult> {
   const res = await fetch(`/api/meeting-queue/${meetingId}/recording?offset=${offset}`, {
     signal,
     method: 'PUT',
     headers: { 'Content-Type': 'application/octet-stream', 'X-Recording-Token': token },
     body: block as unknown as BodyInit,
   });
+  diskFull(res.status === 507);
   if (res.ok) return { ok: true, offset: ((await res.json()) as { offset: number }).offset };
-  // The server is restarting, or busy for a moment: the audio waits here.
-  if (res.status >= 500 && res.status !== 507) return { ok: false, retry: true };
-  if (res.status === 429) return { ok: false, retry: true };
+  // The server is restarting, busy for a moment, or short of disk space: the audio waits here.
+  if (mayRetry(res.status)) return { ok: false, retry: true };
   const body = await res.json().catch(() => ({})) as { message?: string; details?: { offset?: number } };
   return { ok: false, retry: false, message: body.message ?? tr('recordingProvider.theServerRefusedTheAudio', { status: res.status }), offset: body.details?.offset };
 }
@@ -153,7 +170,7 @@ async function finishAt(meetingId: string, token: string, generation: string, of
     body: JSON.stringify({ token, offset, generation, queue: true }),
   });
   if (res.ok) return { ok: true };
-  if ((res.status >= 500 && res.status !== 507) || res.status === 429) return { ok: false, retry: true };
+  if (mayRetry(res.status)) return { ok: false, retry: true };
   const body = await res.json().catch(() => ({})) as { message?: string; details?: { offset?: number } };
   return { ok: false, retry: false, message: body.message ?? tr('recordingProvider.theServerRefusedTheAudio', { status: res.status }), offset: body.details?.offset };
 }
@@ -195,6 +212,8 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
   const pendingAnswers = useRef(0);
   const [answersDone, setAnswersDone] = useState(0);
   const stopping = useRef<Promise<void> | null>(null);
+  /** Stop, for the recording's own timer, which is set up before Stop exists. */
+  const stopRef = useRef<() => Promise<void>>(() => Promise.resolve());
   /** The recording's uploader until it ended, also while saving after the microphone is released. */
   const uploading = useRef<RecordingUploader | null>(null);
   /** The meeting of that recording. */
@@ -269,12 +288,18 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       const languages = overview?.models.find((m) => m.id === (overview.effective_model ?? overview.settings.model))?.language_options ?? [];
 
       const now = Date.now();
-      const uploader = new RecordingUploader({ send: (offset, block, signal) => sendBlock(meeting.id, token, offset, block, signal) });
+      const disk = { full: false };
+      const uploader = new RecordingUploader({
+        send: (offset, block, signal) => sendBlock(meeting.id, token, offset, block, signal, (full) => { disk.full = full; })
+          // Not reached at all: whatever the disk said before no longer holds.
+          .catch((err: unknown) => { disk.full = false; throw err; }),
+      });
       const flush = () => uploader.flush().catch((err: Error) => update({ warning: err.message }));
       const running: Session = {
         meetingId: meeting.id, token, generation: opened.generation, stream, system, context, node, uploader,
         startedAt: now, lastSound: now, lastBlock: now, timer: setInterval(() => undefined, 60_000), languageChange: Promise.resolve(),
         quiet: new QuietTracker(now),
+        get diskFull() { return disk.full; },
       };
       session.current = running;
       uploading.current = uploader;
@@ -290,6 +315,11 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
         running.lastBlock = at;
 
         uploader.add(new Uint8Array(event.data.samples));
+        // Checked on each block, not only on the clock: the page must never reach its limit and drop what it holds.
+        if (!uploader.failed && uploader.unsaved > STOP_AT_BACKLOG && phase.current === 'running') {
+          running.autoStopped = true;
+          void stopRef.current();
+        }
       };
       for (const track of stream.getAudioTracks()) {
         track.addEventListener('ended', () => note(t('recordingProvider.theMicrophoneWentAwayStop')));
@@ -332,14 +362,22 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
         const gap = elapsed - captured > GAP_SECONDS ? elapsed - captured : 0;
         // Audio at risk comes first.
         let warning: string | null = null;
-        if (uploader.unsaved > 30 * BYTES_PER_SECOND) warning = t('recordingProvider.theServerIsNotAnswering', { round: Math.round(uploader.unsaved / BYTES_PER_SECOND) });
+        if (running.diskFull && uploader.unsaved > 0) warning = t('recordingProvider.theDiskIsNearlyFull', { round: Math.round(uploader.unsaved / BYTES_PER_SECOND) });
+        else if (uploader.unsaved > 30 * BYTES_PER_SECOND) warning = t('recordingProvider.theServerIsNotAnswering', { round: Math.round(uploader.unsaved / BYTES_PER_SECOND) });
         else if (at - running.lastBlock > 5000) warning = t('recordingProvider.noAudioIsArrivingFrom');
         else if (at - running.lastSound > SILENCE_MS) warning = t('recordingProvider.noSoundFromTheMicrophone');
+        // The page cannot hold more: the capture ends here and what it holds is saved as Stop and save would.
+        if (!uploader.failed && uploader.unsaved > STOP_AT_BACKLOG && phase.current === 'running') { running.autoStopped = true; void stopRef.current(); return; }
         if (uploader.failed) {
           if (phase.current === 'stopping') return; // Stop is on it, and says what happened
+          const failed = uploader.failed;
           release(running);
           ended();
-          update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed }), warning: null, quiet: null, saved: uploader.saved / BYTES_PER_SECOND, level: 0 });
+          update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed }), warning: null, quiet: null, saved: uploader.saved / BYTES_PER_SECOND, level: 0 });
+          // What the server stored is kept: sealed and queued, so its transcript starts without a Finish on the Meetings page.
+          void keepSaved(uploader.saved, (offset, signal) => finishAt(meeting.id, token, opened.generation, offset, signal)).then((kept) => {
+            if (kept) setState((st) => (st.status === 'failed' && st.meetingId === meeting.id ? { ...st, error: t('recordingProvider.stoppedSavedPartQueued', { failed }) } : st));
+          });
           return;
         }
         const systemLevel = meters.system && systemOn ? meters.system() : null;
@@ -410,7 +448,12 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       const gap = (Date.now() - startedAt) / 1000 - uploader.captured / BYTES_PER_SECOND;
       release(s);
       // What the server stored and what still waits here, while it keeps trying; the user may stop waiting or discard.
-      const show = () => update({ saved: uploader.saved / BYTES_PER_SECOND, unsent: uploader.unsaved / BYTES_PER_SECOND, offline: uploader.offline, gaveUp: uploader.gaveUp });
+      const show = () => update({
+        saved: uploader.saved / BYTES_PER_SECOND, unsent: uploader.unsaved / BYTES_PER_SECOND, offline: uploader.offline, gaveUp: uploader.gaveUp,
+        // The server answers, but its disk is nearly full: freeing space is what helps, not waiting for a connection.
+        diskFull: s.diskFull && uploader.unsaved > 0,
+        warning: s.diskFull && uploader.unsaved > 0 ? t('recordingProvider.theDiskIsNearlyFull', { round: Math.round(uploader.unsaved / BYTES_PER_SECOND) }) : null,
+      });
       show();
       const showSaved = setInterval(show, 1000);
       const result = await uploader.complete((offset, signal) => finishAt(meetingId, token, generation, offset, signal)).finally(() => clearInterval(showSaved));
@@ -419,9 +462,15 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       activeMeeting.current = null;
       if (!result.ok) {
         // After giving up, part of the audio was never saved: only what the server confirmed is called saved.
-        if (uploader.gaveUp && !uploader.failed && uploader.saved > 0) update({ status: 'failed', error: t('recordingProvider.savedBeforeTheCut', { message: result.message, seconds: Math.round(uploader.saved / BYTES_PER_SECOND) }) });
-        else if (uploader.failed || uploader.gaveUp) update({ status: 'failed', error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed ?? result.message }) });
-        else update({ status: 'failed', error: t('recordingProvider.theAudioIsSavedFinish', { message: result.message }) });
+        if (uploader.gaveUp && !uploader.failed && uploader.saved > 0) update({ status: 'failed', diskFull: false, warning: null, error: t('recordingProvider.savedBeforeTheCut', { message: result.message, seconds: Math.round(uploader.saved / BYTES_PER_SECOND) }) });
+        else if (uploader.failed && !uploader.gaveUp) {
+          // Refused for good while stopping: what the server stored is kept and queued, as when it happens while recording.
+          const failed = uploader.failed;
+          const kept = await keepSaved(uploader.saved, (offset, signal) => finishAt(meetingId, token, generation, offset, signal));
+          update({ status: 'failed', diskFull: false, warning: null, error: t(kept ? 'recordingProvider.stoppedSavedPartQueued' : 'recordingProvider.seeTheMeetingOnThe', { failed }) });
+        }
+        else if (uploader.failed || uploader.gaveUp) update({ status: 'failed', diskFull: false, warning: null, error: t('recordingProvider.seeTheMeetingOnThe', { failed: uploader.failed ?? result.message }) });
+        else update({ status: 'failed', diskFull: false, warning: null, error: t('recordingProvider.theAudioIsSavedFinish', { message: result.message }) });
         return;
       }
       // Never called saved: what was captured and did not reach the server.
@@ -429,7 +478,7 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
       const dropped = lostAudio(uploader.captured - result.offset);
       const notSent = dropped.none ? '' : dropped.lessThanASecond ? t('recordingProvider.lessThanASecondWasNotSaved') : t('recordingProvider.theLastWasNotSaved', { seconds: dropped.seconds });
       const notCaptured = gap > 90 ? t('recordingProvider.aboutMinOfTheMeeting', { round: Math.round(gap / 60) }) : gap > GAP_SECONDS ? t('recordingProvider.aboutSOfTheMeeting', { gap: Math.round(gap) }) : '';
-      const missing = [notCaptured, notSent, complete || notSent ? '' : t('recordingProvider.theLastMomentsMayBe')].filter(Boolean).map((m) => ` ${m}`).join('');
+      const missing = [s.autoStopped ? t('recordingProvider.stoppedByItselfFull') : '', notCaptured, notSent, complete || notSent ? '' : t('recordingProvider.theLastMomentsMayBe')].filter(Boolean).map((m) => ` ${m}`).join('');
       setState((current) => ({ ...idle, notice: t('recordingProvider.isSavedAndWaitsFor', { title: current.title, missing }), lastMeetingId: meetingId }));
     };
     const running = run()
@@ -439,6 +488,7 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     stopping.current = running;
     return running;
   }, [ended, release, update, t]);
+  stopRef.current = stop;
 
   const discard = useCallback(async (meetingId?: string) => {
     // A confirmation opened for a recording that has since finished, or for another one, deletes nothing.
