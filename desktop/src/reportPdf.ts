@@ -18,7 +18,10 @@ export async function reportPdf(blocks: unknown, signal: AbortSignal): Promise<B
   } });
   const contents = view.webContents;
   busy = true;
-  contents.once('destroyed', () => { busy = false; });
+  const closed = new Promise<void>(resolve => contents.once('destroyed', () => {
+    busy = false;
+    resolve();
+  }));
   let timeout: NodeJS.Timeout | undefined;
   let interrupt: () => void = () => {};
   const session = contents.session;
@@ -66,6 +69,13 @@ export async function reportPdf(blocks: unknown, signal: AbortSignal): Promise<B
       if (registered) session.protocol.unhandle('report-page');
     } finally {
       if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+      // Never allow a second renderer while the first might still be running.
+      await Promise.race([closed, new Promise<void>(resolve => setTimeout(resolve, 1000).unref())]);
+      if (contents.isDestroyed()) {
+        session.webRequest.onBeforeRequest(null);
+        void session.clearCache().catch(() => {});
+        void session.clearStorageData().catch(() => {});
+      }
     }
   }
 }
