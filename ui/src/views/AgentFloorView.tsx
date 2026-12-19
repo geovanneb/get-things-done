@@ -7,7 +7,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAppState } from '@/store';
 import AgentFloorStage, { HudSnapshot, StageHandle } from '@/components/agentic/AgentFloorStage';
 import { useAgentActivity } from '@/hooks/useAgentActivity';
-import { describeActivity } from '@/components/agentic/engine/simulation';
+import { describeActivity, type FileEventType } from '@/components/agentic/engine/simulation';
+import { formatRelativeTime } from '@/utils/format';
 import { Activity } from '@/components/agentic/engine/types';
 import { DEMO_EVENT_PATHS, demoSnapshot } from '@/components/agentic/engine/demo';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
@@ -130,8 +131,8 @@ export default function AgentFloorView() {
     }
   }, [reducedMotion]);
 
-  const handleFileChange = useCallback((path: string) => {
-    stageRef.current?.applyEvent(path);
+  const handleFileChange = useCallback((path: string, type: FileEventType) => {
+    stageRef.current?.applyEvent(path, type);
   }, []);
 
   const { snapshot: liveSnapshot, error, loading, lastEventAt } = useAgentActivity(
@@ -148,8 +149,10 @@ export default function AgentFloorView() {
     if (!demo) return;
     let step = 0;
     const timer = setInterval(() => {
-      stageRef.current?.applyEvent(DEMO_EVENT_PATHS[step % DEMO_EVENT_PATHS.length]);
+      stageRef.current?.applyEvent(DEMO_EVENT_PATHS[step % DEMO_EVENT_PATHS.length], 'change');
       step += 1;
+      // Sample tasks stay "recently changed", so the demo keeps showing work rather than settling into waiting.
+      if (step % 10 === 0) setDemoData(demoSnapshot());
     }, 5200);
     return () => clearInterval(timer);
   }, [demo]);
@@ -164,6 +167,9 @@ export default function AgentFloorView() {
   );
 
   const liveRecently = lastEventAt > 0 && Date.now() - lastEventAt < 60000;
+  // Every agent on the floor is waiting (nothing shows work on any task): say plainly that none is working.
+  const quiet = !demo && hud.agents.some((a) => a.waiting)
+    && !hud.agents.some((a) => a.stage === 'working' && !a.waiting && !a.blocked);
 
   if (!agenticVisualMode) {
     return (
@@ -274,6 +280,12 @@ export default function AgentFloorView() {
         </div>
       </div>
 
+      {quiet && (
+        <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
+          {t('agentFloor.quietNotice')}
+        </p>
+      )}
+
       {error && (
         <div
           style={{
@@ -289,9 +301,10 @@ export default function AgentFloorView() {
         </div>
       )}
 
-      {/* Stage + side panel */}
-      <div style={{ display: 'flex', gap: 14, flex: 1, minHeight: 0 }}>
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {/* Stage + side panel. On a narrow page the panel wraps below the stage and the page scrolls; where even the
+          smallest stage (480 px) does not fit, the stage scrolls sideways instead of running under the panel. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, flex: 1, minHeight: 0, overflowY: 'auto' }}>
+        <div style={{ flex: '1 1 480px', minWidth: 0, overflowX: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {loading && !snapshot ? (
             <div
               style={{
@@ -307,6 +320,8 @@ export default function AgentFloorView() {
             </div>
           ) : (
             <AgentFloorStage
+              // Demo and live data never share a world: switching remounts the stage with an empty floor and ticker.
+              key={demo ? 'demo' : 'live'}
               ref={stageRef}
               snapshot={snapshot}
               options={options}
@@ -440,12 +455,20 @@ export default function AgentFloorView() {
                       {agent.agentName} —{' '}
                       {agent.blocked
                         ? t('agentFloor.blockedWaiting')
+                        : agent.waiting
+                        ? agent.lastActiveAt === null
+                          ? t('agentFloor.waitingNoChangesYet')
+                          : t('agentFloor.waitingSince', { when: formatRelativeTime(new Date(agent.lastActiveAt)) })
                         : agent.stage === 'handover'
                         ? t('agentFloor.handingInTo', { value: agent.destination === 'done' ? t('done') : t('simulation.needsReview') })
                         : agent.stage === 'leaving'
                         ? t('agentFloor.wrappingUpLeavingTheFloor')
+                        : agent.lastChange
+                        ? t('agentFloor.lastChangeWhen', { label: agent.lastChange.label, when: formatRelativeTime(new Date(agent.lastChange.at)) })
+                        : agent.lastActiveAt !== null
+                        ? t('agentFloor.taskChangedWhen', { when: formatRelativeTime(new Date(agent.lastActiveAt)) })
                         : describeActivity(agent.activity as Activity)}
-                      {agent.outputFormat && !agent.blocked
+                      {agent.outputFormat && !agent.blocked && !agent.waiting
                         ? ` (${agent.outputFormat.toUpperCase()})`
                         : ''}
                     </div>

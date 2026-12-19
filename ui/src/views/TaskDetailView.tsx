@@ -40,6 +40,8 @@ import { formatDate, formatPriorityLabel, formatStatusLabel } from '../utils/for
 import { canSave, emptyDraft, hasEdits, isArchived, taskDraftReducer } from '../utils/taskDraft';
 import RunInAssistant from '../components/assistant/RunInAssistant';
 import TaskBackgroundRun from '../components/board/TaskBackgroundRun';
+import { TaskRunProvider } from '../components/board/TaskRunContext';
+import DeliverableStart from '../components/task-form/DeliverableStart';
 import ShowInFolderButton from '../components/common/ShowInFolderButton';
 import { folderFromServer } from '../utils/desktop';
 import { useAssistant } from '../hooks/useAssistant';
@@ -168,7 +170,8 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
   const { data: taskFiles } = useApi<Array<{ name: string }>>(`/api/tasks/${encodeURIComponent(task.id)}/files`, [savedCount]);
 
   // Each deliverable's step, from the task's folder; not on an archived task.
-  const progress = useDeliverableProgress(task, !readOnly);
+  // Shown also while the task is paused for an assistant (#585 part 6): that is when the steps matter most.
+  const progress = useDeliverableProgress(task, !archived);
 
   const saveField = (field: string) => (value: unknown) => onFieldChange(field, value);
 
@@ -193,7 +196,9 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
     .map((s) => (allStakeholders ?? []).find((p) => p.id === s.ref))
     .filter((p): p is Stakeholder => !!p);
 
-  return (
+  const reworkAsked = (task.change_requests ?? []).some((r) => r.status === 'open');
+
+  const page = (
     <div className="gtd-detail">
       <div className="gtd-detail__main">
         <ChangeRequests task={task} dirty={dirty} onRequested={onRequested} paused={readOnly} />
@@ -210,8 +215,12 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             readOnly={readOnly}
             files={readOnly ? undefined : (taskFiles ?? []).map((f) => f.name)}
             noFilesHint={t('taskDetail.addTheFileOnTheFilesTab')}
-            renderActions={readOnly ? undefined : (item) => <TeamReview taskId={task.id} item={item} dirty={dirty} />}
-            progress={readOnly ? undefined : progress}
+            renderActions={archived ? undefined : (item) => <>
+              {/* Start the whole task from the row (#585 part 6); after Request changes, how to update it instead. */}
+              <DeliverableStart status={item.status} reworkAsked={reworkAsked} />
+              {!readOnly && <TeamReview taskId={task.id} item={item} dirty={dirty} />}
+            </>}
+            progress={archived ? undefined : progress}
           />
         </div>
         <NameCheck task={task} dirty={dirty} />
@@ -233,7 +242,7 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
             {/* Run in the background (#585 part 5): the main way, with progress and Stop also while the task is paused for
                 it. Running it yourself in a window stays, folded, for technical users. */}
             {!archived ? (
-              <TaskBackgroundRun taskId={task.id} seen={task.updated_at} revision={task.file_revision} dirty={dirty} onChanged={onRun}
+              <TaskBackgroundRun taskId={task.id} dirty={dirty}
                 manual={<>
                   {!readOnly && <RunInAssistant request="task" id={task.id} seen={task.updated_at} revision={task.file_revision} onDone={onRun} size="sm" hint
                     disabledReason={dirty ? t('taskOwner.saveFirst') : undefined} />}
@@ -256,6 +265,8 @@ function WorkTab({ task, onFieldChange, savedCount, pinError, onPinned, dirty, o
       </aside>
     </div>
   );
+  // One run state for the page (#585 part 6): the Assistant panel and the deliverable rows read and start through it.
+  return archived ? page : <TaskRunProvider task={task} dirty={dirty} onChanged={onRun}>{page}</TaskRunProvider>;
 }
 
 /* ---- Context package tab ------------------------------------------ */

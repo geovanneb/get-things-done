@@ -2,6 +2,7 @@ import { useLanguage } from '@/i18n/LanguageProvider';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet } from '../utils/api';
 import type { AgentActivitySnapshot } from '../components/agentic/engine/activityTypes';
+import type { FileEventType } from '../components/agentic/engine/simulation';
 
 interface FileChangeEvent {
   type: 'change' | 'add' | 'unlink';
@@ -23,11 +24,12 @@ interface UseAgentActivityResult {
  * safety net, and refetches immediately whenever the file watcher reports a
  * change, so what is drawn tracks what is actually happening on disk.
  *
- * `onFileChange` is called for every watcher event, including ones that do not
- * change the snapshot — that is what drives the moment-to-moment animation.
+ * `onFileChange` is called for every watcher event, with what the watcher saw
+ * (created, changed, removed), including ones that do not change the snapshot —
+ * that is what drives the moment-to-moment animation.
  */
 export function useAgentActivity(
-  onFileChange: (path: string) => void,
+  onFileChange: (path: string, type: FileEventType) => void,
   enabled: boolean,
 ): UseAgentActivityResult {
   const { t } = useLanguage();
@@ -79,7 +81,9 @@ export function useAgentActivity(
       } catch {
         return;
       }
-      handlerRef.current(event.path);
+      // What the watcher saw (created, changed, removed) goes with the path, so the floor never claims more.
+      const type: FileEventType = event.type === 'add' || event.type === 'unlink' ? event.type : 'change';
+      handlerRef.current(event.path, type);
       setLastEventAt(Date.now());
 
       // Coalesce bursts — an agent writing several files in a row should cause

@@ -25,6 +25,15 @@ async function workspace(t: { after: (fn: () => unknown) => void }) {
   return { dir, task, write, file };
 }
 
+/** A tiny but complete PDF: header, one page object, a cross-reference table, startxref and %%EOF. */
+const MINI_PDF = [
+  '%PDF-1.4',
+  '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+  '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+  '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj',
+  'xref', '0 4', '0000000000 65535 f ', 'trailer << /Size 4 /Root 1 0 R >>', 'startxref', '120', '%%EOF', '',
+].join('\n');
+
 const zip = (...names: string[]) => buildZip(names.map((name) => ({ name, data: Buffer.from('<x/>'), modified: new Date(0) })));
 const rel = (name: string) => `tasks/active/TASK-2026-0001/deliverables/${name}`;
 const codes = (r: Awaited<ReturnType<typeof checkTaskOutputs>>) => r.findings.map((f) => f.code);
@@ -32,7 +41,7 @@ const codes = (r: Awaited<ReturnType<typeof checkTaskOutputs>>) => r.findings.ma
 test('finished work with real files and a log has no findings', async (t) => {
   const ws = await workspace(t);
   await ws.file('deliverables/deck.pptx', zip('[Content_Types].xml', 'ppt/presentation.xml'));
-  await ws.file('deliverables/deck.pdf', '%PDF-1.7\n...');
+  await ws.file('deliverables/deck.pdf', MINI_PDF);
   await ws.file('deliverables/notes.md', '# Notes\n');
   await ws.file('executions/2026-12-01T10-00-00Z.md', 'log');
   await ws.write({ deliverables: [
@@ -93,6 +102,40 @@ test('each problem with a listed file gets its own plain code', async (t) => {
   ]);
   // Nothing from the files or the paths comes back.
   assert.ok(!JSON.stringify(r).includes('passwd') && !JSON.stringify(r).includes(ws.dir));
+});
+
+test('a PDF that is only a header, cut short or without an end is reported as damaged', async (t) => {
+  const ws = await workspace(t);
+  await ws.file('deliverables/header.pdf', '%PDF-');
+  await ws.file('deliverables/cut.pdf', MINI_PDF.slice(0, 120));
+  await ws.file('deliverables/noend.pdf', MINI_PDF.replace('%%EOF', ''));
+  await ws.file('deliverables/noxref.pdf', MINI_PDF.replace('startxref', 'nothing').replace('\nxref\n', '\n'));
+  await ws.file('deliverables/nooffset.pdf', MINI_PDF.replace('startxref\n120\n', 'startxref\n'));
+  await ws.file('deliverables/glued.pdf', MINI_PDF.replace('startxref\n120', 'xstartxref\n120'));
+  await ws.file('deliverables/trailing.pdf', MINI_PDF + '\n'.repeat(200));
+  await ws.file('deliverables/crlf.pdf', MINI_PDF.replace(/\n/g, '\r\n'));
+  await ws.file('deliverables/cr.pdf', MINI_PDF.replace(/\n/g, '\r'));
+  await ws.file('executions/2026-12-01.md', 'log');
+  await ws.write({ deliverables: [
+    { id: 'DEL-01', status: 'complete', format: 'pdf', file_path: rel('header.pdf') },
+    { id: 'DEL-02', status: 'complete', format: 'pdf', file_path: rel('cut.pdf') },
+    { id: 'DEL-03', status: 'complete', format: 'pdf', file_path: rel('noend.pdf') },
+    { id: 'DEL-04', status: 'complete', format: 'pdf', file_path: rel('noxref.pdf') },
+    { id: 'DEL-05', status: 'complete', format: 'pdf', file_path: rel('trailing.pdf') },
+    { id: 'DEL-06', status: 'complete', format: 'pdf', file_path: rel('nooffset.pdf') },
+    { id: 'DEL-07', status: 'complete', format: 'pdf', file_path: rel('glued.pdf') },
+    { id: 'DEL-08', status: 'complete', format: 'pdf', file_path: rel('crlf.pdf') },
+    { id: 'DEL-09', status: 'complete', format: 'pdf', file_path: rel('cr.pdf') },
+  ] });
+  const r = await checkTaskOutputs('TASK-2026-0001');
+  assert.deepEqual(r.findings.map((f) => [('deliverable' in f) ? f.deliverable : '', f.code]), [
+    ['DEL-01', 'pdf_damaged'],
+    ['DEL-02', 'pdf_damaged'],
+    ['DEL-03', 'pdf_damaged'],
+    ['DEL-04', 'pdf_damaged'],
+    ['DEL-06', 'pdf_damaged'],
+    ['DEL-07', 'pdf_damaged'],
+  ], 'a few blank lines after %%EOF, CRLF and CR line ends are fine');
 });
 
 test('a linked deliverables folder or file is not followed', { skip: process.platform === 'win32' }, async (t) => {

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onRecordingCommand } from '@/utils/desktop';
 import { RecordMeetingModal } from './RecordMeetingModal';
+import PageErrorBoundary from '@/components/common/PageErrorBoundary';
 import { useRecorder } from './RecordingProvider';
 import type { RecordPrefill } from '@/utils/meetingParticipants';
 
@@ -52,7 +53,10 @@ export function RecordLauncherProvider({ children }: { children: React.ReactNode
   return (
     <LauncherContext.Provider value={value}>
       {children}
-      <RecordMeetingModal isOpen={open} onClose={() => setOpen(false)} prefill={prefill} />
+      {/* Its own boundary: a dialog that fails to draw never takes the menu bar's Stop with it. */}
+      <PageErrorBoundary resetKey={open ? 'open' : 'closed'}>
+        <RecordMeetingModal isOpen={open} onClose={() => setOpen(false)} prefill={prefill} />
+      </PageErrorBoundary>
     </LauncherContext.Provider>
   );
 }

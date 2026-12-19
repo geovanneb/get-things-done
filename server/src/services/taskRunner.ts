@@ -249,8 +249,23 @@ async function logInventory(ws: string, dir: string, max = MAX_LOGS): Promise<Ar
   return out;
 }
 
+/** A refusal of a file-writing tool, read only from a plain-text tool name; any other shape is not a write (never converted). */
+const isRefusedWrite = (d: unknown): boolean => {
+  if (!d || typeof d !== 'object') return false;
+  const name = (d as Record<string, unknown>)['tool_name'];
+  return typeof name === 'string' && WRITE_TOOLS.has(name);
+};
+
 let going: Going | null = null;
 const workspaceService = new WorkspaceService();
+
+/** Told when a run is closed (its end handled, or proven never launched), before the slot is freed: the waiting line. */
+type ClosedListener = (workspace: string, id: string, run: TaskRun) => void;
+const closedListeners: ClosedListener[] = [];
+export function onTaskRunClosed(fn: ClosedListener): void { closedListeners.push(fn); }
+/** Called first at shutdown, before anything is stopped: the waiting line stops starting tasks. */
+let beforeStop: (() => void) | null = null;
+export function onBeforeTaskRunStop(fn: () => void): void { beforeStop = fn; }
 
 function httpError(status: number, message: string, code?: string, extra?: Record<string, unknown>): Error {
   return Object.assign(new Error(message), { statusCode: status }, code ? { details: { code, ...extra } } : {});
@@ -392,6 +407,11 @@ export class TaskRunService {
     };
   }
 
+  /** The run id of the task's run going here, if it is the one going. */
+  static runIdOf(id: string): string | null {
+    return going && going.id === id ? going.run.run_id : null;
+  }
+
   /**
    * Whether the task can run in the background now, without changing anything: the first refusal, or the snapshot to
    * start with. Run again under the task's lock right before the claim.
@@ -485,8 +505,15 @@ export class TaskRunService {
    * Starts the task's run. `seen` / `seenRevision`: the version the page showed; `account`: the runner account the page
    * showed (its fingerprint). Refused (409, with a code) when anything differs or the task cannot run in the background.
    */
-  async start(id: string, input: { seen: unknown; seenRevision: unknown; account: unknown; kind?: unknown }): Promise<TaskRunView> {
-    // The kind of run the page offered: a first run unless it says otherwise (older pages say nothing).
+  async start(id: string, input: {
+    seen: unknown; seenRevision: unknown; account: unknown;
+    /** The kind of run the page offered: a first run unless it says otherwise (older pages say nothing). */
+    kind?: unknown;
+    /** Started from the waiting line: checked right before the spawn (the line still wants it). */
+    mayLaunch?: () => boolean;
+    /** Started from the waiting line: run under the workspace lease, before the claim; a code refuses the start. */
+    admit?: () => Promise<string | null>;
+  }): Promise<TaskRunView> {
     if (input.kind !== undefined && input.kind !== 'first' && input.kind !== 'rework') throw httpError(400, 'Unknown kind of run.');
     const expectedKind: RunKind = input.kind === 'rework' ? 'rework' : 'first';
     if (typeof input.seen !== 'string' || typeof input.seenRevision !== 'string' || !input.seenRevision) {
@@ -522,8 +549,13 @@ export class TaskRunService {
         const orphan = await new AgentRunnerService(this.adapter).orphan(ws);
         return orphan ? orphan.update_id : taskRunElsewhere(ws);
       });
+      // The lease file cannot be read: nobody can tell whether a run goes elsewhere. Said as such (the waiting line pauses).
+      if (refused?.unreadable) throw httpError(409, 'The record of runs in this workspace cannot be read. Check .situation-board/run-slot.json, then try again.', 'lease_unreadable');
       if (refused) throw httpError(409, 'A run started elsewhere may still be going. Wait for it to end.', 'running_elsewhere');
       leased = true;
+      // The waiting line's own checks, now that no other dashboard can start a run here (the lease is ours).
+      const refusedByLine = input.admit ? await input.admit() : null;
+      if (refusedByLine) throw httpError(409, 'The waiting line did not start this task.', refusedByLine);
       const check = await this.adapter.status(ws);
       if (check.problems.length) throw httpError(409, check.problems[0]!.message, 'runner_problem');
       if (accountFingerprint(check) !== input.account) throw httpError(409, 'Another Claude account is signed in for dashboard runs now. Read the page again, then start the task.', 'account_changed');
@@ -559,6 +591,8 @@ export class TaskRunService {
           try { selected = selectedWorkspacePath(); } catch { /* none */ }
           if (selected !== ws) throw httpError(409, 'The dashboard now shows another workspace.', 'workspace_changed');
           if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+          // Started from the waiting line: the line must still want it, decided here with nothing awaited before launch.
+          if (input.mayLaunch && !input.mayLaunch()) throw httpError(409, 'The waiting line was paused.', 'line_paused');
           current.handle = this.adapter.start(ws, `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
             undefined, (step) => this.onStep(current, step), check.launch_key, TASK_LIMITS);
           return current.handle;
@@ -592,7 +626,13 @@ export class TaskRunService {
         // Proven not launched: remove only this claim, and say how it ended.
         if (claimed) {
           await withWorkspacePath(ws, () => new TaskService().releaseBackgroundOwner(name, current.ownerId)).catch(() => false);
-          current.run = { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };
+          // Taken back by the waiting line before launch (removed or paused): said as stopped, not as a failure.
+          const lineTookBack = (err as { details?: { code?: unknown } }).details?.code === 'line_paused';
+          // The line knows its own taken-back attempt by this run id (never by time).
+          if (lineTookBack) Object.assign(err as object, { run_id: runId });
+          current.run = lineTookBack
+            ? { ...current.run, status: 'cancelled', reason: 'stopped', ended_at: new Date().toISOString() }
+            : { ...current.run, status: 'failed', reason: 'launch_failed', ended_at: new Date().toISOString() };
           await writeTaskRun(ws, current.run).catch(() => {});
         }
         if (leased) await releaseLease(ws);
@@ -833,6 +873,7 @@ export class TaskRunService {
 
   /** Ends the run at shutdown and waits (bounded) for its record. */
   static async stopRunning(): Promise<void> {
+    beforeStop?.();
     const current = going;
     if (!current) return;
     current.stopRequested ??= 'shutdown';
@@ -868,7 +909,7 @@ export class TaskRunService {
       else if (!sealed || current.reworkSeal !== sealed) result = { status: 'incomplete', reason: 'changed_while_checking' };
     }
     const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
-    const refusedWrites = denials.filter((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name']))).length;
+    const refusedWrites = denials.filter(isRefusedWrite).length;
     const revision = await taskRevision(current.workspace, current.id);
     // A rework says whether its kept copies are intact however it ended (stopped, failed or done): the page promises
     // the previous version only when they are.
@@ -930,9 +971,14 @@ export class TaskRunService {
   private async verify(current: Going, outcome: RunOutcome): Promise<Pick<TaskRun, 'status' | 'reason' | 'findings'>> {
     const incomplete = (reason: TaskRunReason, findings: TaskRunFinding[] = []) => ({ status: 'incomplete' as const, reason, findings });
     const ws = current.workspace;
-    const denials = Array.isArray(outcome.result?.permission_denials) ? outcome.result!.permission_denials! : [];
-    if (denials.some((d) => d && typeof d === 'object' && WRITE_TOOLS.has(String((d as Record<string, unknown>)['tool_name'])))) {
-      return incomplete('writes_refused');
+    const reported = outcome.result?.permission_denials;
+    const denials: unknown[] = Array.isArray(reported) ? reported : [];
+    if (denials.some(isRefusedWrite)) return incomplete('writes_refused');
+    // Any other refused step (a command such as a converter or a script, another tool, a refusal in a shape it does not
+    // know) also keeps the run from success: the files may look done without the step the work needed. Conservative on
+    // purpose; the refused step itself is never kept or shown.
+    if (denials.length > 0 || (reported !== undefined && !Array.isArray(reported))) {
+      return incomplete('command_refused');
     }
     const taskDir = path.join(ws, 'tasks', 'active', current.id);
     const file = await workspaceEntry(ws, path.join(taskDir, 'task.md'));
@@ -978,6 +1024,9 @@ export class TaskRunService {
     // Not confirmed gone: this dashboard keeps knowing it, so resuming the task stays refused until it stops.
     if (cleanupConfirmed && localTaskRuns.get(localKey(current.workspace, current.id)) === current.run.run_id) localTaskRuns.delete(localKey(current.workspace, current.id));
     if (going === current) going = null;
+    for (const fn of closedListeners) {
+      try { fn(current.workspace, current.id, current.run); } catch { /* a listener never blocks the release */ }
+    }
     current.resolveDone();
     runEvents.emit('change', current.workspace);
     freeTaskSlot();

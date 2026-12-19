@@ -2,32 +2,27 @@ import { useLanguage } from '@/i18n/LanguageProvider';
 import React from 'react';
 import Button from '@/components/common/Button';
 import Notice from '@/components/common/Notice';
-import { useApi } from '@/hooks/useApi';
 import { useAppState } from '@/store';
 import { useNotify } from '@/hooks/useNotify';
-import { apiGet, apiPost } from '@/utils/api';
+import { apiPost } from '@/utils/api';
 import { elapsed } from '@/utils/runSteps';
-import type { RunnerStatus } from '@/types';
-import type { TaskRunState, TaskRunView } from '@/utils/taskRun';
+import type { TaskRunView } from '@/utils/taskRun';
 import { reasonKey, refusalKey, stepKey, unfinished, notEligibleKey, QUIET_MS } from '@/utils/taskRun';
 import { formatDate } from '@/utils/format';
-
-const POLL_MS = 3000;
+import type { QueueEntry, TaskQueueView } from '@/utils/taskQueue';
+import { notStartedKey, pausedKey, queueRefusalKey } from '@/utils/taskQueue';
+import { useTaskRun } from './TaskRunContext';
 
 /**
  * Runs the task in the background from the task page (#585 part 5): the dashboard's Claude Code works on it with no
  * window, and the page shows how it goes (time, current step, Stop) and how it ended, worded here from fixed codes.
  * Only a first run of Markdown or HTML deliverables for now; when the task cannot run in the background the reason is
- * said and the way to run it yourself (`manual`) is shown as the main option.
+ * said and the way to run it yourself (`manual`) is shown as the main option. The run state and starting are shared
+ * with the deliverable rows (TaskRunContext, #585 part 6).
  */
-export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onChanged, manual }: {
+export default function TaskBackgroundRun({ taskId, dirty, manual }: {
   taskId: string;
-  /** The version on screen: the run starts only from it. */
-  seen: string | undefined;
-  revision: string | undefined;
   dirty: boolean;
-  /** A run started, stopped or ended: read the task and its owner again. */
-  onChanged: () => void;
   /** Run it yourself (Run in … and the command), folded while a background run is offered. */
   manual: React.ReactNode;
 }) {
@@ -35,62 +30,39 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
   const notify = useNotify();
   // Every request names the workspace this page shows: the server refuses it when another one is open.
   const workspace = useAppState().workspace?.path ?? undefined;
-  const { data: runner } = useApi<RunnerStatus>('/api/runner');
-  const [state, setState] = React.useState<TaskRunState | null>(null);
-  const [failed, setFailed] = React.useState(false);
-  const [busy, setBusy] = React.useState<'start' | 'stop' | null>(null);
+  const ctx = useTaskRun();
+  const [busy, setBusy] = React.useState<'stop' | 'line' | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
+  const state = ctx?.state ?? null;
+  const failed = ctx?.failed ?? false;
+  const runner = ctx?.runner ?? null;
+  const line = ctx?.line ?? null;
   const run = state?.run ?? null;
   const going = unfinished(run);
-  // The page passes a new function each render: kept in a ref, so reading never re-runs because of it.
-  const changed = React.useRef(onChanged);
-  changed.current = onChanged;
+  const mine: QueueEntry | null = ctx?.mine ?? null;
+  const inLine = !!mine && mine.state !== 'not_started' && !going;
 
-  const read = React.useCallback(async () => {
-    try {
-      const next = await apiGet<TaskRunState>(`/api/tasks/${encodeURIComponent(taskId)}/run`, workspace);
-      setState((old) => {
-        // An earlier run going in this page ended: the task and its owner changed too.
-        if (unfinished(old?.run ?? null) && !unfinished(next.run)) queueMicrotask(() => changed.current());
-        return next;
-      });
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }, [taskId, workspace]);
-
-  React.useEffect(() => { void read(); }, [read, seen, revision]);
-  // While a start is being checked: read every second, so the run (and its Stop) shows as soon as the server has it.
-  React.useEffect(() => {
-    if (busy !== 'start') return;
-    const poll = setInterval(() => void read(), 1000);
-    return () => clearInterval(poll);
-  }, [busy, read]);
-  // While a run goes: checked one request at a time, and the clock ticks.
+  // The clock ticks while a run goes.
   React.useEffect(() => {
     if (!going) return;
-    const poll = setInterval(() => void read(), POLL_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => { clearInterval(poll); clearInterval(tick); };
-  }, [going, read]);
+    return () => clearInterval(tick);
+  }, [going]);
 
   const label = runner?.label ?? 'Claude Code';
   const runnerProblem = runner && runner.problems.length ? runner.problems[0]!.message : null;
 
-  const start = async () => {
-    if (!seen || !revision || !runner?.account_fingerprint) return;
-    setBusy('start');
+  const changeLine = async (pathname: string, body?: Record<string, unknown>) => {
+    setBusy('line');
     try {
-      await apiPost(`/api/tasks/${encodeURIComponent(taskId)}/run`, { seen, seen_revision: revision, account: runner.account_fingerprint, kind: state?.eligible.kind ?? 'first' }, workspace);
-      changed.current();
+      ctx?.setLine(await apiPost<TaskQueueView>(`/api/task-queue/${pathname}`, body, workspace));
     } catch (err) {
-      const key = refusalKey((err as { code?: unknown }).code);
-      if (key) notify.error(new Error(t(key)), t('taskRun.couldNotStart'));
-      else notify.error(err, t('taskRun.couldNotStart'));
+      const key = queueRefusalKey((err as { code?: unknown }).code);
+      if (key) notify.error(new Error(t(key)), t('taskQueue.couldNotChange'));
+      else notify.error(err, t('taskQueue.couldNotChange'));
     } finally {
       setBusy(null);
-      void read();
+      ctx?.mutated();
     }
   };
   const stop = async () => {
@@ -104,17 +76,20 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
       else notify.error(err, t('taskRun.couldNotStop'));
     } finally {
       setBusy(null);
-      void read();
-      changed.current();
+      ctx?.mutated();
     }
   };
 
   if (failed && !state) {
-    return <Notice tone="warning" action={<Button size="sm" variant="secondary" onClick={() => void read()}>{t('taskOwner.checkAgain')}</Button>}>{t('taskRun.unchecked')}</Notice>;
+    return <Notice tone="warning" action={<Button size="sm" variant="secondary" onClick={() => ctx?.refresh()}>{t('taskOwner.checkAgain')}</Button>}>{t('taskRun.unchecked')}</Notice>;
   }
   if (!state) return <>{manual}</>;
 
   if (going && run) return <Going run={run} label={label} now={now} stopping={busy === 'stop'} onStop={() => void stop()} />;
+
+  if (inLine && mine && line) {
+    return <InLine entry={mine} line={line} busy={busy === 'line'} onChange={(p, b) => void changeLine(p, b)} />;
+  }
 
   const eligible = state.eligible.ok && !runnerProblem;
   const rework = state.eligible.kind === 'rework';
@@ -123,12 +98,19 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
     : runnerProblem;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
+      {mine && mine.state === 'not_started' && (
+        <Notice tone="warning" action={line?.where === 'here' ? (
+          <Button size="sm" variant="secondary" loading={busy === 'line'} onClick={() => void changeLine('remove', { queue_id: mine.queue_id })}>{t('taskQueue.remove')}</Button>
+        ) : undefined}>
+          {t('taskQueue.notStartedTitle')} {t(notStartedKey(mine.reason))}
+        </Notice>
+      )}
       {run && <Ended run={run} />}
       {eligible ? (
         <>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 'var(--space-1)' }}>
-            <Button size="sm" variant="primary" loading={busy === 'start'} disabled={dirty || !seen || !revision || !runner?.account_fingerprint}
-              title={dirty ? t('taskOwner.saveFirst') : undefined} onClick={() => void start()}>
+            <Button size="sm" variant="primary" loading={!!ctx?.launching} disabled={!ctx?.canStart}
+              title={dirty ? t('taskOwner.saveFirst') : undefined} onClick={() => void ctx?.startTask()}>
               {rework ? t('taskRun.update') : t('taskRun.start')}
             </Button>
             <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}>
@@ -146,6 +128,32 @@ export default function TaskBackgroundRun({ taskId, seen, revision, dirty, onCha
           {reason && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}>{reason}</p>}
           {manual}
         </>
+      )}
+    </div>
+  );
+}
+
+/** The task waits in line: its number, Remove, and the line's pause state with its action. */
+function InLine({ entry, line, busy, onChange }: {
+  entry: QueueEntry; line: TaskQueueView; busy: boolean; onChange: (path: string, body?: Record<string, unknown>) => void;
+}) {
+  const { t } = useLanguage();
+  const here = line.where === 'here';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
+      <p role="status" style={{ margin: 0, fontSize: 'var(--text-sm)', overflowWrap: 'anywhere' }}>
+        {!here ? t('taskQueue.elsewhere') : entry.state === 'starting' ? t('taskQueue.starting') : t('taskQueue.waiting', { position: entry.position ?? 1 })}
+      </p>
+      {here && line.paused && (
+        <Notice tone="warning" action={<Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('resume', { generation: line.generation })}>{t('taskQueue.resume')}</Button>}>
+          {t(pausedKey(line.paused_reason))}
+        </Notice>
+      )}
+      {here && entry.state === 'waiting' && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          <Button size="sm" variant="secondary" loading={busy} onClick={() => onChange('remove', { queue_id: entry.queue_id })}>{t('taskQueue.remove')}</Button>
+          {!line.paused && <Button size="sm" variant="ghost" disabled={busy} onClick={() => onChange('pause')}>{t('taskQueue.pause')}</Button>}
+        </div>
       )}
     </div>
   );
