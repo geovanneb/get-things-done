@@ -78,15 +78,21 @@ export async function checkProposedTask(input: PublishInput) {
 
     if (plan.archive) {
       const { source, destination, sha256, retireOriginal } = plan.archive;
+      const output = plan.outputs.find(o => task.rows.some(row => row.id === o.id
+        && row.file_path === 'tasks/active/' + task.id + '/' + source));
+      if (!output) return invalid;
       const old = input.baseline.entries.find(e => e.path === source);
       if (!old?.bytes || sha(old.bytes) !== sha256 || input.baseline.entries.some(e => e.path === destination)
-        || retireOriginal !== (plan.outputs[0].destination !== source)) return invalid;
+        || retireOriginal !== (output.destination !== source)) return invalid;
     }
     const files = new Map(staged.map(e => [e.path, e.bytes!]));
     const log = files.get(plan.log.destination);
     const at = logDate(plan.log.destination.slice('executions/'.length));
     if (!log || sha(log) !== plan.log.sha256 || !at) return invalid;
+    const visited = new Set<string>();
     const view = await checkOutputView(roundTrip.data, async (path, id, format) => {
+      if (visited.has(id)) return [{ code: 'link_unverified', deliverable: id }];
+      visited.add(id);
       const output = plan.outputs.find(o => o.id === id);
       const file = output && files.get(output.source);
       if (!output || !file || path !== 'tasks/active/' + task.id + '/' + output.destination
@@ -95,7 +101,8 @@ export async function checkProposedTask(input: PublishInput) {
         return [{ code: 'link_unverified', deliverable: id }];
       return textFindings(file, id, format);
     }, async () => ({ at }));
-    if (view.status !== 'in_review' || view.findings.length) return invalid;
+    if (view.status !== 'in_review' || view.findings.length || visited.size !== plan.outputs.length
+      || plan.outputs.some(o => !visited.has(o.id))) return invalid;
     return { ...plan, outputCheck: 'passed' as const, candidate, candidateSha256: sha(bytes) };
   } catch {
     return invalid;

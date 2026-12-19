@@ -74,15 +74,16 @@ export async function publishDraft(ws: string, draft: PublishInput, candidateSha
     if (!plan.ok || plan.candidateSha256 !== candidateSha256) throw changed();
     const target = projected(input, plan);
     const root = path.join(ws, 'tasks', 'active', id);
-    const dir = journalPath(ws, id);
-    const parent = await workspaceEntry(ws, path.dirname(dir), true);
+    const active = journalPath(ws, id);
+    const parent = await workspaceEntry(ws, path.dirname(active), true);
     await fs.mkdir(parent, { recursive: true, mode: 0o700 });
     await workspaceEntry(ws, parent);
     // An interrupted attempt blocks a second one until inspected.
-    await fs.mkdir(dir, { mode: 0o700 });
-    await flush(parent);
+    if (await publicationState(ws, id) !== 'none') throw changed();
     const intent: Intent = { version: 1, id, attempt: randomBytes(16).toString('hex'),
       before: inventoryDigest(input.baseline.entries), after: target.after };
+    let dir = path.join(parent, 'pending-' + intent.attempt);
+    await fs.mkdir(dir, { mode: 0o700 });
     const keep = (name: string, bytes: Uint8Array) => saveNew(ws, path.join(dir, name), bytes, dir);
     const mark = async (phase: Phase) => {
       await keep(phase, Buffer.from('1'));
@@ -92,6 +93,10 @@ export async function publishDraft(ws: string, draft: PublishInput, candidateSha
     await keep('intent.json', Buffer.from(JSON.stringify(intent)));
     await keep('original.md', original('task.md'));
     if (plan.archive) await keep('previous', original(plan.archive.source));
+    await workspaceEntry(ws, active, true);
+    await fs.rename(dir, active);
+    dir = active;
+    await flush(parent);
     await mark('prepared');
     const check = async (expected: string) => {
       if (inventoryDigest((await taskInventory(ws, id)).entries) !== expected) throw changed();
@@ -111,7 +116,13 @@ export async function publishDraft(ws: string, draft: PublishInput, candidateSha
       await fs.rename(source, retired);
       await flush(dir);
       await flush(path.dirname(source));
-      if (hashBytes(await readOwnedFile(ws, retired, 5 * 1024 * 1024)) !== plan.archive.sha256) throw changed();
+      const moved = await readOwnedFile(ws, retired, 5 * 1024 * 1024);
+      if (hashBytes(moved) !== plan.archive.sha256) {
+        // A competing edit moved with the original. Put a copy back only if
+        // the name is still free, keeping the displaced bytes in the journal.
+        await saveNew(ws, source, moved, dir).catch(() => {});
+        throw changed();
+      }
     }
     await mark('archived');
     for (const out of plan.outputs) await create(out.destination);
@@ -140,15 +151,24 @@ export async function publicationState(ws: string, id: string) {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown';
   }
+  const recovery = ['original.md', 'previous', 'retired'];
   try {
     const data = await readOwnedFile(ws, path.join(dir, 'intent.json'), 2048);
     const intent: Intent = JSON.parse(data.toString());
     if (intent.version !== 1 || intent.id !== id || !fingerprint.test(intent.before)
-      || !fingerprint.test(intent.after) || !/^[a-f0-9]{32}$/.test(intent.attempt)) return 'unknown';
+      || !fingerprint.test(intent.after) || !/^[a-f0-9]{32}$/.test(intent.attempt)) throw changed();
     const now = inventoryDigest((await taskInventory(ws, id)).entries);
     const state = now === intent.after ? 'saved' : now === intent.before ? 'unchanged' : 'partial';
-    return { state, attempt: intent.attempt, inventory: now } as const;
-  } catch { return 'unknown'; }
+    return { state, attempt: intent.attempt, inventory: now, recovery } as const;
+  } catch {
+    try {
+      const stat = await fs.lstat(await workspaceEntry(ws, dir));
+      if (!stat.isDirectory()) return 'unknown';
+      const attempt = hashBytes(Buffer.from([stat.dev, stat.ino, stat.ctimeMs].join('-'))).slice(0, 32);
+      const inventory = inventoryDigest((await taskInventory(ws, id)).entries);
+      return { state: 'damaged', attempt, inventory, recovery } as const;
+    } catch { return 'unknown'; }
+  }
 }
 
 /** The user reviewed the current files and chose to keep them. Preserve every
