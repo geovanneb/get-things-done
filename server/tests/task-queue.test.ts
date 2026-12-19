@@ -456,3 +456,36 @@ test('a run elsewhere that ends just before the start (after the early check) is
   assert.deepEqual(view.items.map((i) => [i.task_id, i.state, i.reason ?? null]), [[B, 'not_started', 'ran_meanwhile'], [C, 'waiting', null]]);
   assert.equal(calls, 2);
 });
+
+test('an update after Request changes waits in line as an update and starts as one; a mismatched kind is refused', posix, async (t) => {
+  const ws = await workspace(t);
+  // Task B after Request changes: one finished file, one open request, an earlier run log.
+  const dir = path.join(ws, 'tasks', 'active', B);
+  await fsp.mkdir(path.join(dir, 'deliverables'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'executions'), { recursive: true });
+  await fsp.writeFile(path.join(dir, 'deliverables', 'DEL-01.md'), '# Fictional plan\n\nA first version.\n');
+  await fsp.writeFile(path.join(dir, 'executions', '2026-06-01T10-00-00Z.md'), 'Fictional first log.\n');
+  await writeTask(ws, B, {
+    status: 'in_progress',
+    deliverables: [{ id: 'DEL-01', template_ref: 'brief', format: 'md', status: 'complete', file_path: `tasks/active/${B}/deliverables/DEL-01.md` }],
+    change_requests: [{ id: 'CR-01', request_id: 'r-1', requested_at: '2026-06-02T08:00:00.000Z', feedback: 'Make it shorter.', status: 'open' }],
+  });
+  const fake = fakeAdapter();
+  const runs = new TaskRunService(fake.adapter);
+  const queue = new TaskQueueService(runs);
+  setQueueMover(queue);
+  await startA(fake, runs);
+
+  // The page offered a first run, but the task is an update now (and the other way round for A's sibling C).
+  await assert.rejects(queue.add(await seen(B, fake.fingerprint)), (e: { details?: { code?: string } }) => e.details?.code === 'kind_changed');
+  await assert.rejects(queue.add({ ...(await seen(C, fake.fingerprint)), kind: 'rework' }), (e: { details?: { code?: string } }) => e.details?.code === 'kind_changed');
+  await assert.rejects(queue.add({ ...(await seen(B, fake.fingerprint)), kind: 'other' }), (e: { statusCode?: number }) => e.statusCode === 400);
+
+  await queue.add({ ...(await seen(B, fake.fingerprint)), kind: 'rework' });
+  endRun(fake, 0);
+  assert.ok(await eventually(() => fake.runs.length === 2), 'the update starts from the line');
+  assert.equal(fake.runs[1]!.prompt, `/gtd-task ${B}`);
+  assert.equal((await runs.get(B))?.kind, 'rework', 'started as an update, not a first run');
+  endRun(fake, 1);
+  assert.ok(await idle());
+});

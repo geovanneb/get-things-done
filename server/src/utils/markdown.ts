@@ -76,3 +76,19 @@ export function stringifyFrontmatter(data: Record<string, unknown>): string {
   const text = matter.stringify('', data, options);
   return text.endsWith('\n') ? text.slice(0, -1) : text;
 }
+
+/**
+ * A Markdown file's frontmatter read with YAML's core schema, where no value becomes a date (a timestamp stays the
+ * text written, so an impossible date like June 31 is not rolled over to July 1), and its body. Null when the
+ * frontmatter cannot be read or is not a mapping. For comparisons only; never written back.
+ */
+export function parseMarkdownAsText(text: string): { data: Record<string, unknown>; content: string } | null {
+  try {
+    const parsed = matter(text, { engines: { yaml: (str: string) => yaml.safeLoad(str, { schema: yaml.CORE_SCHEMA }) as object } });
+    const data = parsed.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    return { data: data as Record<string, unknown>, content: parsed.content };
+  } catch {
+    return null;
+  }
+}

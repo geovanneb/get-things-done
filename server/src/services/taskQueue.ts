@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { randomBytes } from 'crypto';
 import { AgentRunnerService, runEvents } from './agentRunner';
-import { TaskRunService, onBeforeTaskRunStop, onTaskRunClosed } from './taskRunner';
+import { TaskRunService, onBeforeTaskRunStop, onTaskRunClosed, type RunKind } from './taskRunner';
 import { readTaskRun, mayBeLive, unfinished, type TaskRun } from './taskRunRecord';
 import { processAlive } from './runState';
 import { WorkspaceService, selectedWorkspacePath, withWorkspacePath } from './workspace';
@@ -31,6 +31,8 @@ interface Item {
   seen: string;
   seen_revision: string;
   account: string;
+  /** The kind of run the page offered (a first run, or an update after Request changes): started as that or not at all. */
+  kind: RunKind;
   queued_at: string;
   state: QueueState;
   reason?: string;
@@ -269,7 +271,7 @@ export class TaskQueueService {
    * already in line), under the lock every dashboard takes for the line, and shown before the lock is let go. A paused
    * line stays paused.
    */
-  async add(input: { task_id: unknown; seen: unknown; seen_revision: unknown; account: unknown }): Promise<TaskQueueView> {
+  async add(input: { task_id: unknown; seen: unknown; seen_revision: unknown; account: unknown; kind?: unknown }): Promise<TaskQueueView> {
     if (disarmed) throw httpError(409, 'The dashboard is closing.', 'closing');
     const ws = workspaceService.getWorkspacePath();
     const id = typeof input.task_id === 'string' ? input.task_id : '';
@@ -281,7 +283,10 @@ export class TaskQueueService {
       throw httpError(400, 'Say which version of the task you saw.');
     }
     if (typeof account !== 'string' || !ACCOUNT.test(account)) throw httpError(400, 'Say which Claude account you saw.');
-    await this.runs.eligibility(ws, id);
+    // A first run unless the page says otherwise (older pages say nothing); the task must still be that kind now.
+    if (input.kind !== undefined && input.kind !== 'first' && input.kind !== 'rework') throw httpError(400, 'Unknown kind of run.');
+    const kind: RunKind = input.kind === 'rework' ? 'rework' : 'first';
+    if ((await this.runs.eligibility(ws, id)).kind !== kind) throw httpError(409, 'The task changed. Review it again before starting.', 'kind_changed');
     const line = lineOf(ws);
     const view = await underLineLock(ws, async () => {
       // A line another dashboard keeps open (its process is there): one place per workspace.
@@ -294,7 +299,7 @@ export class TaskQueueService {
       if (line.items.length >= MAX_ITEMS) throw httpError(409, 'The waiting line is full. Remove a task from it first.', 'queue_full');
       line.items = line.items.filter((i) => i.task_id !== id);
       if (!line.items.some((i) => i.state === 'waiting')) line.watchFrom = new Date().toISOString();
-      line.items.push({ queue_id: randomBytes(16).toString('hex'), task_id: id, seen, seen_revision: revision, account, queued_at: new Date().toISOString(), state: 'waiting' });
+      line.items.push({ queue_id: randomBytes(16).toString('hex'), task_id: id, seen, seen_revision: revision, account, kind, queued_at: new Date().toISOString(), state: 'waiting' });
       keepFresh(line);
       await publish(line);
       return viewHere(line);
@@ -422,7 +427,7 @@ export class TaskQueueService {
         let outcome: { started: string } | { code: string };
         const admit = () => this.admission(line, item);
         try {
-          const run = await withWorkspacePath(line.ws, () => this.runs.start(item.task_id, { seen: item.seen, seenRevision: item.seen_revision, account: item.account, mayLaunch, admit }));
+          const run = await withWorkspacePath(line.ws, () => this.runs.start(item.task_id, { seen: item.seen, seenRevision: item.seen_revision, account: item.account, kind: item.kind, mayLaunch, admit }));
           outcome = { started: run.run_id };
         } catch (err) {
           // A start that throws after its launch is still a run: the runner keeps it as going until it ends.

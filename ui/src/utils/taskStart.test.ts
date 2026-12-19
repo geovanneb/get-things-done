@@ -10,7 +10,7 @@ function check(name: string, ok: boolean, detail = '') {
   if (!ok) failures++;
 }
 
-const from = { taskId: 'TASK-2026-0001', seen: '2026-06-01T10:00:00Z', revision: 'r1', account: 'acct' };
+const from = { taskId: 'TASK-2026-0001', seen: '2026-06-01T10:00:00Z', revision: 'r1', account: 'acct', kind: 'first' as const };
 const refused = (code: string) => Object.assign(new Error(code), { code });
 const line = { where: 'here', generation: 1, paused: false, paused_reason: null, items: [{ queue_id: 'q', task_id: from.taskId, state: 'waiting', position: 2, queued_at: 'x' }] };
 
@@ -20,7 +20,13 @@ async function main() {
     const r = await startOrQueue(async (p, b) => { calls.push([p, b]); return {} as never; }, from);
     check('started: one call, the version and account seen', r.kind === 'started' && calls.length === 1
       && calls[0]![0] === '/api/tasks/TASK-2026-0001/run'
-      && JSON.stringify(calls[0]![1]) === JSON.stringify({ seen: from.seen, seen_revision: 'r1', account: 'acct' }));
+      && JSON.stringify(calls[0]![1]) === JSON.stringify({ seen: from.seen, seen_revision: 'r1', account: 'acct', kind: 'first' }));
+  }
+  {
+    const calls: Array<[string, unknown]> = [];
+    const r = await startOrQueue(async (p, b) => { calls.push([p, b]); if (p.endsWith('/run')) throw refused('busy'); return line as never; }, { ...from, kind: 'rework' });
+    check('an update says so to the start and to the line', r.kind === 'queued' && calls.length === 2
+      && (calls[0]![1] as { kind?: string }).kind === 'rework' && (calls[1]![1] as { kind?: string }).kind === 'rework');
   }
   {
     const calls: string[] = [];
