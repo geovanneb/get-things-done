@@ -68,7 +68,7 @@ export function reasonKey(status: TaskRunStatus, reason: string | undefined): Pl
   return status === 'incomplete' ? 'taskRun.incomplete.other' : 'taskRun.end.did_not_finish';
 }
 
-const START_ERRORS = new Set(['busy', 'changed', 'account_changed', 'workspace_changed', 'stopped', 'running_elsewhere', 'unchecked', 'not_going']);
+const START_ERRORS = new Set(['busy', 'changed', 'account_changed', 'workspace_changed', 'stopped', 'running_elsewhere', 'unchecked', 'not_going', 'lease_unreadable', 'already_queued']);
 
 /** A start or stop refusal, worded from its code; null for one without a known code (the server's own words then). */
 export function refusalKey(code: unknown): PlainMessageKey | null {

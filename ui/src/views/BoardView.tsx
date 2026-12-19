@@ -1,3 +1,4 @@
+import type { TaskQueueView } from '../utils/taskQueue';
 import { useLanguage } from '@/i18n/LanguageProvider';
 import { rich } from '@/i18n/rich';
 import { useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react';
@@ -56,6 +57,8 @@ function DueDateChip({ dueDate }: { dueDate?: string }) {
 // shares them here, so avatars show the person's initials and name instead of "S" for "STK-…".
 /** Tasks with a deck in team review now (#578), for the card badge. */
 const InTeamReview = createContext<ReadonlySet<string>>(new Set());
+/** Tasks waiting in the background run line (#585 part 5b): their number in it. */
+const InLine = createContext<ReadonlyMap<string, number>>(new Map());
 
 const StakeholderLookup = createContext<Map<string, Stakeholder>>(new Map());
 
@@ -159,6 +162,7 @@ function AgentWorkingIndicator({ task }: { task: Task }) {
 
 function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
   const inTeamReview = useContext(InTeamReview).has(task.id);
+  const linePosition = useContext(InLine).get(task.id);
   const { t } = useLanguage();
   const { showTaskIds } = useAppState();
   return (
@@ -252,6 +256,7 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
             <Badge size="sm" variant="info">{t('taskWaiting.cardBadge')}</Badge>
           </span>
         )}
+        {linePosition !== undefined && <Badge size="sm" variant="info">{t('taskQueue.badge', { position: linePosition })}</Badge>}
         {inTeamReview && (
           <span title={t('teamReview.cardTitle')}>
             <Badge size="sm" variant="success">{t('teamReview.cardBadge')}</Badge>
@@ -453,6 +458,8 @@ export default function BoardView() {
   // A failed read leaves the badge off: it is a hint, never needed to work.
   const { data: teamReviews } = useApi<{ task: string; status: string }[]>('/api/tasks/team-reviews', [tasksVersion]);
   const inTeamReview = useMemo(() => new Set((teamReviews ?? []).filter((r) => r.status === 'open').map((r) => r.task)), [teamReviews]);
+  const { data: taskLine } = useApi<TaskQueueView>('/api/task-queue', [tasksVersion]);
+  const inLine = useMemo(() => new Map((taskLine?.items ?? []).filter((i) => i.position !== null && i.state !== 'not_started').map((i) => [i.task_id, i.position!] as const)), [taskLine]);
   const stakeholderLookup = useMemo(
     () => new Map((stakeholders ?? []).map((s) => [s.id, s] as const)),
     [stakeholders],
@@ -513,6 +520,7 @@ export default function BoardView() {
 
   return (
     <InTeamReview.Provider value={inTeamReview}>
+    <InLine.Provider value={inLine}>
     <StakeholderLookup.Provider value={stakeholderLookup}>
     <Page width="full" flush style={{ overflow: 'hidden' }}>
       <Tabs label={t('board.boardViews')} value={tab} onChange={setTab} idPrefix="board"
@@ -608,6 +616,7 @@ export default function BoardView() {
     </Page>
     <Outlet context={{ refetchTasks: refetch }} />
     </StakeholderLookup.Provider>
+    </InLine.Provider>
     </InTeamReview.Provider>
   );
 }

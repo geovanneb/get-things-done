@@ -6,6 +6,7 @@ import ja from '../../../server/src/i18n/ja';
 import es from '../../../server/src/i18n/es-419';
 import pt from '../../../server/src/i18n/pt-BR';
 import { notEligibleKey, reasonKey, refusalKey, stepKey, unfinished, TASK_RUN_KEYS } from './taskRun';
+import { joinsLine, notStartedKey, pausedKey, queueRefusalKey, TASK_QUEUE_KEYS } from './taskQueue';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -20,6 +21,10 @@ check('unknown codes get the general sentence', reasonKey('incomplete', 'new_cod
 check('not eligible', (notEligibleKey('format') as string) === 'taskRun.no.format' && notEligibleKey('anything') === 'taskRun.no.other' && notEligibleKey(undefined) === 'taskRun.no.other');
 check('step verbs', stepKey('write') === 'runSteps.writing' && stepKey('odd') === 'runSteps.working');
 check('refusals by code', refusalKey('busy') === 'taskRun.err.busy' && refusalKey('odd') === null && refusalKey(undefined) === null);
+check('the line: joins on busy only', joinsLine('busy') && joinsLine('running_elsewhere') && !joinsLine('changed') && !joinsLine(undefined));
+check('the line: not started reasons', notStartedKey('changed') === 'taskQueue.notStarted.changed' && notStartedKey('odd') === 'taskQueue.notStarted.other' && notStartedKey(undefined) === 'taskQueue.notStarted.other');
+check('the line: paused reasons', pausedKey('plan_limit') === 'taskQueue.paused.plan_limit' && pausedKey(null) === 'taskQueue.paused.user' && pausedKey('odd') === 'taskQueue.paused.user');
+check('the line: refusals', queueRefusalKey('already_queued') === 'taskQueue.err.already_queued' && queueRefusalKey('odd') === null);
 check('unfinished', unfinished({ status: 'ending' } as never) && !unfinished({ status: 'incomplete' } as never) && !unfinished(null));
 
 /** A catalog as tsx loads it: the default export, sometimes wrapped once more. */
@@ -29,7 +34,7 @@ const unwrap = (m: unknown): Record<string, string> => {
   return c as Record<string, string>;
 };
 const catalogs: Record<string, Record<string, string>> = { en: en as unknown as Record<string, string>, ja: unwrap(ja), es: unwrap(es), pt: unwrap(pt) };
-const used = [...TASK_RUN_KEYS, 'taskRun.start', 'taskRun.startHint', 'taskRun.orYourself', 'taskRun.working', 'taskRun.ending', 'taskRun.elsewhere', 'taskRun.account', 'taskRun.earlierSucceeded', 'taskRun.earlierOther',
+const used = [...TASK_RUN_KEYS, ...TASK_QUEUE_KEYS, 'taskQueue.waiting', 'taskQueue.starting', 'taskQueue.remove', 'taskQueue.added', 'taskQueue.couldNotAdd', 'taskQueue.couldNotChange', 'taskQueue.notStartedTitle', 'taskQueue.resume', 'taskQueue.pause', 'taskQueue.elsewhere', 'taskQueue.badge', 'taskRun.start', 'taskRun.startHint', 'taskRun.orYourself', 'taskRun.working', 'taskRun.ending', 'taskRun.elsewhere', 'taskRun.account', 'taskRun.earlierSucceeded', 'taskRun.earlierOther',
   'taskRun.endingHint', 'taskRun.quiet', 'taskRun.stop', 'taskRun.couldNotStart', 'taskRun.couldNotStop', 'taskRun.unchecked',
   'taskRun.seeDeliverables', 'taskOwner.bodyBackground', 'taskOwner.recoverTitle', 'taskOwner.recoverBody', 'taskOwner.recover'];
 for (const [name, catalog] of Object.entries(catalogs)) {
