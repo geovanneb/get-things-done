@@ -222,7 +222,8 @@ const AgentFloorStage = forwardRef<StageHandle, Props>(function AgentFloorStage(
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center',
+        // "safe": a stage wider than the space starts at the left edge, so scrolling reaches all of it.
+        alignItems: 'safe center',
         justifyContent: 'flex-start',
         gap: 10,
       }}
