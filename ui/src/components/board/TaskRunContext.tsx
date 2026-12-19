@@ -37,6 +37,7 @@ export interface TaskRunContextValue {
   launching: boolean;
   /** Whether a Start button may be offered now (the server still decides). */
   canStart: boolean;
+  canDraft: boolean;
   refresh: () => void;
   /** A change was just made (Stop, a change to the line): answers to reads begun before it are not shown. */
   mutated: () => void;
@@ -147,12 +148,12 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   const going = unfinished(state?.run ?? null);
   const waiting = !!mine && mine.state !== 'not_started';
   const runnerReady = !!runner?.account_fingerprint && !(runner.problems?.length);
-  const canStart = !!state && !failed && state.eligible.ok && !going && !waiting && !dirty && runnerReady
+  const canStart = !!state && !failed && (state.eligible.ok || !!state.draftOnly) && !going && !waiting && !dirty && runnerReady
     && !!task.updated_at && !!task.file_revision;
 
   // The values a confirmation was asked for: if any changes while it is open, it closes as cancelled.
   const kind = state?.eligible.kind ?? 'first';
-  const current = { workspace, seen: task.updated_at, revision: task.file_revision, account: runner?.account_fingerprint, kind, dirty, canStart };
+  const current = { draftOnly: state?.draftOnly, workspace, seen: task.updated_at, revision: task.file_revision, account: runner?.account_fingerprint, kind, dirty, canStart };
   const latest = React.useRef(current);
   latest.current = current;
   React.useEffect(() => {
@@ -167,7 +168,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   const startTask = React.useCallback(async (draft = false) => {
     if (launchingRef.current) return;
     const frozen = latest.current;
-    if (!frozen.canStart || !frozen.seen || !frozen.revision || !frozen.account) return;
+    if ((!draft && frozen.draftOnly) || !frozen.canStart || !frozen.seen || !frozen.revision || !frozen.account) return;
     launchingRef.current = true;
     setLaunching(true);
     const abort = new AbortController();
@@ -206,7 +207,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     }
     // Nothing changed between the click and the confirmation: started with exactly what was shown.
     if (!mountedRef.current || abort.signal.aborted) { release(); return; }
-    if (now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.kind !== frozen.kind || now.dirty || !now.canStart) {
+    if (now.draftOnly !== frozen.draftOnly || now.workspace !== frozen.workspace || now.seen !== frozen.seen || now.revision !== frozen.revision || now.account !== frozen.account || now.kind !== frozen.kind || now.dirty || !now.canStart) {
       notify.info(t('taskStart.changedWhileAsking'));
       release();
       return;
@@ -247,7 +248,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
   }, [confirm, notify, release, runner, t, task.deliverables, task.title, taskId, templates]);
 
   const value: TaskRunContextValue = {
-    state, line, mine, failed, gaveUp, runner: runner ?? null, launching, canStart: canStart && !launching,
+    state, line, mine, failed, gaveUp, runner: runner ?? null, launching, canStart: canStart && !launching && !state?.draftOnly, canDraft: canStart && !launching,
     refresh: () => poller.current?.refresh(),
     mutated: () => { epoch.current++; poller.current?.refresh(); },
     setLine: (l) => setSnap((old) => (old ? { ...old, line: l } : old)),

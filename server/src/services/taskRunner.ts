@@ -1,3 +1,4 @@
+import { supportsReport } from './draftReport';
 import { draftPrompt, finishDraft, freezeDraft } from './prepareDraft';
 import { draftSpaceAvailable, hasDraft } from './taskDraft';
 import { publicationState } from './draftPublication';
@@ -462,7 +463,7 @@ export class TaskRunService {
    * Whether the task can run in the background now, without changing anything: the first refusal, or the snapshot to
    * start with. Run again under the task's lock right before the claim.
    */
-  async eligibility(ws: string, id: string, data?: Record<string, unknown>): Promise<Snapshot> {
+  async eligibility(ws: string, id: string, data?: Record<string, unknown>, draft = false): Promise<Snapshot> {
     if (process.platform === 'win32') throw notEligible('windows', 'Background runs of tasks are not available on Windows yet: use Run in Claude Code.');
     const name = topLevelName(id);
     const taskDir = path.join(ws, 'tasks', 'active', name);
@@ -513,7 +514,8 @@ export class TaskRunService {
       } catch {
         throw notEligible('no_template', 'A deliverable\'s output template could not be found. Choose one under Deliverables first.');
       }
-      if (!BACKGROUND_FORMATS.has(format)) {
+      if (!BACKGROUND_FORMATS.has(format) && !(draft && format === 'pdf'
+        && out.filter(r => r.format === 'pdf').length < 3 && await supportsReport(ws, ref))) {
         throw notEligible('format', 'This task makes a file type that background runs can\'t make yet (they make Markdown and HTML): use Run in Claude Code.', { format: format.toUpperCase().slice(0, 10) });
       }
       // The row says its format itself; one without it is not guessed from the template.
@@ -591,7 +593,7 @@ export class TaskRunService {
     let claimed = false;
     let leased = false;
     try {
-      await this.eligibility(ws, name);
+      await this.eligibility(ws, name, undefined, input.draft);
       // The workspace's run lease, checked and taken in one step across dashboards: an update run or another task's
       // run going elsewhere (or left from before a restart) refuses it.
       const refused = await acquireLease(ws, name, async () => {
@@ -616,7 +618,7 @@ export class TaskRunService {
         if (file.stamp !== input.seen || file.revision !== input.seenRevision) {
           throw httpError(409, 'The task changed since you opened it. Read it again, then start it.', 'changed');
         }
-        const snapshot = await this.eligibility(ws, name, file.data as unknown as Record<string, unknown>);
+        const snapshot = await this.eligibility(ws, name, file.data as unknown as Record<string, unknown>, input.draft);
         // Never a different kind of run than the page offered (the task changed under it).
         if (snapshot.kind !== expectedKind) throw httpError(409, 'The task changed. Review it again before starting.', 'kind_changed');
         current.snapshot = { ...snapshot, started_at: current.run.started_at };
@@ -646,7 +648,7 @@ export class TaskRunService {
           if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
           // Started from the waiting line: the line must still want it, decided here with nothing awaited before launch.
           if (input.mayLaunch && !input.mayLaunch()) throw httpError(409, 'The waiting line was paused.', 'line_paused');
-          current.handle = this.adapter.start(ws, current.draft ? draftPrompt(name) : `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
+          current.handle = this.adapter.start(ws, current.draft ? draftPrompt(name, current.snapshot.rows.some(r => r.format === 'pdf')) : `/gtd-task ${name}`, (outcome) => { void this.finish(current, outcome); },
             undefined, (step) => this.onStep(current, step), check.launch_key, current.draft ? { ...TASK_LIMITS, draft: true } : TASK_LIMITS, (target) => this.onWrite(current, target));
           return current.handle;
         }, (h) => h.pid ?? null);

@@ -634,3 +634,43 @@ test('unsupported draft formats refuse before starting a session', posix, async 
   await assert.rejects(new TaskRunService(fake.adapter).start(ID, { ...await seen(fake), draft: true }));
   assert.equal(fake.runs.length, 0);
 });
+
+test('only an explicit desktop draft renders a PDF and publishes the exact reviewed bytes', posix, async t => {
+  const { setReportRenderer } = await import('../src/services/draftReport');
+  const { previewDraft, decideDraft } = await import('../src/services/taskDraft');
+  const ws = await workspace(t, { deliverables: [{ id: 'DEL-01', template_ref: 'OUT-executive-document', format: 'pdf', status: 'pending' }] });
+  const rel = 'outputs/templates/executive-document/output.md';
+  await fsp.mkdir(path.dirname(path.join(ws, rel)));
+  const template = await fsp.readFile(path.resolve(__dirname, '../../templates/workspace', rel));
+  await fsp.writeFile(path.join(ws, rel), template);
+  const fake = fakeAdapter();
+  const service = new TaskRunService(fake.adapter);
+  const input = await seen(fake);
+  await assert.rejects(service.start(ID, { ...input, draft: true }));
+  let calls = 0;
+  const bytes = Buffer.from('%PDF-1.7\nfictional fixture\nstartxref\n1\n%%EOF\n');
+  setReportRenderer(async () => { calls++; return bytes; });
+  t.after(() => setReportRenderer(undefined));
+  await assert.rejects(service.start(ID, input));
+  await fsp.appendFile(path.join(ws, rel), 'custom');
+  await assert.rejects(service.start(ID, { ...input, draft: true }));
+  await fsp.writeFile(path.join(ws, rel), template);
+  assert.equal(calls, 0);
+  await service.start(ID, { ...input, draft: true });
+  const job = fake.runs[0]!;
+  assert.match(job.prompt, /procedure v3/);
+  job.done({ ...success, result: { ...success.result!, is_error: false,
+    result: JSON.stringify({ files: [{ id: 'DEL-01', name: 'brief.pdf', blocks: [
+      { kind: 'title', text: 'Report' }, { kind: 'paragraph', text: 'Progress' },
+    ] }], log: 'Prepared' }) } });
+  assert.ok(await idle());
+  const draft = await previewDraft(ws, ID);
+  assert.ok(draft);
+  assert.equal(calls, 1);
+  const item = draft.files[0];
+  assert.ok('pdf' in item);
+  assert.deepEqual(Buffer.from(item.pdf, 'base64'), bytes);
+  await decideDraft(ws, ID, draft.run, draft.token, draft.candidateSha256, 'publish');
+  assert.deepEqual(await fsp.readFile(path.join(ws, 'tasks/active', ID, item.path)), bytes);
+  assert.equal(calls, 1);
+});

@@ -1,10 +1,12 @@
 // Runs in an Electron utility process: the same server as `gtd start`, started through startServer().
 // Messages with the main process: { type: 'ready', url } or { type: 'failed', message } out, { type: 'shutdown' } in.
+import { reportClient } from './reportClient';
 import * as fs from 'fs';
 import * as path from 'path';
 
 // The parts of server/src/server.ts used here. The server is loaded from its build output at runtime.
 interface StartServerOptions {
+  renderReport?: ReturnType<typeof reportClient>;
   port: number;
   uiPath?: string;
   templatesPath?: string;
@@ -53,6 +55,7 @@ async function main(): Promise<void> {
       uiPath: path.join(root, 'dist', 'ui'),
       templatesPath: path.join(root, 'templates'),
       git: bundledGit(),
+      renderReport: reportClient(parentPort),
     });
   } catch (err) {
     parentPort.postMessage({ type: 'failed', message: err instanceof Error ? err.message : String(err) });

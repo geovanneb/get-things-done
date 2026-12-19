@@ -3861,6 +3861,8 @@ export default {
   "taskDraft.keep": "Conservar archivos actuales",
   "taskDraft.discardConfirm": "¿Descartar este borrador? La tarea y los archivos no cambiarán.",
   "taskDraft.gone": "El borrador ya no está disponible. Prepara uno nuevo para continuar.",
+  "taskDraft.report": "La aplicación de escritorio preparará un informe en PDF para revisar. Tú decides cuándo guardarlo.",
+  "taskDraft.download": "Descargar borrador en PDF",
   "taskRun.incomplete.extra_log": "La actualización agregó más de un archivo a la carpeta de registros. Una actualización en segundo plano escribe exactamente un registro: revisa esa carpeta.",
   "taskRun.incomplete.logs_changed": "Se cambió o se eliminó un registro de ejecución anterior.",
   "taskRun.incomplete.requests_open": "Claude dejó tu pedido abierto. Revisa el registro de trabajo antes de seguir.",

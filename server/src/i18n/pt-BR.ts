@@ -3861,6 +3861,8 @@ export default {
   "taskDraft.keep": "Manter arquivos atuais",
   "taskDraft.discardConfirm": "Descartar este rascunho? A tarefa e os arquivos não mudam.",
   "taskDraft.gone": "O rascunho não está mais disponível. Prepare outro para continuar.",
+  "taskDraft.report": "O aplicativo vai preparar um relatório em PDF para revisão. Você escolhe quando salvar.",
+  "taskDraft.download": "Baixar rascunho em PDF",
   "taskRun.incomplete.extra_log": "A atualização adicionou mais de um arquivo à pasta de registros. Uma atualização em segundo plano grava exatamente um registro: confira essa pasta.",
   "taskRun.incomplete.logs_changed": "Um registro de execução anterior foi alterado ou removido.",
   "taskRun.incomplete.requests_open": "O Claude deixou seu pedido em aberto. Veja o registro de trabalho antes de continuar.",
