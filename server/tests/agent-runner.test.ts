@@ -662,7 +662,8 @@ test('startup checks the update again right before launch, and a Stop before lau
   const slow = fakeAdapter({ beforeStatus: () => new Promise((r) => { release = r; }) });
   const service = new AgentRunnerService(slow.adapter);
   const starting = service.startAnalysis('CU-2026-0001');
-  await settle();
+  // Waits until the runner check has begun (the start takes the workspace's run lease first, #585).
+  assert.ok(await eventually(async () => typeof release === 'function'), 'the check began');
   const cancelling = service.cancel('CU-2026-0001');
   release();
   await starting.catch(() => {});

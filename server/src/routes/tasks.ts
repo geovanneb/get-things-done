@@ -8,6 +8,8 @@ import { MentionService } from '../services/mentionService';
 import { checkTaskMeetings, refreshTaskMeetings } from '../services/meetingSources';
 import { pinTaskMeetings } from '../services/taskMeetingPins';
 import { checkTaskOutputs } from '../services/outputCheck';
+import { TaskRunService } from '../services/taskRunner';
+import { WorkspaceService } from '../services/workspace';
 import { actionNotice } from '../services/meetingActionNotice';
 import { utf8FileNames } from '../utils/uploadNames';
 import { runNameCheck, setDismissed } from '../services/nameCheckService';
@@ -19,6 +21,8 @@ const router = Router();
 const taskService = new TaskService();
 const executionPackageService = new ExecutionPackageService();
 const mentionService = new MentionService();
+const taskRuns = new TaskRunService();
+const workspaces = new WorkspaceService();
 
 /** The meetings a task's Objective mentions now, read from the task as saved (what createTask returns has no Objective). */
 const mentionedMeetings = (id: string) => async () => mentionService.meetingIds((await taskService.getTask(id)).body);
@@ -135,10 +139,52 @@ router.get('/:id/owner', async (req: Request, res: Response) => {
   res.json(await taskService.taskOwner(param(req, 'id')));
 });
 
+// GET /api/tasks/:id/run  the task's background run (#585 part 5): the current or last one (null if none), and whether
+// one can start now (`eligible`, with the reason's code when not). Changes nothing.
+router.get('/:id/run', async (req: Request, res: Response) => {
+  const id = param(req, 'id');
+  const run = await taskRuns.get(id);
+  // Codes only, never an error's text (it can hold a path): the page words each code.
+  let eligible: { ok: boolean; code?: string; format?: string } = { ok: true };
+  try {
+    await taskRuns.eligibility(workspaces.getWorkspacePath(), id);
+  } catch (err) {
+    const d = (err as { details?: { code?: unknown; format?: unknown } }).details;
+    const code = typeof d?.code === 'string' && /^[a-z_]{1,40}$/.test(d.code) ? d.code : 'other';
+    const format = typeof d?.format === 'string' && /^[A-Z0-9]{1,10}$/.test(d.format) ? d.format : undefined;
+    eligible = { ok: false, code, ...(format ? { format } : {}) };
+  }
+  res.json({ run, eligible });
+});
+
+/**
+ * A background run's refusal as the page may see it: one of its own (a code and fixed words), or else a fixed sentence.
+ * An error from the file layer can name a path, so its text never reaches the page.
+ */
+function runRefusal(err: unknown): never {
+  const e = err as { statusCode?: unknown; details?: { code?: unknown } };
+  if (typeof e.statusCode === 'number' && e.statusCode < 500 && typeof e.details?.code === 'string') throw err;
+  if (e.statusCode === 400 && err instanceof Error && /^(Say which|Invalid task id)/.test(err.message)) throw err;
+  throw Object.assign(new Error('The task could not be checked. Read the page again, then try again.'), { statusCode: 409, details: { code: 'unchecked' } });
+}
+
+// POST /api/tasks/:id/run  { seen, seen_revision, account }  starts the task's background run
+router.post('/:id/run', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const run = await taskRuns.start(param(req, 'id'), { seen: body['seen'], seenRevision: body['seen_revision'], account: body['account'] }).catch(runRefusal);
+  res.status(201).json(run);
+});
+
+// POST /api/tasks/:id/run/cancel  { run_id }  stops that run (only the one named)
+router.post('/:id/run/cancel', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  res.json(await taskRuns.cancel(param(req, 'id'), body['run_id']).catch(runRefusal));
+});
+
 // POST /api/tasks/:id/owner/release  { owner_id }  resume editing: removes the record only when it is the one named
 router.post('/:id/owner/release', async (req: Request, res: Response) => {
   const body = req.body as Record<string, unknown> | undefined;
-  await taskService.releaseTask(param(req, 'id'), body?.['owner_id']);
+  await taskService.releaseTask(param(req, 'id'), body?.['owner_id'], body?.['recover']);
   res.json({ state: 'free' });
 });
 
