@@ -1,6 +1,7 @@
 import { useLanguage } from '@/i18n/LanguageProvider';
 import Button from '@/components/common/Button';
 import { useTaskRun } from '@/components/board/TaskRunContext';
+import { unfinished } from '@/utils/taskRun';
 
 /**
  * A deliverable row's way to get it made (#585 part 6). The run is always for the whole task (the command takes a
@@ -20,7 +21,12 @@ export default function DeliverableStart({ status, reworkAsked }: {
   if (!run) return null;
   const label = run.runner?.label ?? 'Claude Code';
   if (reworkAsked && status === 'complete') {
-    if (run.canStart && run.state?.eligible.kind === 'rework') {
+    const state = run.state;
+    // Not read yet, already going, or waiting in line: it starts (or started) by itself, so nothing is offered here.
+    if (!state || unfinished(state.run) || (!!run.mine && run.mine.state !== 'not_started')) return null;
+    if (state.eligible.ok && state.eligible.kind === 'rework') {
+      // Offered when it can start now; otherwise (unsaved edits, the runner) the Assistant panel says why.
+      if (!run.canStart && !run.launching) return null;
       return (
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
           <Button size="sm" variant="secondary" loading={run.launching} onClick={() => void run.startTask()}>{t('taskRun.update')}</Button>
