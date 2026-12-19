@@ -1127,3 +1127,24 @@ test('the adapter runs apply in default mode with the gate as the only MCP serve
   assert.equal(args[args.indexOf('--permission-prompt-tool') + 1], 'mcp__gtd_gate__approve');
   assert.ok(args.includes('--strict-mcp-config'));
 });
+
+test('the draft launch allows only file reads and rejects an unexpected tool list', posix, async t => {
+  const ws = await workspace(t);
+  for (const tools of [['Read', 'Glob', 'Grep'], ['Read', 'Write']]) {
+    const bin = await fakeCli(ws, signedIn, `
+console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: ${JSON.stringify(tools)}, apiKeySource: 'none' }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, permission_denials: [] }));`);
+    const outcome = await new Promise<RunOutcome>(resolve => new ClaudeCodeAdapter(() => bin).start(
+      ws, 'Prepare a fictional draft', resolve, undefined, undefined, undefined, { draft: true, maxTurns: 4, timeoutMs: 5000 }));
+    const { args } = JSON.parse(await fsp.readFile(path.join(ws, 'seen.json'), 'utf8'));
+    assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
+    assert.ok(args.includes('--strict-mcp-config') && args.includes('--disable-slash-commands'));
+    const policy = JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.equal(policy.disableAllHooks, true);
+    assert.equal(policy.permissions.blockReadsOutsideWorkingDirectories, true);
+    assert.equal(policy.permissions.allow, undefined);
+    for (const folder of ['.situation-board', 'context-updates', 'meetings'])
+      assert.ok(policy.permissions.deny.includes('Read(./' + folder + '/**)'));
+    assert.equal(outcome.result?.subtype === 'success', !tools.includes('Write'));
+  }
+});

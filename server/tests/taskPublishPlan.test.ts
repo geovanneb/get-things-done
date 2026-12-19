@@ -49,12 +49,13 @@ for (const rename of [false, true]) {
     const plan = planTaskPublication(input);
     assert.ok(plan.ok);
     assert.equal(plan.archive?.source, old);
-    assert.equal(plan.archive?.destination, 'backups/report.md');
+    const expected = rename ? 'backups/report.md' : 'backups/2026-12-19T10-00-01-000Z-report.md';
+    assert.equal(plan.archive?.destination, expected);
     assert.equal(plan.archive?.retireOriginal, rename);
     assert.equal(plan.outputs[0].mode, rename ? 'create' : 'replace');
     assert.notEqual(plan.archive?.sha256, plan.outputs[0].sha256);
     assert.deepEqual(plan.edits.request, { id: 'C2', status: 'addressed', addressed_at: '2026-12-19T10:00:02.000Z' });
-    const collision = fixture(true, [file('backups/REPORT.md', 'old text')]);
+    const collision = fixture(true, [file(expected.replace('report.md', 'REPORT.md'), 'old text')]);
     assert.deepEqual(planTaskPublication({ ...collision, staged: input.staged }), { ok: false, reason: 'name_taken' });
   });
 }
@@ -184,4 +185,19 @@ test('accepts the last available history slots, size limits and both log time bo
   }
   const full = fixture(false, Array.from({ length: 1993 }, (_, i) => file('notes/' + i)));
   assert.deepEqual(planTaskPublication(full), { ok: false, reason: 'over_budget' });
+});
+
+test('staged text must pass the same first 4096 bytes check as the task page', () => {
+  for (const format of ['md', 'html']) {
+    const input = fixture();
+    input.task.rows = [{ ...input.task.rows[0], format }];
+    const plan = (content: string) => planTaskPublication({
+      ...input, staged: [file('DEL-01/report.' + format, content), file(log.path, ' '.repeat(4096) + 'log')],
+    });
+    assert.ok(plan(' '.repeat(4095) + 'x').ok);
+    assert.ok(plan(' '.repeat(4095) + '例').ok);
+    for (const blank of [' '.repeat(4096), '\uFEFF' + ' '.repeat(4093)]) {
+      assert.deepEqual(plan(blank + 'x'), { ok: false, reason: 'invalid_output' });
+    }
+  }
 });

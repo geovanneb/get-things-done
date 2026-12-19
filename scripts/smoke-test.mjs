@@ -378,6 +378,13 @@ try {
     JSON.stringify(editedRow ?? null));
 
   const task = tasks.find((t) => t.status === 'ready');
+  const draftUrl = `${base}/api/tasks/${task.id}/draft`;
+  const draftPreview = await fetch(draftUrl);
+  const unsolicited = await fetch(draftUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'publish' }),
+  });
+  check('draft reads are private and a missing draft cannot be published',
+    draftPreview.headers.get('cache-control') === 'no-store' && await draftPreview.json() === null && unsolicited.status === 409);
   const moved = await (await fetch(`${base}/api/tasks/${task.id}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'done' }),
   })).json();

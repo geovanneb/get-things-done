@@ -22,7 +22,7 @@ export type TaskRunReason =
   | 'not_in_review' | 'rows_changed' | 'not_complete' | 'same_file' | 'file_outside' | 'file_old' | 'no_new_log'
   | 'output_check' | 'writes_refused' | 'command_refused' | 'verify_failed'
   // A rework (update after Request changes) that is not verified:
-  | 'path_changed' | 'extra_files' | 'file_missing' | 'nothing_changed' | 'requests_changed' | 'requests_open' | 'logs_changed'
+  | 'draft_ready' | 'path_changed' | 'extra_files' | 'file_missing' | 'nothing_changed' | 'requests_changed' | 'requests_open' | 'logs_changed'
   | 'copy_lost' | 'task_changed' | 'task_edited' | 'changed_while_checking' | 'extra_log';
 
 /** One thing the check found, per deliverable id where it has one. */
@@ -63,7 +63,7 @@ const STATUSES: readonly TaskRunStatus[] = ['starting', 'running', 'ending', 'su
 const REASONS: readonly TaskRunReason[] = [
   'stopped', 'shutdown', 'timeout', 'max_turns', 'plan_limit', 'sign_in', 'api_key', 'not_trusted', 'did_not_finish',
   'cleanup_uncertain', 'launch_failed', 'not_in_review', 'rows_changed', 'not_complete', 'same_file', 'file_outside',
-  'file_old', 'no_new_log', 'output_check', 'writes_refused', 'command_refused', 'verify_failed', 'path_changed', 'extra_files',
+  'file_old', 'no_new_log', 'output_check', 'writes_refused', 'command_refused', 'verify_failed', 'draft_ready', 'path_changed', 'extra_files',
   'file_missing', 'nothing_changed', 'requests_changed', 'requests_open', 'logs_changed', 'copy_lost', 'task_changed', 'task_edited', 'changed_while_checking', 'extra_log',
 ];
 const CODE = /^[a-z_]{1,40}$/;

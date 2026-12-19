@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { hasTextInSample } from '../utils/textOutput';
 
 // Pure model only. A trusted collector would have to provide complete inventories,
 // reject linked ancestors and decode the frozen task with the workspace parser.
@@ -143,7 +144,8 @@ export function planTaskPublication(input: PublishInput) {
     ids.add(alias(row.id));
     const file = byId.get(row.id);
     const content = file && text(file, 5 * MiB);
-    if (!file?.bytes || !content || !file.path.toLowerCase().endsWith('.' + row.format)) return refuse('invalid_output');
+    if (!file?.bytes || !content || !hasTextInSample(file.bytes)
+      || !file.path.toLowerCase().endsWith('.' + row.format)) return refuse('invalid_output');
     const destination = 'deliverables/' + file.path.split('/')[1];
     if (rework) {
       const source = previous[0];
@@ -152,7 +154,13 @@ export function planTaskPublication(input: PublishInput) {
       if (!original || row.file_path !== prefix + source || !source.toLowerCase().endsWith('.' + row.format))
         return refuse('invalid_snapshot');
       if (original === content) return refuse('unchanged');
-      const backup = 'backups/' + source.split('/')[1];
+      const originalName = source.split('/')[1];
+      // Same-name updates can recur. Reserve a distinct, reviewable name for
+      // each version. Renames still archive the original under its own name.
+      const backupName = source === destination
+        ? log.path.split('/')[1].slice(0, -3) + '-' + originalName : originalName;
+      if (!safe(backupName)) return refuse('name_taken');
+      const backup = 'backups/' + backupName;
       if (occupied.has(alias(backup))) return refuse('name_taken');
       archive = { source, destination: backup, sha256: frozen.get(source)!, retireOriginal: source !== destination };
     }
