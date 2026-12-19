@@ -655,7 +655,7 @@ test('only an explicit desktop draft renders a PDF and publishes the exact revie
   await assert.rejects(service.eligibility(ws, ID, {
     id: ID, status: 'backlog', deliverables: [{ id: 'DEL-01', template_ref: 'OUT-executive-document',
       format: 'pdf', status: 'pending', file_path: 'previous.pdf' }],
-  }, true), { code: 'format' });
+  }, true), { details: { code: 'format', format: 'PDF' } });
   await fsp.appendFile(path.join(ws, rel), 'custom');
   await assert.rejects(service.start(ID, { ...input, draft: true }));
   await fsp.writeFile(path.join(ws, rel), template);
