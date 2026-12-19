@@ -132,3 +132,17 @@ test('a same-name revision reserves its dated backup without replacing an older 
   assert.equal(await fs.readFile(path.join(root, 'backups/2026-12-19T10-00-01-000Z-old.md'), 'utf8'), 'old');
   assert.equal(await fs.readFile(path.join(root, 'deliverables/old.md'), 'utf8'), 'new');
 });
+
+test('an abandoned preparation does not block a later save and a damaged journal is preserved', { skip }, async t => {
+  const { ws, input, hash } = await fixture(t);
+  const parent = path.join(ws, '.situation-board/publications');
+  await fs.mkdir(path.join(parent, 'pending-unfinished'), { recursive: true });
+  assert.equal(await publicationState(ws, id), 'none');
+  await fs.mkdir(path.join(parent, id));
+  await fs.writeFile(path.join(parent, id, 'intent.json'), '{');
+  const state = await publicationState(ws, id);
+  assert.ok(typeof state !== 'string' && state.state === 'damaged');
+  await acknowledgePublication(ws, id, state.attempt, state.inventory);
+  assert.equal(await fs.readFile(path.join(parent, 'history-' + state.attempt, 'intent.json'), 'utf8'), '{');
+  await publishDraft(ws, input, hash);
+});
