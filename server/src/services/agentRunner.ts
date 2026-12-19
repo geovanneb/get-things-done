@@ -377,7 +377,7 @@ const draftPolicy = JSON.stringify({
   disableAllHooks: true,
   permissions: {
     blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true,
-    deny: ['Edit', 'Write', 'Bash', 'Read(/.situation-board/**)', 'Read(/context-updates/**)', 'Read(/meetings/**)'],
+    deny: ['Edit', 'Write', 'Bash', 'Read(./.situation-board/**)', 'Read(./context-updates/**)', 'Read(./meetings/**)'],
   },
 });
 

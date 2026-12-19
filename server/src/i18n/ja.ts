@@ -3856,6 +3856,8 @@ export default {
   "taskDraft.recovery": "保存が中断されました。ファイルと復旧用コピーを確認してください。現状を維持すると通知が消え、コピーは履歴に残ります。",
   "taskDraft.details": "確認前と確認後の復旧用フォルダー",
   "taskDraft.keep": "現在のファイルを維持",
+  "taskDraft.discardConfirm": "下書きを破棄しますか？タスクとファイルは変更されません。",
+  "taskDraft.gone": "下書きはありません。続行するには新しく作成してください。",
   "taskRun.incomplete.extra_log": "更新で実行ログのフォルダにファイルが2つ以上追加されました。バックグラウンドの更新はログを1つだけ書きます。フォルダを確認してください。",
   "taskRun.incomplete.logs_changed": "以前の実行ログが変更または削除されました。",
   "taskRun.incomplete.requests_open": "依頼が未対応のままです。続ける前に作業ログを確認してください。",

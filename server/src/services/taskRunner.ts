@@ -1,5 +1,5 @@
 import { draftPrompt, finishDraft, freezeDraft } from './prepareDraft';
-import { hasDraft } from './taskDraft';
+import { draftSpaceAvailable, hasDraft } from './taskDraft';
 import { publicationState } from './draftPublication';
 import * as fsp from 'fs/promises';
 import { constants as fsConstants } from 'fs';
@@ -606,6 +606,7 @@ export class TaskRunService {
       const refusedByLine = input.admit ? await input.admit() : null;
       if (refusedByLine) throw httpError(409, 'The waiting line did not start this task.', refusedByLine);
       const check = await this.adapter.status(ws);
+      if (input.draft && check.trusted !== true) throw httpError(409, 'Check workspace trust in Claude Code first.', 'runner_problem');
       if (check.problems.length) throw httpError(409, check.problems[0]!.message, 'runner_problem');
       if (accountFingerprint(check) !== input.account) throw httpError(409, 'Another Claude account is signed in for dashboard runs now. Read the page again, then start the task.', 'account_changed');
       if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
@@ -622,8 +623,10 @@ export class TaskRunService {
         if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
         // A rework keeps the previous version first: a copy of the file and the task file, outside the task's folder,
         // checked against the snapshot. Without it the run does not start.
-        if (current.snapshot.rework) await this.keepPrevious(ws, name, runId, current.snapshot.rework);
+        if (current.snapshot.rework && !input.draft) await this.keepPrevious(ws, name, runId, current.snapshot.rework);
         if (current.stopRequested) throw httpError(409, 'Stopped before it started.', 'stopped');
+        if (input.draft && (!draftSpaceAvailable() || !/^TASK-\d{4}-\d{4}$/.test(name)))
+          throw httpError(409, 'The draft cannot be started. Check your other drafts first.', 'busy');
         if (input.draft) current.draft = await freezeDraft(ws, name, file.revision, Date.parse(current.run.started_at));
         const owner = await writeOwner(ws, name, 'claude-code', 'background', new Date(), runId);
         current.ownerId = owner.owner_id;
@@ -983,7 +986,7 @@ export class TaskRunService {
         result = { status: 'incomplete', reason: 'changed_while_checking' };
         kept = await this.keptIntact(current, current.snapshot.rework).catch(() => false);
       } else kept = true;
-    } else if (current.snapshot.rework) {
+    } else if (current.snapshot.rework && !current.draft) {
       kept = await this.keptIntact(current, current.snapshot.rework).catch(() => false);
     }
     current.run = {

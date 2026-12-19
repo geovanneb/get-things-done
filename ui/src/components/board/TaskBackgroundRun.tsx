@@ -109,6 +109,7 @@ export default function TaskBackgroundRun({ taskId, dirty, manual }: {
           {t('taskQueue.notStartedTitle')} {t(notStartedKey(mine.reason))}
         </Notice>
       )}
+      {run?.reason === 'draft_ready' && !run.earlier && <Notice tone="info">{t('taskDraft.gone')}</Notice>}
       {run && run.reason !== 'draft_ready' && <Ended run={run} />}
       {eligible ? (
         <>

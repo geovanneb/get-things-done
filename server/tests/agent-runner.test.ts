@@ -1143,6 +1143,8 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
     assert.equal(policy.disableAllHooks, true);
     assert.equal(policy.permissions.blockReadsOutsideWorkingDirectories, true);
     assert.equal(policy.permissions.allow, undefined);
+    for (const folder of ['.situation-board', 'context-updates', 'meetings'])
+      assert.ok(policy.permissions.deny.includes('Read(./' + folder + '/**)'));
     assert.equal(outcome.result?.subtype === 'success', !tools.includes('Write'));
   }
 });
