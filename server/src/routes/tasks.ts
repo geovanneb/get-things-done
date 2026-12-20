@@ -161,7 +161,9 @@ router.get('/:id/run', async (req: Request, res: Response) => {
   }
   const ws = workspaces.getWorkspacePath();
   const recovery = await publicationState(ws, id);
-  res.json({ run, eligible, draft: hasDraft(ws, id), recovery: recovery === 'none' ? undefined : recovery });
+  const draftOnly = eligible.code === 'format' && await taskRuns.eligibility(ws, id, undefined, true)
+    .then(snapshot => snapshot.kind === 'first' && snapshot.rows.some(r => r.format === 'pdf')).catch(() => false);
+  res.json({ run, eligible, draftOnly, draft: hasDraft(ws, id), recovery: recovery === 'none' ? undefined : recovery });
 });
 
 /**

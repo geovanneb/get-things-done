@@ -5,6 +5,7 @@ import { atomicCreate, atomicWrite } from '../utils/atomicWrite';
 import { topLevelName, workspaceEntry } from '../utils/files';
 import { withWorkspacePath } from './workspace';
 import { TaskService } from './taskService';
+import { supportsReport } from './draftReport';
 import { checkProposedTask } from './proposedTask';
 import { hashBytes, inventoryDigest, readOwnedFile, taskInventory, type Entry } from './taskInventory';
 import type { PublishInput } from './taskPublishPlan';
@@ -69,6 +70,9 @@ export async function publishDraft(ws: string, draft: PublishInput, candidateSha
   if (process.platform === 'win32' || !/^TASK-\d{4}-\d{4}$/.test(id)) throw changed();
   return withWorkspacePath(ws, () => new TaskService().underTaskLockWithFile(id, async file => {
     if (file.revision !== input.baseline.revision) throw changed();
+    for (const row of input.task.rows) {
+      if (row.format === 'pdf' && !(await supportsReport(ws, row.template_ref))) throw changed();
+    }
     input.current = await taskInventory(ws, id);
     const plan = await checkProposedTask(input);
     if (!plan.ok || plan.candidateSha256 !== candidateSha256) throw changed();

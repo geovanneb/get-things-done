@@ -1,3 +1,4 @@
+import { setReportRenderer, type RenderReport } from './services/draftReport';
 import express, { Express, Request, Response } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -35,6 +36,7 @@ export const HOST = '127.0.0.1';
 export const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 export interface StartServerOptions {
+  renderReport?: RenderReport;
   /** Port on 127.0.0.1. The request guard only trusts this port, so it must be known before listening. */
   port: number;
   /** Folder of the built dashboard. Without it only the API is served. */
@@ -74,6 +76,7 @@ export function startServer(options: StartServerOptions): Promise<RunningServer>
   if (options.workspacePath) process.env['ESB_WORKSPACE_PATH'] = options.workspacePath;
   if (options.templatesPath) process.env['ESB_TEMPLATES_PATH'] = options.templatesPath;
   if (options.git) useGitRuntime(options.git);
+  setReportRenderer(options.renderReport);
 
   // Known to the others running from the same install before it listens; not started while an update replaces it.
   let unregisterRuntime: () => void;

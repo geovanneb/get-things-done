@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseMarkdown, parseMarkdownAsText, stringifyFrontmatter } from '../utils/markdown';
+import { validReport } from './draftReport';
 import { checkOutputView, logDate, textFindings } from './outputCheck';
 import { planTaskPublication, type PublishInput } from './taskPublishPlan';
 
@@ -96,9 +97,14 @@ export async function checkProposedTask(input: PublishInput) {
       const output = plan.outputs.find(o => o.id === id);
       const file = output && files.get(output.source);
       if (!output || !file || path !== 'tasks/active/' + task.id + '/' + output.destination
-        || sha(file) !== output.sha256 || (format !== 'md' && format !== 'html')
+        || sha(file) !== output.sha256 || (format !== 'md' && format !== 'html' && format !== 'pdf')
         || !path.toLowerCase().endsWith('.' + format))
         return [{ code: 'link_unverified', deliverable: id }];
+      if (format === 'pdf') {
+        const row = task.rows.find(r => r.id === id)!;
+        return validReport(input.reports?.find(r => r.id === id), id, row.template_ref, file)
+          ? [] : [{ code: 'pdf_damaged', deliverable: id }];
+      }
       return textFindings(file, id, format);
     }, async () => ({ at }));
     if (view.status !== 'in_review' || view.findings.length || visited.size !== plan.outputs.length

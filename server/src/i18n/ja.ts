@@ -3858,6 +3858,8 @@ export default {
   "taskDraft.keep": "現在のファイルを維持",
   "taskDraft.discardConfirm": "下書きを破棄しますか？タスクとファイルは変更されません。",
   "taskDraft.gone": "下書きはありません。続行するには新しく作成してください。",
+  "taskDraft.report": "デスクトップアプリで確認用のシンプルなPDFを作成します。保存するタイミングを選べます。",
+  "taskDraft.download": "下書きPDFをダウンロード",
   "taskRun.incomplete.extra_log": "更新で実行ログのフォルダにファイルが2つ以上追加されました。バックグラウンドの更新はログを1つだけ書きます。フォルダを確認してください。",
   "taskRun.incomplete.logs_changed": "以前の実行ログが変更または削除されました。",
   "taskRun.incomplete.requests_open": "依頼が未対応のままです。続ける前に作業ログを確認してください。",
