@@ -102,7 +102,16 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
     throw err;
   });
   const { data } = parseMarkdown(await readRegularFile(taskFile));
-  const task = data as Record<string, unknown>;
+  return checkOutputView(data, (file, row, format) => checkFile(ws, path.join(taskDir, 'deliverables'), file, row, format),
+    () => latestLog(ws, path.join(taskDir, 'executions')));
+}
+
+/** The same metadata checks for a workspace and a proposed view. No implicit disk fallback. */
+export async function checkOutputView(
+  task: Record<string, unknown>,
+  inspect: (filePath: string, row: string, format: KnownFormat | null) => Promise<OutputFinding[]>,
+  readLog: () => Promise<OutputCheck['latest_log']>,
+): Promise<OutputCheck> {
   const findings: OutputFinding[] = [];
 
   const rows = (Array.isArray(task['deliverables']) ? task['deliverables'] : [])
@@ -110,13 +119,12 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
     .filter(({ d }) => d['status'] !== 'cancelled');
   if (!rows.length) findings.push({ code: 'no_rows' });
 
-  const deliverablesDir = path.join(taskDir, 'deliverables');
   for (const { d, i } of rows) {
     const deliverable = label(d, i);
     if (d['status'] !== 'complete') { findings.push({ code: 'not_complete', deliverable }); continue; }
     const filePath = d['file_path'];
     if (typeof filePath !== 'string' || !filePath.trim()) { findings.push({ code: 'no_file_path', deliverable }); continue; }
-    findings.push(...await checkFile(ws, deliverablesDir, filePath, deliverable, knownFormat(d['format'])));
+    findings.push(...await inspect(filePath, deliverable, knownFormat(d['format'])));
   }
 
   // Change requests: open ones, and any whose state is not one the app writes.
@@ -127,7 +135,7 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
   if (unknown) findings.push({ code: 'unknown_change_requests', count: unknown });
 
   // The latest run log, dated by its name only (a file's modified time can be touched, so it never counts).
-  const latest = await latestLog(ws, path.join(taskDir, 'executions'));
+  const latest = await readLog();
   if (!latest) findings.push({ code: 'no_run_log' });
   // A date the reader returns as text (quoted) or as a Date (unquoted YAML timestamp).
   const feedback = requests.map((r) => {
@@ -150,6 +158,10 @@ export async function checkTaskOutputs(id: string): Promise<OutputCheck> {
 }
 
 /** The checks for one complete deliverable's file. */
+export function textFindings(sample: Uint8Array, deliverable: string, format: KnownFormat): OutputFinding[] {
+  return hasTextInSample(sample) ? [] : [{ code: 'file_empty', deliverable, format }];
+}
+
 async function checkFile(ws: string, deliverablesDir: string, filePath: string, deliverable: string, format: KnownFormat | null): Promise<OutputFinding[]> {
   // Workspace-relative, with no absolute part and no parent step, and below this task's deliverables/ folder as
   // written; anything else is not verified (it may be fine, but this check does not follow it).
@@ -190,7 +202,7 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
     }
     if (TEXT_FORMATS.has(format)) {
       const sample = await read(handle, 0, Math.min(stat.size, TEXT_SAMPLE_BYTES));
-      return hasTextInSample(sample) ? [] : [{ code: 'file_empty', deliverable, format }];
+      return textFindings(sample, deliverable, format);
     }
     const folder = OFFICE_FOLDER[format];
     if (folder) {
