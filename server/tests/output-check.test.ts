@@ -284,3 +284,20 @@ test('the fingerprint matches the task as the task API reads it, fill-file rows 
     .map((d) => [d['id'] as string, d['status'], d['file_path'], d['format']] as [string, unknown, unknown, unknown]);
   assert.equal((await checkTaskOutputs('TASK-2026-0001')).inputs, inputsFingerprint(rows));
 });
+
+test('text output checks sample bytes, including a character split at the boundary', async (t) => {
+  const ws = await workspace(t);
+  await ws.file('executions/2026-12-01T10-00-00Z.md', 'log');
+  for (const format of ['md', 'html']) {
+    const name = 'report.' + format;
+    await ws.write({ deliverables: [{ id: 'DEL-01', status: 'complete', format, file_path: rel(name) }] });
+    for (const content of [' '.repeat(4095) + 'x', ' '.repeat(4095) + '例']) {
+      await ws.file('deliverables/' + name, content);
+      assert.deepEqual(codes(await checkTaskOutputs('TASK-2026-0001')), []);
+    }
+    for (const blank of [' '.repeat(4096), '\uFEFF' + ' '.repeat(4093)]) {
+      await ws.file('deliverables/' + name, blank + 'x');
+      assert.deepEqual(codes(await checkTaskOutputs('TASK-2026-0001')), ['file_empty']);
+    }
+  }
+});

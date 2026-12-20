@@ -1,3 +1,4 @@
+import { hasTextInSample, TEXT_SAMPLE_BYTES } from '../utils/textOutput';
 import * as path from 'path';
 import { constants, promises as fsp } from 'fs';
 import { WorkspaceService } from './workspace';
@@ -188,8 +189,8 @@ async function checkFile(ws: string, deliverablesDir: string, filePath: string, 
       return PDF_TRAILER.test(tail) ? [] : [{ code: 'pdf_damaged', deliverable }];
     }
     if (TEXT_FORMATS.has(format)) {
-      const text = (await read(handle, 0, Math.min(stat.size, 4096))).toString('utf-8');
-      return text.trim() ? [] : [{ code: 'file_empty', deliverable, format }];
+      const sample = await read(handle, 0, Math.min(stat.size, TEXT_SAMPLE_BYTES));
+      return hasTextInSample(sample) ? [] : [{ code: 'file_empty', deliverable, format }];
     }
     const folder = OFFICE_FOLDER[format];
     if (folder) {

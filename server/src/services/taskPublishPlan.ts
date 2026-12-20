@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { hasTextInSample } from '../utils/textOutput';
 
 // Pure model only. A trusted collector would have to provide complete inventories,
 // reject linked ancestors and decode the frozen task with the workspace parser.
@@ -143,7 +144,8 @@ export function planTaskPublication(input: PublishInput) {
     ids.add(alias(row.id));
     const file = byId.get(row.id);
     const content = file && text(file, 5 * MiB);
-    if (!file?.bytes || !content || !file.path.toLowerCase().endsWith('.' + row.format)) return refuse('invalid_output');
+    if (!file?.bytes || !content || !hasTextInSample(file.bytes)
+      || !file.path.toLowerCase().endsWith('.' + row.format)) return refuse('invalid_output');
     const destination = 'deliverables/' + file.path.split('/')[1];
     if (rework) {
       const source = previous[0];
