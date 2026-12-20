@@ -41,7 +41,7 @@ export interface TaskRunContextValue {
   /** A change was just made (Stop, a change to the line): answers to reads begun before it are not shown. */
   mutated: () => void;
   setLine: (line: TaskQueueView) => void;
-  startTask: () => Promise<void>;
+  startTask: (draft?: boolean) => Promise<void>;
 }
 
 const Ctx = React.createContext<TaskRunContextValue | null>(null);
@@ -164,7 +164,7 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     }
   });
 
-  const startTask = React.useCallback(async () => {
+  const startTask = React.useCallback(async (draft = false) => {
     if (launchingRef.current) return;
     const frozen = latest.current;
     if (!frozen.canStart || !frozen.seen || !frozen.revision || !frozen.account) return;
@@ -178,21 +178,21 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
     let ok: boolean;
     try {
       ok = await confirm({
-        title: rework ? t('taskStart.confirmUpdateTitle', { title: task.title }) : t('taskStart.confirmTitle', { title: task.title }),
+        title: draft ? t('taskDraft.prepare') : rework ? t('taskStart.confirmUpdateTitle', { title: task.title }) : t('taskStart.confirmTitle', { title: task.title }),
         message: (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            <p style={{ margin: 0 }}>{rework ? t('taskStart.updateWhat') : t('taskStart.whole')}</p>
+            <p style={{ margin: 0 }}>{draft ? t('taskDraft.explain') : rework ? t('taskStart.updateWhat') : t('taskStart.whole')}</p>
             <ul style={{ margin: 0, paddingLeft: 18 }}>
               {rows.map((d, i) => (
                 <li key={d.id ?? i}>{d.id ?? '—'}{d.template_ref ? ` · ${names.get(d.template_ref) ?? d.template_ref}` : ''}{d.format ? ` (${d.format.toUpperCase()})` : ''}</li>
               ))}
             </ul>
-            {rework && <p style={{ margin: 0 }}>{t('taskStart.updateKept')}</p>}
+            {rework && !draft && <p style={{ margin: 0 }}>{t('taskStart.updateKept')}</p>}
             {runner?.account?.email && <p style={{ margin: 0 }}>{t('taskStart.account', { label: runner.label, account: runner.account.email })}</p>}
-            <p style={{ margin: 0 }}>{t('taskStart.waits')}</p>
+            {!draft && <p style={{ margin: 0 }}>{t('taskStart.waits')}</p>}
           </div>
         ),
-        confirmLabel: rework ? t('taskRun.update') : t('taskStart.start'),
+        confirmLabel: draft ? t('taskDraft.prepare') : rework ? t('taskRun.update') : t('taskStart.start'),
         signal: abort.signal,
       });
     } finally {
@@ -212,6 +212,23 @@ export function TaskRunProvider({ task, dirty, onChanged, children }: {
       return;
     }
     poller.current?.fast(true);
+    if (draft) {
+      try {
+        await apiPost('/api/tasks/' + encodeURIComponent(taskId) + '/run', {
+          seen: frozen.seen, seen_revision: frozen.revision, account: frozen.account, kind: frozen.kind, draft: true,
+        }, frozen.workspace);
+        if (mountedRef.current && latest.current.workspace === frozen.workspace) changed.current();
+      } catch {
+        if (mountedRef.current) notify.error(new Error(t('taskDraft.retry')), t('taskRun.couldNotStart'));
+      } finally {
+        if (mountedRef.current && latest.current.workspace === frozen.workspace) {
+          epoch.current++;
+          releaseAfterRead.current = true;
+          poller.current?.refresh();
+        }
+      }
+      return;
+    }
     const from: StartFrom = { taskId, seen: frozen.seen!, revision: frozen.revision!, account: frozen.account!, kind: frozen.kind };
     const outcome = await startOrQueue(<T,>(p: string, body: Record<string, unknown>) => apiPost<T>(p, body, frozen.workspace), from);
     if (outcome.kind === 'started') {
