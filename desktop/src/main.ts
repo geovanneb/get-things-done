@@ -1,5 +1,7 @@
 // Electron main process: starts the same server as `gtd start` in a utility process and shows the dashboard in a window.
 // The app keeps running in the tray when the window is closed, so routines still run on schedule.
+import { reportChannel } from './reportChannel';
+import { reportPdf } from './reportPdf';
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, powerSaveBlocker, session, shell, utilityProcess, UtilityProcess } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -197,6 +199,10 @@ function startServerProcess(port: number): Promise<string> {
       ...(process.platform === 'darwin' && process.arch === 'arm64' ? { GTD_WHISPER_HELPER: path.join(process.resourcesPath, 'whisper', 'gtd-whisper') } : {}),
     },
   });
+  const child = server;
+  const reports = reportChannel(reportPdf, reply => child.postMessage(reply));
+  child.on('message', reports.receive);
+  child.once('exit', reports.close);
   server.stdout?.pipe(log);
   server.stderr?.pipe(log);
 
