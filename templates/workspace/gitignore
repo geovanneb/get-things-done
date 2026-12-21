@@ -5,6 +5,11 @@
 .situation-board/chat/
 .situation-board/task-locks/
 .situation-board/task-owners/
+.situation-board/task-runs/
+.situation-board/task-queue.json
+.situation-board/run-slot.json
+.situation-board/run-slot.lock
+.situation-board/publications/
 context-updates/meeting-queue/
 meetings/
 node_modules/
