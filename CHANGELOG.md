@@ -8,6 +8,78 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
+**Tasks run in the background, and decks go to team review.** A task can now run from its page with no terminal
+window: Claude Code works on it while you do other things, several tasks wait in line, and the result is checked from
+the files before the task counts as done. You can also have the assistant prepare a draft first and decide whether to
+publish it. A finished PowerPoint deck can go to team review as a private Claude Slides copy the team comments on, and
+the feedback comes back into the deck only after you approve the changes. Each deliverable shows its progress in plain
+steps, and a task in review gets a check of its files. Before this release the changes since 1.3.0 went through a
+regression review ([docs/release-review-1.4.0.md](docs/release-review-1.4.0.md)).
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.4.0-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.4.0.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.4.0-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.4.0`, or **Update and restart** in Settings. The workspace gains the
+`gtd-brainstorm` skill for team review, one line about it in the agent instructions for Claude Code, Codex and Copilot,
+and new entries in its `.gitignore` that keep this computer's run records out of git. The dashboard brings these up to
+date when it opens a workspace, or run `gtd upgrade`. If you changed your instructions file or `.gitignore`, it is kept:
+**Settings > Instruction updates** shows the new version to merge. The API only gained routes and optional fields
+([docs/api.md](docs/api.md)); nothing was removed or renamed, but a task that an assistant was asked to work on from the
+dashboard now refuses changes from the dashboard (`409`, `task_owned`) until you resume editing. Background runs and
+drafts are not available on Windows yet. Node 20 still works, but it reached end of life in April 2026: Node 22 or newer
+is recommended.
+
+### Added
+
+- **Run a task in the background** (#591, #592, #593). On the task page, **Start in the background** runs the task with
+  the installed Claude Code and no window, under the workspace's own permission rules, while you keep working. The page
+  shows the elapsed time, the current step and **Stop**. When it ends, the dashboard checks the files (the task is in
+  review, each deliverable has its own new file, there is a new run log, the files check finds nothing) and says the
+  result in plain words. This first version runs a task's first run whose deliverables are Markdown or HTML from an
+  output template; for anything else the page says why and offers **Run in …** as before. A pending deliverable row can
+  start the whole task too. Not on Windows yet.
+- **A waiting line for background runs** (#592). Starting a task while another runs puts it in line, with its number
+  on the task page and an "In line N" badge on the board. **Remove from the line** and **Pause the line** are on the
+  task page. A task that changed since it was added, or that someone else works on, is never started by itself. The
+  line pauses itself when a run ends for sign-in, the plan's usage limit or an unconfirmed clean-up, and a dashboard
+  that closes does not resume its line after a restart.
+- **Update a file in the background after Request changes** (#599). A task back In Progress with one open change
+  request and one Markdown or HTML deliverable offers **Update file in the background**. Copies of the previous file
+  and of the task file are kept before the run starts.
+- **Review a draft before it is saved** (#601, #602, #603, #605, #606). **Prepare draft** lets the assistant prepare the
+  files with read-only tools. **Review draft** shows the proposed text, the run log and where the previous version
+  goes; **Publish** saves them and moves the task to review, **Discard** drops only the draft. Drafts live in memory
+  for at most one hour or until the server stops. A save that is interrupted keeps every file, with recovery copies.
+- **PDF drafts in the desktop app** (#604, #607). With the built-in executive document template, the desktop app can
+  prepare a first draft as a PDF, rendered in an isolated view with no scripts and no outside resources, and publish
+  exactly the bytes you reviewed.
+- **Team review of a deck** (#579, #580, #583). A finished `.pptx` deliverable shows **Open for team review**: the
+  dashboard converts the deck (positions, text styles, tables, pictures and speaker notes), and Claude Code opens it
+  as a private Claude Slides artifact with the new `/gtd-brainstorm` skill. Only you decide who sees it. **Bring back
+  feedback** shows every proposed change before the deck changes, and replies to comments are posted only with your OK.
+  What the copy cannot show (charts, SmartArt, some fonts) is listed. The board shows a "Team review" badge. Needs
+  Claude Code in the workspace.
+- **Each deliverable shows its progress** (#586, #600). Not started, In Progress, Draft saved (with when) and Complete,
+  from the files on disk only: the dashboard never claims an assistant is working. During a background run a row also
+  says when its own file was saved. A task In Progress with no change for 15 minutes says so.
+- **A files check when a task reaches review** (#590, #598). In review, the task page describes the saved work in
+  plain words, for example "D2: the PDF file is missing" or "1 change request is still open". Read-only and advisory.
+  A PDF must end the way a finished PDF does.
+
+### Changed
+
+- **One writer per task** (#589). **Run in Claude Code / Codex / Copilot** on the task page now records that an
+  assistant was asked to work on the task, and the dashboard pauses editing it (saves, Request changes, archive,
+  attached files) until you choose **Resume editing**. Other tasks stay editable. The board says why a card did not
+  move.
+- **The Agent Floor shows only what it can see** (#594). An agent works only while a file of its task changed in the
+  last 5 minutes, and waits otherwise. Labels say what the file watcher saw ("deliverable file changed"), never "read".
+
 ### Fixed
 
 - **A recording no longer ends when the disk is nearly full for a moment.** The server keeps 2 GB of disk free and
@@ -16,7 +88,14 @@ minor versions may include breaking changes.
   in the page, the banner asks you to free some space (also while saving), and it is saved once there is room again;
   before the page's half hour of audio runs out, the recording stops and goes on as **Stop and save**. When the server refuses a
   recording for good, the page now tries to finish and queue what was saved, as **Stop and save** would. A part of the
-  dashboard that fails to draw, the recording banner included, no longer ends a recording or the menu bar's Stop.
+  dashboard that fails to draw, the recording banner included, no longer ends a recording or the menu bar's Stop. (#595)
+- A background run that was refused a step it needed (for example a command) no longer counts as a success. (#597)
+- Stop and the end of a run now end everything the run started, also a child process that ignored the first stop,
+  before the next run may start. (#588)
+- The "Who is Speaker N?" box no longer scrolls sideways, buttons with a long name wrap inside their box, and a hint's
+  **Use** and **Not them** stay together. (#584)
+- On a narrow board column the task ID stays inside its card. (#587)
+- On a narrow page the Agent Floor's side panel moves below the floor instead of covering it. (#596)
 
 ## [1.3.0] - 2026-12-17
 
