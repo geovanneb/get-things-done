@@ -1,0 +1,5 @@
+#!/bin/sh
+# The same check for the commit message. Install: npm run hooks:install
+root=$(git rev-parse --show-toplevel)
+[ -f "$root/scripts/check-private-names.mjs" ] || exit 0 # an older branch
+exec node "$root/scripts/check-private-names.mjs" --text "$1" --local
