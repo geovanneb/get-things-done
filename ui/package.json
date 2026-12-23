@@ -92,7 +92,7 @@
     "happy-dom": "21.0.4",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
-    "typescript": "^5.4.3",
+    "typescript": "^7.1.2",
     "unified": "^11.0.5",
     "vite": "^8.4.2"
   }
