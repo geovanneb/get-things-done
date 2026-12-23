@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stops a commit that holds a real name from your own workspaces. Install: npm run hooks:install
+root=$(git rev-parse --show-toplevel)
+[ -f "$root/scripts/check-private-names.mjs" ] || exit 0 # an older branch
+exec node "$root/scripts/check-private-names.mjs" --staged --local

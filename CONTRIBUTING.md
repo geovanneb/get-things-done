@@ -166,10 +166,29 @@ npm run seed:demo -- http://127.0.0.1:3001
 | `ui/` | React + Vite dashboard |
 | `desktop/` | Electron shell for the Mac and Windows app (own `package.json` and lockfile, see `desktop/README.md`) |
 | `templates/` | Everything scaffolded into a new workspace (AI agent setup, schemas, output templates) |
-| `scripts/` | Demo seed and smoke test |
+| `scripts/` | Demo seed, smoke test and repository checks |
 
 `server/src/services/scaffold.ts` is the single source of truth for creating and
 upgrading workspaces. Change workspace structure there, not in the CLI.
+
+## Private names
+
+This repository is public, and so is its history: a real name that is merged cannot be fully taken back.
+Every name in code, tests, comments, commits and PR text must be invented. That includes client acronyms
+and glossary terms.
+
+- Run `npm run hooks:install` once per clone. Before each commit, `scripts/check-private-names.mjs` compares
+  the staged files and the message with the stakeholders (people and organizations) of the workspaces the app
+  knows on your computer. Nothing leaves your computer.
+- Put anything else that must not appear, such as a surname alone or a project name, in
+  `~/.gtd/private-names.txt`, one per line. `!Some Name` allows a name that is reported by mistake.
+- `npm test` and CI reject a Japanese full name that is not on the fictional list in the script. Add a name there
+  only if you invented it.
+- On every pull request, CI also compares the files, title, description and commit messages with the
+  maintainer's private list (the `PRIVATE_NAMES` secret). It reports the line, never the name.
+
+The check finds names it has been told about, and Japanese full names. It cannot recognize an unknown name in
+Latin letters or text in an image, so still read your diff.
 
 ## Architecture and regression rules
 

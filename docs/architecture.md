@@ -215,7 +215,8 @@ against power loss or transaction isolation across read-modify-write operations.
 
 Run `npm run build && npm test`. The test command executes:
 
-- `test:harness`: rejects direct gray-matter imports outside the parser wrapper.
+- `test:harness`: rejects direct gray-matter imports outside the parser wrapper, and
+  Japanese full names that are not on the fictional list (`scripts/check-private-names.mjs`).
 - Server tests: executable frontmatter, path traversal, symlink escapes, metadata
   protection, concurrent atomic writes, cleanup, request rejection and error status.
 - UI unit tests: simulation and organization-chart domain behaviour.
