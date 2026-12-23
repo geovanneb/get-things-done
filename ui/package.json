@@ -94,6 +94,6 @@
     "remark-rehype": "^11.1.2",
     "typescript": "^5.4.3",
     "unified": "^11.0.5",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }
