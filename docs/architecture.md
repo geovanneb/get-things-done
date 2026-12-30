@@ -263,10 +263,11 @@ Remaining engineering work should be separate, measured changes:
   UI splitting. As of 3 November 2026 (main at `630d9a5`) the production entry chunk is
   about 345 KB minified (104 KB gzip); no startup latency claim has been measured.
 - Dependencies, as of the same date: the production audit (`npm audit --omit=dev`) reports
-  no advisories, and the React Router advisories noted earlier no longer apply. The full
-  audits of the root and of `desktop/` still report one moderate minimatch advisory
-  (GHSA-g3hv-75wg-m249) through lint and build tooling; update those chains after a
-  compatibility check rather than taking npm's suggested downgrades.
+  no advisories, and the React Router advisories noted earlier no longer apply. As of
+  30 December 2026 the full audit of `desktop/` reports none either: `electron-builder` and
+  `electron-updater` still ask for minimatch and semver ranges with no patched release, so
+  `desktop/package.json` moves only those ranges with `overrides`. Remove each entry once
+  the package that needs it asks for a patched version itself.
 
 This assessment is a targeted source review and regression pass, not a penetration
 test, exhaustive platform certification or a guarantee that all defects are absent.
