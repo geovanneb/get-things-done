@@ -49,7 +49,8 @@
     "format:check": "prettier --check .",
     "seed:demo": "node scripts/seed-demo.mjs",
     "prepublishOnly": "npm run build",
-    "test:harness": "node scripts/check-boundaries.mjs",
+    "test:harness": "node scripts/check-boundaries.mjs && node scripts/check-private-names.mjs && node --test scripts/check-private-names.test.mjs",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
     "test:design": "node scripts/check-design.mjs",
     "design:baseline": "node scripts/check-design.mjs --update-baseline",
     "test:visual": "node scripts/visual-check.mjs"

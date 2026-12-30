@@ -1,0 +1,46 @@
+name: Private names
+
+# Looks for real people and clients in a pull request, also from forks.
+#
+# pull_request_target gives this run a secret (PRIVATE_NAMES, one name per line), so it must never run code
+# from the pull request: it checks out main's script and reads the pull request only as data, through git.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: private-names-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: No real names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Check the files
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          node scripts/check-private-names.mjs --ref "$HEAD_SHA"
+      - name: Check the title, description and commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.title, .body // ""' > "$RUNNER_TEMP/text"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/commits" --jq '.[].commit.message' >> "$RUNNER_TEMP/text"
+          node scripts/check-private-names.mjs --text "$RUNNER_TEMP/text"

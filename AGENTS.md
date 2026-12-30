@@ -49,6 +49,9 @@ The maintainer **squash-merges**, so the original commits of a merged PR are not
 - Use fictional data only (the demo workspace in `scripts/seed-demo.mjs`). Never put real
   workspace content, real people or company names into code, tests, screenshots, commits
   or PR text.
+  Client acronyms and glossary terms count too. Never copy an example from the user's workspace or
+  conversation: invent one. Run `npm run hooks:install` once per clone, and never skip the hook with
+  `--no-verify` or add a real name to the fictional list in `scripts/check-private-names.mjs`.
 - Files under `templates/` end up in users' workspaces: keep them generic, and change the
   agent instructions for all of `templates/ai/claude-code/`, `codex/` and `copilot/`
   together.
