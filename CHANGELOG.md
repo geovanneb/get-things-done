@@ -8,6 +8,45 @@ minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-30
+
+**Security updates for the desktop app.** A maintenance release with no new features and no changes to how the app
+works. It updates Electron and the bundled Git, and fixes the open security advisories in the packages used to build and
+update the app.
+
+**Download** (below, under Assets):
+- **Mac with Apple Silicon** (M1 and newer): `Get-Things-Done-1.4.1-arm64.dmg`
+- **Mac with Intel**: `Get-Things-Done-1.4.1.dmg`
+- **Windows 10/11**: `Get-Things-Done-Setup-1.4.1-unsigned-preview.exe`
+
+The Mac apps installed from 0.8.0 or newer update themselves to this release. With `npm`:
+`npm install -g @bertonha/getthingsdone@1.4.1`, or **Update and restart** in Settings. No schema, agent instruction
+or API changes, so your workspace needs no upgrade.
+
+### Security
+
+- **Electron 45.8.2 in the desktop app** (#610), with Chromium 156.0.8078.159, Node.js 24.24.0 and the fixes Electron
+  took from Chromium, V8, Skia and PDFium.
+- **`semver` in the desktop app's updater.** A crafted version range could make it very slow
+  ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), medium). The updater only compares version
+  numbers from this project's own releases, so the risk was low. It now uses the fixed 7.8.6. (#621)
+- **Advisories fixed in the tools that build and check the code.** None of these packages ships inside the app you
+  install or the `npm` package:
+  - `tar` 8.2.3: reading an entry could return other data from memory
+    ([GHSA-q6pp-gp3x-fc7h](https://github.com/advisories/GHSA-q6pp-gp3x-fc7h), high), and six more advisories. (#619)
+  - `plist` 5: [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp), high. (#617)
+  - `minimatch` 11.0.31: [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249),
+    [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) and
+    [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr), medium. (#620, #621)
+
+### Changed
+
+- Dependency updates: Git 2.56.1 in the desktop app, through dugite 3.3.4 (#612); React Router 7.18.8, which rejects
+  malformed redirect addresses (#614); TypeScript 7.1.2 for the desktop app (#611); Vite 8.4.6 and other tools for
+  building and checking the code (#618).
+- For contributors: real names of people and clients are now blocked before a commit and in pull requests. Run
+  `npm run hooks:install` once per clone ([CONTRIBUTING.md](CONTRIBUTING.md)). (#616)
+
 ## [1.4.0] - 2026-12-21
 
 **Tasks run in the background, and decks go to team review.** A task can now run from its page with no terminal
